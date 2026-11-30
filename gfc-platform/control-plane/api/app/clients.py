@@ -72,7 +72,7 @@ def _version_tuple(text: str | None) -> tuple[int, int, int] | None:
 
 def _device_supports_transport(device: ClientDevice, line: Line) -> bool:
     """Unknown versions are allowed; only an explicit lower version blocks."""
-    minimum = getattr(line, "min_firmware_version", None) or "2.2.0"
+    minimum = getattr(line, "min_firmware_version", None) or "2.1.0"
     current = _version_tuple(getattr(device, "agent_version", None))
     required = _version_tuple(minimum)
     if current is None or required is None:

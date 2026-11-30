@@ -205,7 +205,7 @@ def build_client_payload(
         payload["autoSwitch"] = False
         payload["manualSwitchTargets"] = ["reality"]
         payload["minFirmwareVersion"] = (
-            getattr(line, "min_firmware_version", None) or "2.2.0"
+            getattr(line, "min_firmware_version", None) or "2.1.0"
         )
         payload["awg"] = _build_awg_client_block(line, node, awg_peer)
     return payload
