@@ -147,8 +147,13 @@ def _vless_auth_user_route(
 
 def _awg_source_route(inner_ip: str, *, outbound: str) -> dict[str, Any]:
     """Route awg0-decapsulated traffic by its unique inner /32 (no auth_user)."""
+    cidr = inner_ip.strip()
+    if cidr and "/" not in cidr:
+        # Control plane stores the peer address without a prefix; sing-box
+        # source_ip_cidr requires CIDR syntax.
+        cidr = f"{cidr}/32"
     return {
-        "source_ip_cidr": [inner_ip],
+        "source_ip_cidr": [cidr],
         "action": "route",
         "outbound": outbound,
     }
@@ -387,6 +392,11 @@ def _render_client_ingress_only(
     route_rules: list[dict[str, Any]] = []
     vless_users: list[dict[str, Any]] = []
     user_route_out: dict[str, str] = {}
+    tproxy_port = int(dataplane.get("tproxyPort") or 12345)
+    has_awg_user = any(
+        (u.get("transport") or "") == "awg" and (u.get("awgInnerIp") or "").strip()
+        for u in (client_ingress.get("users") or [])
+    )
 
     for user in client_ingress.get("users") or []:
         line_id = user.get("lineId")
@@ -445,6 +455,21 @@ def _render_client_ingress_only(
             if any(u.get("name") == name for u in hy2_inbound.get("users") or []):
                 route_rules.append(_hy2_auth_user_route(name, outbound=route_out))
 
+    if has_awg_user:
+        # AWG boxes reach this node purely via awg0 + nft TPROXY (:tproxy_port).
+        # Without a tproxy inbound the redirected TCP/UDP is dropped while ICMP
+        # still forwards, so the tunnel looks "up" but nothing gets through.
+        inbounds.insert(
+            0,
+            {
+                "type": "tproxy",
+                "tag": "tproxy-in",
+                "listen": "0.0.0.0",
+                "listen_port": tproxy_port,
+            },
+        )
+        route_rules.insert(0, {"inbound": "tproxy-in", "action": "sniff"})
+
     _prepend_bypass_rules(route_rules, _collect_bypass_cidrs(dataplane, client_ingress))
 
     cfg: dict[str, Any] = {
@@ -452,7 +477,10 @@ def _render_client_ingress_only(
         "inbounds": inbounds,
         "outbounds": outbounds,
         "route": _client_ingress_route_block(route_rules),
-        "dns": {"strategy": "prefer_ipv4"},
+        "dns": {
+            "servers": [{"type": "local", "tag": "local-dns"}],
+            "strategy": "prefer_ipv4",
+        },
     }
     return cfg
 
