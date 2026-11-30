@@ -95,6 +95,32 @@ def ensure_tproxy_policy(tproxy_port: int) -> list[str]:
     return msgs
 
 
+def ensure_awg_return_route(pool_cidr: str, awg_iface: str) -> list[str]:
+    """Make tproxy reply traffic to AWG boxes leave via awg0.
+
+    TPROXY-marked TCP sockets inherit mark 0x100, and the tproxy policy routes
+    that mark to ``local default dev lo`` (table 100). Replies addressed to the
+    box's inner /32 would therefore go to lo instead of awg0, so SYN-ACK never
+    reaches the box and every TCP connection times out (UDP uses its own NAT
+    session and is unaffected). A high-priority rule that sends the whole pool
+    to the main table — evaluated before the fwmark rule — fixes the return path.
+    """
+    msgs: list[str] = []
+    cidr = (pool_cidr or "").strip()
+    if "/" not in cidr:
+        return msgs
+    ok, err = _run(["ip", "-4", "route", "replace", cidr, "dev", awg_iface])
+    msgs.append(f"awg route {cidr} dev {awg_iface}" if ok else f"awg route warn: {err}")
+    want = f"to {cidr} lookup main"
+    ok, rules = _run(["ip", "rule", "show"])
+    if not ok or want not in rules:
+        ok, err = _run(["ip", "-4", "rule", "add", "pref", "9000", "to", cidr, "lookup", "main"])
+        msgs.append(f"ip rule to {cidr} -> main" if ok else f"ip rule warn: {err}")
+    else:
+        msgs.append(f"ip rule to {cidr} -> main ok")
+    return msgs
+
+
 def local_egress_policy_active(wan_iface: str) -> bool:
     ok, rules = _run(["ip", "rule", "show"])
     if not ok or "fwmark 0x1" not in rules or "lookup 1" not in rules:

@@ -286,6 +286,7 @@ def build_node_payload(
             "paramsVersion": int(awg.get("paramsVersion") or 1),
             "obfuscation": dict(awg.get("obfuscation") or {}),
             "checksum": str(awg.get("checksum") or ""),
+            "poolCidr": str(awg.get("poolCidr") or ""),
             "peers": awg_peer_rows,
         },
         "bootstrapToken": get_primary_bootstrap_token(),

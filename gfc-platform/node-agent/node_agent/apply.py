@@ -12,6 +12,7 @@ from .nft_render import render_forward_nft
 from .routes import (
     apply_egress_snat,
     apply_static_routes,
+    ensure_awg_return_route,
     ensure_local_egress_policy,
     ensure_tproxy_policy,
     resolve_snat_iface,
@@ -83,6 +84,13 @@ def apply_payload(payload: dict[str, Any], config_dir: Path) -> tuple[bool, str]
     messages.append(f"awg: {msg_awg}")
     if not ok_awg:
         return False, "; ".join(messages)
+    if isinstance(awg_cfg, dict) and awg_cfg.get("enabled"):
+        messages.extend(
+            ensure_awg_return_route(
+                str(awg_cfg.get("poolCidr") or ""),
+                str(awg_cfg.get("iface") or "awg0"),
+            )
+        )
 
     static_routes = payload.get("staticRoutes") or []
     ok_r, msg_r = apply_static_routes(static_routes)
