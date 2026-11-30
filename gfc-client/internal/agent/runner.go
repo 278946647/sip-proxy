@@ -84,6 +84,20 @@ func (r *Runner) tick() {
 	code, payload, actErr := r.activation.ReadActivation()
 	hasLineCode := actErr == nil && code != "" && linecode.IsLine(payload)
 
+	// If a new line code has been flashed since the last activation, drop the
+	// stale token so we re-activate against the new line. The activation file
+	// is the authoritative source of the device's intended line.
+	if hasToken && hasLineCode {
+		wantLineID, _ := payload["lineId"].(string)
+		if wantLineID != "" && state.LineID != wantLineID {
+			fmt.Printf("new line code detected (want=%s current=%s); dropping stale token to re-activate\n",
+				wantLineID, state.LineID)
+			_ = os.Remove(r.cfg.Paths.StateFile)
+			hasToken = false
+			state = nil
+		}
+	}
+
 	var servers []string
 	if hasLineCode {
 		servers = r.resolveServers(payload)
