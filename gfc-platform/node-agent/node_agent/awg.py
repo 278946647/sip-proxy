@@ -32,7 +32,7 @@ def _interface(awg: dict[str, Any]) -> dict[str, Any]:
     return {
         "serverInnerIp": str(awg.get("serverInnerIp") or "").strip(),
         "listenPort": int(awg.get("listenPort") or 51820),
-        "mtu": int(awg.get("mtu") or 1408),
+        "mtu": int(awg.get("mtu") or 1280),
         "privateKey": str(awg.get("serverPrivateKey") or "").strip(),
         "paramsVersion": int(awg.get("paramsVersion") or 1),
         "obfuscation": dict(awg.get("obfuscation") or {}),
@@ -169,7 +169,7 @@ def _restore(backup: Path, setconf_backup: Path) -> None:
     try:
         old_text = backup.read_text(encoding="utf-8")
         old_addr = ""
-        old_mtu = 1408
+        old_mtu = 1280
         for line in old_text.splitlines():
             if line.startswith("Address = "):
                 old_addr = line.split("=", 1)[1].strip()
@@ -177,7 +177,7 @@ def _restore(backup: Path, setconf_backup: Path) -> None:
                 try:
                     old_mtu = int(line.split("=", 1)[1].strip())
                 except ValueError:
-                    old_mtu = 1408
+                    old_mtu = 1280
         if not old_addr:
             return
         shutil.copy2(backup, AWG_CONF)

@@ -154,7 +154,7 @@ if ! command -v awg >/dev/null 2>&1; then
 	exit 1
 fi
 ensure_kernel || exit 1
-is_uint "$MTU" || MTU=1408
+is_uint "$MTU" || MTU=1280
 is_uint "$KEEPALIVE" || KEEPALIVE=25
 
 mkdir -p "$GFC_ETC"
@@ -245,7 +245,7 @@ destroy_iface
 if [ -f "${CONF}.bak" ] && [ -f "${SETCONF}.bak" ]; then
 	old_addr="$(sed -n 's/^Address = //p' "${CONF}.bak" | head -1)"
 	old_mtu="$(sed -n 's/^MTU = //p' "${CONF}.bak" | head -1)"
-	is_uint "$old_mtu" || old_mtu=1408
+	is_uint "$old_mtu" || old_mtu=1280
 	if [ -n "$old_addr" ]; then
 		create_iface "$old_addr" "$old_mtu" "${SETCONF}.bak" || true
 		cp -f "${CONF}.bak" "$CONF" 2>/dev/null || true

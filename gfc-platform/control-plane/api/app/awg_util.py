@@ -18,7 +18,7 @@ from typing import Any, Iterable, Mapping
 # 接口与默认值（契约草案，见 docs/PAYLOAD_SCHEMA.md）
 AWG_IFACE = "awg0"
 AWG_DEFAULT_PORT = 51820
-AWG_DEFAULT_MTU = 1408
+AWG_DEFAULT_MTU = 1280
 AWG_MTU_MIN = 1280
 AWG_MTU_MAX = 1420
 AWG_DEFAULT_MSS_CLAMP = 1360

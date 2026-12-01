@@ -229,7 +229,7 @@ def _build_awg_client_block(line: Line, node: Node, awg_peer: Any) -> dict[str, 
         "paramsVersion": int(awg_cfg.get("paramsVersion") or 1),
         "obfuscation": dict(awg_cfg.get("obfuscation") or {}),
         "checksum": str(awg_cfg.get("checksum") or ""),
-        "mtu": int(awg_cfg.get("mtu") or 1408),
+        "mtu": int(awg_cfg.get("mtu") or 1280),
         "persistentKeepalive": 25,
     }
 
