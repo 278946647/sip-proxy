@@ -399,11 +399,14 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// --- Default: reject (no token match) ---
-		// Keep admin-port LAN permissive for the transition window where LuCI
-		// clients still hit without any header. Will become strict once
-		// Phase 3 Local Admin Console ships.
-		if s.mode == "admin" {
+		// --- Default: no credentials supplied at all. ---
+		// Phase 2 transition: LuCI still talks to the admin/api port without
+		// any Authorization header, so a request carrying NO credentials must
+		// stay permissive — otherwise the whole web UI breaks the moment an
+		// admin password is set. An explicitly supplied but invalid JWT is
+		// still rejected above, so the console gets fast feedback.
+		// Enforcement flips on in Phase 3 together with the new console.
+		if s.mode == "admin" || s.mode == "api" {
 			c.Next()
 			return
 		}
