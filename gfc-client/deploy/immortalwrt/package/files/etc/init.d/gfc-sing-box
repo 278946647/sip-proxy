@@ -40,7 +40,9 @@ start_service() {
 	fi
 	procd_open_instance
 	procd_set_param command "$bin" run -c /etc/gfc-client/sing-box.json
-	procd_set_param user "$user"
+	# NOTE: intentionally NO `procd_set_param user` — sing-box TUN with gvisor
+	# needs CAP_NET_ADMIN which does not inherit correctly through procd user
+	# on ImmortalWrt OpenWrt. Run as root to avoid TUN creation failure.
 	procd_set_param respawn 5 10 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
