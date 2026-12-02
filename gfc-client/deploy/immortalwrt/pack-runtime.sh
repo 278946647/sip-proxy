@@ -46,6 +46,14 @@ install -m 755 "$ROOT/bin/gfc-agent" "$STAGE/bin/gfc-agent"
 install -m 755 "$ROOT/bin/gfc-bootstrap" "$STAGE/bin/gfc-bootstrap"
 cp -a "$ROOT/deploy" "$STAGE/gfc-client/app/"
 cp -a "$ROOT/share" "$STAGE/gfc-client/app/"
+# Admin console (Vue SPA). Built on the dev host via deploy/build-web.sh.
+if [[ -d "$ROOT/web/dist" ]]; then
+  cp -a "$ROOT/web/dist" "$STAGE/gfc-client/app/web"
+else
+  if [[ "${SKIP_WEB:-0}" != "1" ]]; then
+    echo "WARN: $ROOT/web/dist not found — admin console omitted (run: bash deploy/build-web.sh)" >&2
+  fi
+fi
 printf '%s\n' "$VERSION" >"$STAGE/gfc-client/app/VERSION"
 chmod +x "$STAGE/gfc-client/app/deploy/immortalwrt/"*.sh 2>/dev/null || true
 find "$STAGE/gfc-client/app/deploy" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
@@ -98,7 +106,7 @@ verify_bin_arch /tmp/gfc-api
 
 step "atomic replace /gfc-client/app (old kept as *.bak)"
 mkdir -p /gfc-client/app
-for _sub in deploy share VERSION; do
+for _sub in deploy share VERSION web; do
 	if [ -e "/gfc-client/app/$_sub" ]; then
 		rm -rf "/gfc-client/app/$_sub.bak" 2>/dev/null || true
 		mv "/gfc-client/app/$_sub" "/gfc-client/app/$_sub.bak" 2>/dev/null || true
@@ -106,6 +114,7 @@ for _sub in deploy share VERSION; do
 done
 cp -a gfc-client/app/deploy /gfc-client/app/
 cp -a gfc-client/app/share /gfc-client/app/
+[ -d gfc-client/app/web ] && cp -a gfc-client/app/web /gfc-client/app/
 [ -f gfc-client/app/VERSION ] && cp -f gfc-client/app/VERSION /gfc-client/app/VERSION
 if [ -f /gfc-client/app/VERSION ] && [ -z "${GFC_UPGRADE_VERSION:-}" ]; then
 	GFC_UPGRADE_VERSION="$(tr -d '\n' < /gfc-client/app/VERSION)"

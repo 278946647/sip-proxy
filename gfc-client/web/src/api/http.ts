@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { getToken } from '@/utils/auth'
+import { getToken, removeToken } from '@/utils/auth'
 import type { ApiResponse } from './types/common'
 
 const http = axios.create({
@@ -10,12 +10,24 @@ const http = axios.create({
 http.interceptors.request.use((config) => {
   const token = getToken()
   if (token) {
-    config.headers['X-GFC-Token'] = token
+    config.headers.Authorization = `Bearer ${token}`
   }
   return config
 })
 
-http.interceptors.response.use((response) => response.data)
+http.interceptors.response.use(
+  (response) => response.data,
+  (error) => {
+    // Expired/invalid JWT → drop it and bounce to the login page.
+    if (error?.response?.status === 401) {
+      removeToken()
+      if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+        window.location.assign('/login')
+      }
+    }
+    return Promise.reject(error)
+  },
+)
 
 export async function get<T>(url: string, params?: Record<string, unknown>) {
   return http.get<never, ApiResponse<T>>(url, { params })

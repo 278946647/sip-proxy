@@ -24,7 +24,7 @@ start_service() {
 	procd_set_param env GFC_ETC="$GFC_DATA"
 	procd_set_param env GFC_LIB="$GFC_LIB"
 	procd_set_param env GFC_LOG_DIR=/gfc-client/log
-	procd_set_param env GFC_WEB_MODE=api
+	procd_set_param env GFC_WEB_MODE=admin
 	procd_set_param env GFC_CLIENT_WEB_PORT=8080
 	procd_set_param respawn 5 10 0
 	procd_set_param stdout 1

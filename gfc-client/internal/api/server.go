@@ -338,6 +338,9 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 		"/api/v1/auth/login",
 		"/api/v1/auth/status",
 	}
+	// GFC_AUTH_ENFORCE=true turns the admin/api ports from permissive
+	// (Phase 2/3 transition — LuCI sends no credentials) into strict JWT.
+	enforceAuth := strings.EqualFold(strings.TrimSpace(os.Getenv("GFC_AUTH_ENFORCE")), "true")
 	return func(c *gin.Context) {
 		p := c.Request.URL.Path
 
@@ -400,13 +403,14 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 		}
 
 		// --- Default: no credentials supplied at all. ---
-		// Phase 2 transition: LuCI still talks to the admin/api port without
+		// Phase 2/3 transition: LuCI still talks to the admin/api port without
 		// any Authorization header, so a request carrying NO credentials must
 		// stay permissive — otherwise the whole web UI breaks the moment an
 		// admin password is set. An explicitly supplied but invalid JWT is
 		// still rejected above, so the console gets fast feedback.
-		// Enforcement flips on in Phase 3 together with the new console.
-		if s.mode == "admin" || s.mode == "api" {
+		// Set GFC_AUTH_ENFORCE=true after the new console is verified to make
+		// the admin/api ports require credentials.
+		if !enforceAuth && (s.mode == "admin" || s.mode == "api") {
 			c.Next()
 			return
 		}

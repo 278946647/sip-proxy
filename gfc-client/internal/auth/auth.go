@@ -86,8 +86,21 @@ func (s *Service) VerifyPassword(plain string) error {
 
 const (
 	jwtIssuer = "gfc-api"
-	jwtT      = 30 * time.Minute
+	// defaultJWTTTL is the default token lifetime. Admin console sessions
+	// last hours, not minutes; override with GFC_JWT_TTL (Go duration).
+	defaultJWTTTL = 8 * time.Hour
 )
+
+// jwtTTL returns the token lifetime from GFC_JWT_TTL, falling back to the
+// default when unset or invalid.
+func jwtTTL() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("GFC_JWT_TTL")); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultJWTTTL
+}
 
 // Claims carries the JWT payload. Subject/Issuer/Expiry come from
 // RegisteredClaims so there is exactly one "sub" JSON field.
@@ -110,7 +123,7 @@ func (s *Service) Login(password string) (string, error) {
 			Issuer:    jwtIssuer,
 			Subject:   "admin",
 			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(jwtT)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(jwtTTL())),
 			ID:        fmt.Sprintf("%s-%d", randomHex(8), now.UnixNano()),
 		},
 	}

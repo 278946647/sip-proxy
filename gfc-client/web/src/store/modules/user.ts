@@ -17,6 +17,8 @@ const ADMIN_PERMISSIONS = [
   'policy:group:read',
   'policy:routing:read',
   'policy:firewall:read',
+  'policy:objects:read',
+  'policy:preview:read',
   'connectivity:read',
   'connectivity:platform:read',
   'connectivity:activation:read',

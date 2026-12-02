@@ -1,27 +1,72 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { authApi } from '@/api/auth'
 import { setToken } from '@/utils/auth'
+import { errorMessage } from '@/utils/errors'
 
 const route = useRoute()
 const router = useRouter()
-const token = ref('')
+
+const checking = ref(true)
+const adminExists = ref(true)
+const password = ref('')
+const confirmPassword = ref('')
+const busy = ref(false)
 const error = ref('')
 
-function submit() {
-  if (!token.value.trim()) {
-    error.value = '请输入管理 Token'
-    return
-  }
-  setToken(token.value.trim())
-  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/overview/dashboard'
-  router.push(redirect)
+function redirectTarget(): string {
+  return typeof route.query.redirect === 'string' ? route.query.redirect : '/overview/dashboard'
 }
 
-function enterLocalMode() {
-  setToken('local-admin')
-  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/overview/dashboard'
-  router.push(redirect)
+onMounted(async () => {
+  try {
+    const res = await authApi.status()
+    adminExists.value = Boolean(res.data?.admin_exists)
+  } catch {
+    // Status endpoint unreachable — fall back to the login form.
+    adminExists.value = true
+  } finally {
+    checking.value = false
+  }
+})
+
+async function submit() {
+  error.value = ''
+  const pw = password.value
+  if (!pw) {
+    error.value = '请输入密码'
+    return
+  }
+  if (!adminExists.value) {
+    if (pw.length < 6) {
+      error.value = '密码至少 6 位'
+      return
+    }
+    if (pw !== confirmPassword.value) {
+      error.value = '两次输入不一致'
+      return
+    }
+  }
+  busy.value = true
+  try {
+    if (!adminExists.value) {
+      await authApi.changePassword('', pw)
+      adminExists.value = true
+    }
+    const res = await authApi.login(pw)
+    const token = res.data?.token
+    if (!token) {
+      error.value = '登录失败：未返回 token'
+      return
+    }
+    setToken(token)
+    await router.push(redirectTarget())
+  } catch (err) {
+    error.value = errorMessage(err, '登录失败')
+  } finally {
+    busy.value = false
+  }
 }
 </script>
 
@@ -29,12 +74,36 @@ function enterLocalMode() {
   <div class="login-wrap">
     <form class="card" @submit.prevent="submit">
       <h1>GFC Client 管理登录</h1>
-      <p>输入设备管理 Token 进入后台。</p>
-      <label for="token">X-GFC-Token</label>
-      <input id="token" v-model="token" autocomplete="off" />
-      <div v-if="error" class="error">{{ error }}</div>
-      <button type="submit">登录</button>
-      <button class="ghost" type="button" @click="enterLocalMode">本地设备模式进入</button>
+      <p v-if="checking">正在检查设备状态...</p>
+      <template v-else>
+        <p v-if="!adminExists" class="hint">首次使用，请设置管理密码（至少 6 位）。</p>
+        <p v-else class="hint">输入设备管理密码进入后台。</p>
+
+        <label for="password">{{ adminExists ? '管理密码' : '设置密码' }}</label>
+        <input
+          id="password"
+          v-model="password"
+          type="password"
+          autocomplete="current-password"
+          :disabled="busy"
+        />
+
+        <template v-if="!adminExists">
+          <label for="confirm">确认密码</label>
+          <input
+            id="confirm"
+            v-model="confirmPassword"
+            type="password"
+            autocomplete="new-password"
+            :disabled="busy"
+          />
+        </template>
+
+        <div v-if="error" class="error">{{ error }}</div>
+        <button type="submit" :disabled="busy">
+          {{ busy ? '请稍候...' : (adminExists ? '登录' : '设置密码并登录') }}
+        </button>
+      </template>
     </form>
   </div>
 </template>
@@ -67,6 +136,15 @@ p {
   color: var(--muted);
 }
 
+.hint {
+  margin: 0;
+}
+
+label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
 input {
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -83,9 +161,9 @@ button {
   cursor: pointer;
 }
 
-.ghost {
-  color: var(--brand);
-  background: var(--brand-soft);
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .error {

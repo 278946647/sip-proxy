@@ -18,6 +18,8 @@ const PolicyProxyGroupsPage = () => import('@/views/policy/proxy-groups/index.vu
 const PolicyRoutingPage = () => import('@/views/policy/routing/index.vue')
 const PolicyRuleSetsPage = () => import('@/views/policy/rule-sets/index.vue')
 const PolicyFirewallPage = () => import('@/views/policy/firewall/index.vue')
+const PolicyObjectsPage = () => import('@/views/policy/objects/index.vue')
+const PolicyPreviewPage = () => import('@/views/policy/preview/index.vue')
 const ConnectivityActivationPage = () => import('@/views/connectivity/activation/index.vue')
 const ConnectivityNodesPage = () => import('@/views/connectivity/nodes/index.vue')
 const ConnectivityAgentPage = () => import('@/views/connectivity/agent/index.vue')
@@ -77,6 +79,8 @@ export const asyncRoutes: AppRouteRecord[] = [
     meta: { title: '策略', icon: 'policy', rank: 3 },
     children: [
       { path: 'summary', name: 'PolicySummary', component: PolicySummaryPage, meta: { title: '策略总览', auths: ['policy:read'] } },
+      { path: 'objects', name: 'PolicyObjects', component: PolicyObjectsPage, meta: { title: '对象管理', auths: ['policy:objects:read'] } },
+      { path: 'preview', name: 'PolicyPreview', component: PolicyPreviewPage, meta: { title: '策略预览', auths: ['policy:preview:read'] } },
       { path: 'dns-split', name: 'PolicyDnsSplit', component: PolicyDnsListsPage, meta: { title: 'DNS 分流', auths: ['policy:dns:read'] } },
       { path: 'domain-lists', name: 'PolicyDomainLists', component: PolicyDnsListsPage, meta: { title: '域名列表', auths: ['policy:dns:read'] } },
       { path: 'geosite', name: 'PolicyGeosite', component: PolicyRuleSetsPage, meta: { title: 'GeoSite 规则', auths: ['policy:rules:read'] } },
