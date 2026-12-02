@@ -96,13 +96,13 @@ cp bin/gfc-agent /tmp/gfc-agent
 cp bin/gfc-bootstrap /tmp/gfc-bootstrap
 verify_bin_arch /tmp/gfc-api
 
-step "install deploy + share under /gfc-client/app (atomic: old kept as *.bak)"
+step "atomic replace /gfc-client/app (old kept as *.bak)"
 mkdir -p /gfc-client/app
 for _sub in deploy share VERSION; do
-	[ -e "gfc-client/app/$_sub" ] || continue
-	[ -e "/gfc-client/app/$_sub" ] || continue
-	rm -rf "/gfc-client/app/$_sub.bak" 2>/dev/null || true
-	mv "/gfc-client/app/$_sub" "/gfc-client/app/$_sub.bak" 2>/dev/null || true
+	if [ -e "/gfc-client/app/$_sub" ]; then
+		rm -rf "/gfc-client/app/$_sub.bak" 2>/dev/null || true
+		mv "/gfc-client/app/$_sub" "/gfc-client/app/$_sub.bak" 2>/dev/null || true
+	fi
 done
 cp -a gfc-client/app/deploy /gfc-client/app/
 cp -a gfc-client/app/share /gfc-client/app/
@@ -114,13 +114,11 @@ fi
 chmod +x /gfc-client/app/deploy/immortalwrt/*.sh 2>/dev/null || true
 find /gfc-client/app/deploy -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
 
-step "ensure canonical /gfc-client layout + backward-compat symlinks"
-for _p in /gfc-client/app/deploy/immortalwrt/lib-gfc-paths.sh \
-	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
-	if [ -f "$_p" ]; then . "$_p"; break; fi
-done
-[ "$(type gfc_migrate_layout 2>/dev/null)" = function ] && gfc_migrate_layout 2>/dev/null || true
-[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
+# NOTE: migration + env-rewrite intentionally live in upgrade-runtime.sh only.
+# They must run AFTER services are stopped so mv of /etc/gfc-client real dir
+# (overlayfs copy-up) does not collide with open file descriptors. install.sh
+# only installs binaries and replaces /gfc-client/app; the full lifecycle is
+# handled by upgrade-runtime.sh below.
 
 export GFC_ROOT=/gfc-client/app
 export GFC_ETC=/gfc-client/data

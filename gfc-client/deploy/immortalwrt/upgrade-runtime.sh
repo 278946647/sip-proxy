@@ -6,13 +6,14 @@ GFC_DATA="${GFC_DATA:-/gfc-client/data}"
 GFC_ETC="${GFC_ETC:-$GFC_DATA}"
 GFC_LIB="${GFC_LIB:-$GFC_DATA/lib}"
 GFC_LOG_DIR="${GFC_LOG_DIR:-/gfc-client/log}"
+# Source lib-gfc-paths.sh early so helper functions are available for later
+# migration, but DO NOT run gfc_migrate_layout yet — it must run AFTER all
+# services that hold open descriptors into /etc/gfc-client have been stopped,
+# otherwise overlayfs refuses to mv the real dir (Resource busy).
 for _p in "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" \
 	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
 	if [ -f "$_p" ]; then . "$_p"; break; fi
 done
-# gfc_migrate_volatile_lib runs gfc_migrate_layout first (creates /gfc-client tree
-# and compat symlinks), then copies any legacy volatile lib state into data/lib.
-[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
 GFC_MOSDNS_USER="${GFC_MOSDNS_USER:-mosdns}"
 GFC_MOSDNS_UID="${GFC_MOSDNS_UID:-65353}"
 GFC_SINGBOX_USER="${GFC_SINGBOX_USER:-singbox}"
@@ -171,6 +172,13 @@ else
 	pkill gfc-bootstrap 2>/dev/null || true
 	sleep 1
 fi
+
+# ---- migration AFTER service stop ----
+# All file descriptors into /etc/gfc-client are now closed; overlayfs allows
+# mv of the real dir → compat symlinks can be created cleanly.
+step "migrate layout to /gfc-client + compat symlinks"
+[ "$(type gfc_migrate_layout 2>/dev/null)" = function ] && gfc_migrate_layout 2>/dev/null || true
+[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
 
 step "install binaries"
 for bin in gfc-api gfc-agent gfc-bootstrap; do
