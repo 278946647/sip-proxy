@@ -299,24 +299,24 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/settings/singbox/logging", s.putLogging)
 
 		// ---- Phase 2: local object CRUD + policy apply + auth ----
-		v1.GET    "/objects/addresses",            s.listAddresses
-		v1.POST   "/objects/addresses",            s.createAddress
-		v1.PUT    "/objects/addresses/:id",        s.updateAddress
-		v1.DELETE "/objects/addresses/:id",        s.deleteAddress
-		v1.GET    "/objects/groups",               s.listAddressGroups
-		v1.POST   "/objects/groups",               s.createAddressGroup
-		v1.PUT    "/objects/groups/:id",           s.updateAddressGroup
-		v1.DELETE "/objects/groups/:id",           s.deleteAddressGroup
-		v1.GET    "/objects/apps",                 s.listApps
-		v1.POST   "/objects/apps",                 s.createApp
-		v1.PUT    "/objects/apps/:id",             s.updateApp
-		v1.DELETE "/objects/apps/:id",             s.deleteApp
-		v1.POST   "/policy/apply",                 s.applyPolicy
-		v1.POST   "/policy/audit",                 s.auditPolicy
-		v1.GET    "/policy/effective",             s.effectivePolicy
-		v1.POST   "/auth/login",                   s.login
-		v1.GET    "/auth/status",                  s.authStatus
-		v1.POST   "/auth/change-password",         s.changePassword
+		v1.GET("/objects/addresses", s.listAddresses)
+		v1.POST("/objects/addresses", s.createAddress)
+		v1.PUT("/objects/addresses/:id", s.updateAddress)
+		v1.DELETE("/objects/addresses/:id", s.deleteAddress)
+		v1.GET("/objects/groups", s.listAddressGroups)
+		v1.POST("/objects/groups", s.createAddressGroup)
+		v1.PUT("/objects/groups/:id", s.updateAddressGroup)
+		v1.DELETE("/objects/groups/:id", s.deleteAddressGroup)
+		v1.GET("/objects/apps", s.listApps)
+		v1.POST("/objects/apps", s.createApp)
+		v1.PUT("/objects/apps/:id", s.updateApp)
+		v1.DELETE("/objects/apps/:id", s.deleteApp)
+		v1.POST("/policy/apply", s.applyPolicy)
+		v1.POST("/policy/audit", s.auditPolicy)
+		v1.GET("/policy/effective", s.effectivePolicy)
+		v1.POST("/auth/login", s.login)
+		v1.GET("/auth/status", s.authStatus)
+		v1.POST("/auth/change-password", s.changePassword)
 	}
 
 	// legacy /api paths for compatibility
