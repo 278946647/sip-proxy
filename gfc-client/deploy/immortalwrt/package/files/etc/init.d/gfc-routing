@@ -5,7 +5,8 @@ STOP=21
 
 USE_PROCD=0
 
-ROUTING=/usr/lib/gfc-client/deploy/immortalwrt/gfc-routing.sh
+ROUTING="${GFC_ROOT:-/gfc-client/app}/deploy/immortalwrt/gfc-routing.sh"
+[ -f "$ROUTING" ] || ROUTING="/usr/lib/gfc-client/deploy/immortalwrt/gfc-routing.sh"
 
 start_service() {
 	# Prefer direct script so boot always installs NAT/DNS hijack even without gfctun.

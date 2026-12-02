@@ -39,16 +39,16 @@ trap 'rm -rf "$WORK"' EXIT
 
 PKG="gfc-immortalwrt-runtime-${LABEL}-${VERSION}"
 STAGE="$WORK/$PKG"
-mkdir -p "$STAGE/bin" "$STAGE/usr/lib/gfc-client"
+mkdir -p "$STAGE/bin" "$STAGE/gfc-client/app"
 
 install -m 755 "$ROOT/bin/gfc-api" "$STAGE/bin/gfc-api"
 install -m 755 "$ROOT/bin/gfc-agent" "$STAGE/bin/gfc-agent"
 install -m 755 "$ROOT/bin/gfc-bootstrap" "$STAGE/bin/gfc-bootstrap"
-cp -a "$ROOT/deploy" "$STAGE/usr/lib/gfc-client/"
-cp -a "$ROOT/share" "$STAGE/usr/lib/gfc-client/"
-printf '%s\n' "$VERSION" >"$STAGE/usr/lib/gfc-client/VERSION"
-chmod +x "$STAGE/usr/lib/gfc-client/deploy/immortalwrt/"*.sh 2>/dev/null || true
-find "$STAGE/usr/lib/gfc-client/deploy" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
+cp -a "$ROOT/deploy" "$STAGE/gfc-client/app/"
+cp -a "$ROOT/share" "$STAGE/gfc-client/app/"
+printf '%s\n' "$VERSION" >"$STAGE/gfc-client/app/VERSION"
+chmod +x "$STAGE/gfc-client/app/deploy/immortalwrt/"*.sh 2>/dev/null || true
+find "$STAGE/gfc-client/app/deploy" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
 
 cat >"$STAGE/install.sh" <<'EOF'
 #!/bin/sh
@@ -96,30 +96,48 @@ cp bin/gfc-agent /tmp/gfc-agent
 cp bin/gfc-bootstrap /tmp/gfc-bootstrap
 verify_bin_arch /tmp/gfc-api
 
-step "install deploy + share under /usr/lib/gfc-client"
-mkdir -p /usr/lib/gfc-client
-cp -a usr/lib/gfc-client/deploy /usr/lib/gfc-client/
-cp -a usr/lib/gfc-client/share /usr/lib/gfc-client/
-if [ -f usr/lib/gfc-client/VERSION ]; then
-	cp -f usr/lib/gfc-client/VERSION /usr/lib/gfc-client/VERSION
-	if [ -z "${GFC_UPGRADE_VERSION:-}" ]; then
-		GFC_UPGRADE_VERSION="$(tr -d '\n' < /usr/lib/gfc-client/VERSION)"
-		export GFC_UPGRADE_VERSION
-	fi
+step "install deploy + share under /gfc-client/app (atomic: old kept as *.bak)"
+mkdir -p /gfc-client/app
+for _sub in deploy share VERSION; do
+	[ -e "gfc-client/app/$_sub" ] || continue
+	[ -e "/gfc-client/app/$_sub" ] || continue
+	rm -rf "/gfc-client/app/$_sub.bak" 2>/dev/null || true
+	mv "/gfc-client/app/$_sub" "/gfc-client/app/$_sub.bak" 2>/dev/null || true
+done
+cp -a gfc-client/app/deploy /gfc-client/app/
+cp -a gfc-client/app/share /gfc-client/app/
+[ -f gfc-client/app/VERSION ] && cp -f gfc-client/app/VERSION /gfc-client/app/VERSION
+if [ -f /gfc-client/app/VERSION ] && [ -z "${GFC_UPGRADE_VERSION:-}" ]; then
+	GFC_UPGRADE_VERSION="$(tr -d '\n' < /gfc-client/app/VERSION)"
+	export GFC_UPGRADE_VERSION
 fi
-chmod +x /usr/lib/gfc-client/deploy/immortalwrt/*.sh
+chmod +x /gfc-client/app/deploy/immortalwrt/*.sh 2>/dev/null || true
+find /gfc-client/app/deploy -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
 
-if [ -x /usr/lib/gfc-client/deploy/immortalwrt/upgrade-runtime.sh ]; then
+step "ensure canonical /gfc-client layout + backward-compat symlinks"
+for _p in /gfc-client/app/deploy/immortalwrt/lib-gfc-paths.sh \
+	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
+	if [ -f "$_p" ]; then . "$_p"; break; fi
+done
+[ "$(type gfc_migrate_layout 2>/dev/null)" = function ] && gfc_migrate_layout 2>/dev/null || true
+[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
+
+export GFC_ROOT=/gfc-client/app
+export GFC_ETC=/gfc-client/data
+export GFC_LIB=/gfc-client/data/lib
+export GFC_LOG_DIR=/gfc-client/log
+
+if [ -x /gfc-client/app/deploy/immortalwrt/upgrade-runtime.sh ]; then
 	step "upgrade existing runtime (GFC_SAFE_INSTALL=1 skips bootstrap; GFC_SKIP_DATAPLANE=1 skips sing-box)"
-	/usr/lib/gfc-client/deploy/immortalwrt/upgrade-runtime.sh
+	/gfc-client/app/deploy/immortalwrt/upgrade-runtime.sh
 else
 	step "first-time install-runtime"
 	mv /tmp/gfc-api /usr/bin/gfc-api
 	mv /tmp/gfc-agent /usr/bin/gfc-agent
 	mv /tmp/gfc-bootstrap /usr/bin/gfc-bootstrap
 	chmod +x /usr/bin/gfc-api /usr/bin/gfc-agent /usr/bin/gfc-bootstrap
-	/usr/lib/gfc-client/deploy/immortalwrt/install-runtime.sh
-	/usr/lib/gfc-client/deploy/immortalwrt/install-luci-app.sh
+	/gfc-client/app/deploy/immortalwrt/install-runtime.sh
+	/gfc-client/app/deploy/immortalwrt/install-luci-app.sh
 fi
 step "done"
 EOF

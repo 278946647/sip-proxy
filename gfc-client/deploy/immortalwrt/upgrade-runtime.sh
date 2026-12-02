@@ -1,14 +1,18 @@
 #!/bin/sh
 set -eu
 
-GFC_ROOT="${GFC_ROOT:-/usr/lib/gfc-client}"
-GFC_ETC="${GFC_ETC:-/etc/gfc-client}"
-GFC_LIB="${GFC_LIB:-/etc/gfc-client/lib}"
-GFC_LOG_DIR="${GFC_LOG_DIR:-/var/log/gfc-client}"
-if [ -f "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" ]; then
-	. "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh"
-	gfc_migrate_volatile_lib
-fi
+GFC_ROOT="${GFC_ROOT:-/gfc-client/app}"
+GFC_DATA="${GFC_DATA:-/gfc-client/data}"
+GFC_ETC="${GFC_ETC:-$GFC_DATA}"
+GFC_LIB="${GFC_LIB:-$GFC_DATA/lib}"
+GFC_LOG_DIR="${GFC_LOG_DIR:-/gfc-client/log}"
+for _p in "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" \
+	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
+	if [ -f "$_p" ]; then . "$_p"; break; fi
+done
+# gfc_migrate_volatile_lib runs gfc_migrate_layout first (creates /gfc-client tree
+# and compat symlinks), then copies any legacy volatile lib state into data/lib.
+[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
 GFC_MOSDNS_USER="${GFC_MOSDNS_USER:-mosdns}"
 GFC_MOSDNS_UID="${GFC_MOSDNS_UID:-65353}"
 GFC_SINGBOX_USER="${GFC_SINGBOX_USER:-singbox}"

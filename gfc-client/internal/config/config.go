@@ -12,12 +12,18 @@ import (
 const (
 	Version = "2.1.0"
 
-	DefaultRoot      = "/opt/gfc-client"
-	DefaultEtc       = "/etc/gfc-client"
-	DefaultLib       = "/var/lib/gfc-client"
+	// Canonical layout (ADR-0001 D6): all GFC-owned files live under /gfc-client.
+	//   app  — package-owned assets (deploy/, share/, VERSION), replaced on upgrade
+	//   data — device-persistent state (gfc.env, rendered configs, lib/state, sqlite)
+	//   log  — symlink to /tmp/gfc-log by default (persistence switch added Phase 3)
+	// Backward-compat symlinks (kept 2 major versions):
+	//   /usr/lib/gfc-client -> /gfc-client/app ; /etc/gfc-client -> /gfc-client/data
+	DefaultRoot = "/gfc-client/app"
+	DefaultEtc  = "/gfc-client/data"
+	DefaultLib  = "/var/lib/gfc-client"
 	// DefaultLibOpenWrt is overlay-persistent. On ImmortalWrt /var → /tmp (tmpfs).
-	DefaultLibOpenWrt = "/etc/gfc-client/lib"
-	DefaultLog        = "/var/log/gfc-client"
+	DefaultLibOpenWrt = "/gfc-client/data/lib"
+	DefaultLog        = "/gfc-client/log"
 	DefaultAPIPort   = 8787
 	DefaultWebPort   = 8080
 	DefaultFlashPort = 80
@@ -145,8 +151,9 @@ func Load() *Config {
 }
 
 // ResolveLib returns the state directory. On OpenWrt/ImmortalWrt, /var is tmpfs
-// (/var → /tmp), so bundle + client_state must live under /etc/gfc-client/lib.
-// Explicit GFC_LIB wins unless it is the known volatile default.
+// (/var → /tmp), so bundle + client_state must live under /gfc-client/data/lib
+// (overlay-persistent). Explicit GFC_LIB wins unless it is a known volatile/legacy
+// default, in which case the canonical path is returned.
 func ResolveLib() string {
 	lib := strings.TrimSpace(os.Getenv("GFC_LIB"))
 	if isOpenWrtHost() {
@@ -174,7 +181,7 @@ func isOpenWrtHost() bool {
 
 func isLegacyVolatileLib(lib string) bool {
 	switch strings.TrimRight(filepath.ToSlash(lib), "/") {
-	case DefaultLib, "/tmp/lib/gfc-client":
+	case DefaultLib, "/tmp/lib/gfc-client", "/etc/gfc-client/lib":
 		return true
 	}
 	return false

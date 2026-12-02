@@ -27,7 +27,7 @@ func logDir() string {
 	if v := strings.TrimSpace(os.Getenv("GFC_LOG_DIR")); v != "" {
 		return v
 	}
-	return "/var/log/gfc-client"
+	return config.DefaultLog
 }
 
 // ResultFilePath is the on-disk marker written by the install script.

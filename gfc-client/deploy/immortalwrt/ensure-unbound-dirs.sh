@@ -2,7 +2,7 @@
 # Prepare unbound directories required by GFC config (auto-trust-anchor-file, conf.d).
 set -eu
 
-GFC_LOG_DIR="${GFC_LOG_DIR:-/var/log/gfc-client}"
+GFC_LOG_DIR="${GFC_LOG_DIR:-/gfc-client/log}"
 GFC_UNBOUND_USER="${GFC_UNBOUND_USER:-unbound}"
 
 mkdir -p /etc/unbound/conf.d /etc/unbound/local.d /var/lib/unbound /var/lib/unbound/etc/unbound "$GFC_LOG_DIR"

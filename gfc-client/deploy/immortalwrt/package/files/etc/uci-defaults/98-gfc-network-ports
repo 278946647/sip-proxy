@@ -2,7 +2,8 @@
 # Run early (before 99-gfc-firstboot): WAN=first NIC, LAN=last NIC.
 set -eu
 
-DEPLOY="${GFC_ROOT:-/usr/lib/gfc-client}/deploy/immortalwrt"
+DEPLOY="${GFC_ROOT:-/gfc-client/app}/deploy/immortalwrt"
+[ -d "$DEPLOY" ] || DEPLOY="/usr/lib/gfc-client/deploy/immortalwrt"
 SCRIPT="$DEPLOY/configure-network-ports.sh"
 
 if [ -f "$SCRIPT" ]; then

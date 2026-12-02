@@ -17,7 +17,7 @@ import (
 
 const (
 	defaultPortBase   = 6001
-	openWrtRunnerPath = "/usr/lib/gfc-client/reverse-ssh-run.sh"
+	openWrtRunnerPath = "/gfc-client/app/reverse-ssh-run.sh"
 	openWrtInitPath   = "/etc/init.d/gfc-reverse-ssh"
 )
 
@@ -289,7 +289,7 @@ func (m *Manager) syncOpenWrt(host, user string, sshdPort, revSSH, revHTTP int, 
 	}
 	diag := strings.TrimSpace(string(out))
 	if diag == "" {
-		diag = "see logread and /usr/lib/gfc-client/reverse-ssh-run.sh"
+		diag = "see logread and /gfc-client/app/reverse-ssh-run.sh"
 	}
 	return false, fmt.Sprintf("gfc-reverse-ssh not running: %s", diag)
 }

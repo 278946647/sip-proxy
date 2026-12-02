@@ -1374,6 +1374,12 @@ sync_gfc_into_orig() {
   [[ -d "$orig" ]] || die "ORIG rootfs missing: $orig"
   log "sync gfc from $(basename "$root") → $(basename "$orig") (required for Image/Manifest)"
   mkdir -p "$orig/usr/bin" "$orig/usr/lib" "$orig/etc" "$orig/usr/lib/opkg/info"
+  # Canonical home: copy the real /gfc-client tree (app/bin/data) first so the
+  # compat symlinks copied below resolve inside the ORIG snapshot (image+manifest).
+  if [[ -d "$root/gfc-client" ]]; then
+    rm -rf "$orig/gfc-client"
+    cp -a "$root/gfc-client" "$orig/"
+  fi
   for bin in gfc-api gfc-agent gfc-bootstrap; do
     [[ -f "$root/usr/bin/$bin" ]] && cp -a "$root/usr/bin/$bin" "$orig/usr/bin/$bin"
   done

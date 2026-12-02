@@ -93,7 +93,11 @@ func Singbox(clashURL string) map[string]any {
 
 func Unbound(logPath string, tailLines int) map[string]any {
 	if logPath == "" {
-		logPath = "/var/log/gfc-client/unbound.log"
+		if v := strings.TrimSpace(os.Getenv("GFC_LOG_DIR")); v != "" {
+			logPath = filepath.Join(v, "unbound.log")
+		} else {
+			logPath = filepath.Join(config.DefaultLog, "unbound.log")
+		}
 	}
 	return dnsLogStats(logPath, tailLines)
 }

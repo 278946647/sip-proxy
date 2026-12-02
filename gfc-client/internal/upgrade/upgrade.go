@@ -29,6 +29,7 @@ type Status struct {
 func LocalVersion() string {
 	paths := []string{
 		os.Getenv("GFC_ROOT") + "/VERSION",
+		"/gfc-client/app/VERSION",
 		"/usr/lib/gfc-client/VERSION",
 		"/opt/gfc-client/VERSION",
 	}

@@ -8,8 +8,8 @@
 set -eu
 
 ACTION="${1:-apply}"
-GFC_ROOT="${GFC_ROOT:-/usr/lib/gfc-client}"
-GFC_ETC="${GFC_ETC:-/etc/gfc-client}"
+GFC_ROOT="${GFC_ROOT:-/gfc-client/app}"
+GFC_ETC="${GFC_ETC:-/gfc-client/data}"
 if [ -f "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" ]; then
 	. "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh"
 	gfc_resolve_lib

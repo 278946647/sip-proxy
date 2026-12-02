@@ -1,10 +1,16 @@
 #!/bin/sh
 set -eu
 
-GFC_ROOT="${GFC_ROOT:-/usr/lib/gfc-client}"
-GFC_ETC="${GFC_ETC:-/etc/gfc-client}"
-GFC_LIB="${GFC_LIB:-/etc/gfc-client/lib}"
-GFC_LOG_DIR="${GFC_LOG_DIR:-/var/log/gfc-client}"
+GFC_ROOT="${GFC_ROOT:-/gfc-client/app}"
+GFC_DATA="${GFC_DATA:-/gfc-client/data}"
+GFC_ETC="${GFC_ETC:-$GFC_DATA}"
+GFC_LIB="${GFC_LIB:-$GFC_DATA/lib}"
+GFC_LOG_DIR="${GFC_LOG_DIR:-/gfc-client/log}"
+for _p in "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" \
+	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
+	if [ -f "$_p" ]; then . "$_p"; break; fi
+done
+[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
 GFC_WEB_PORT="${GFC_CLIENT_WEB_PORT:-8080}"
 GFC_MOSDNS_PORT="${GFC_MOSDNS_PORT:-1053}"
 GFC_MOSDNS_USER="${GFC_MOSDNS_USER:-mosdns}"

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-GFC_ROOT="${GFC_ROOT:-/usr/lib/gfc-client}"
+GFC_ROOT="${GFC_ROOT:-/gfc-client/app}"
 SRC="${GFC_ROOT}/deploy/immortalwrt/luci-app-gfc"
 WWW_SRC="${GFC_ROOT}/deploy/immortalwrt/www"
 

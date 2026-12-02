@@ -37,20 +37,32 @@ define Build/Compile
 endef
 
 define Package/gfc-client/install
+	# Canonical home: /gfc-client (ADR-0001 D6). System paths keep only symlinks.
+	$(INSTALL_DIR) $(1)/gfc-client/bin $(1)/gfc-client/app $(1)/gfc-client/data
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/gfc-api $(1)/gfc-client/bin/gfc-api
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/gfc-agent $(1)/gfc-client/bin/gfc-agent
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/gfc-bootstrap $(1)/gfc-client/bin/gfc-bootstrap
 	$(INSTALL_DIR) $(1)/usr/bin
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/gfc-api $(1)/usr/bin/gfc-api
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/gfc-agent $(1)/usr/bin/gfc-agent
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/gfc-bootstrap $(1)/usr/bin/gfc-bootstrap
+	$(LN) /gfc-client/bin/gfc-api $(1)/usr/bin/gfc-api
+	$(LN) /gfc-client/bin/gfc-agent $(1)/usr/bin/gfc-agent
+	$(LN) /gfc-client/bin/gfc-bootstrap $(1)/usr/bin/gfc-bootstrap
 
-	$(INSTALL_DIR) $(1)/usr/lib/gfc-client
-	$(CP) $(PKG_BUILD_DIR)/deploy $(1)/usr/lib/gfc-client/
-	if [ -d "$(PKG_BUILD_DIR)/share" ]; then $(CP) $(PKG_BUILD_DIR)/share $(1)/usr/lib/gfc-client/; fi
+	$(CP) $(PKG_BUILD_DIR)/deploy $(1)/gfc-client/app/
+	if [ -d "$(PKG_BUILD_DIR)/share" ]; then $(CP) $(PKG_BUILD_DIR)/share $(1)/gfc-client/app/; fi
 	# Git may store *.sh as 0644; hotplug/init invoke them directly — force +x.
-	chmod -R a+X $(1)/usr/lib/gfc-client/deploy
-	find $(1)/usr/lib/gfc-client/deploy -type f \( -name '*.sh' -o -path '*/cgi-bin/*' \) -exec chmod 0755 {} +
+	chmod -R a+X $(1)/gfc-client/app/deploy
+	find $(1)/gfc-client/app/deploy -type f \( -name '*.sh' -o -path '*/cgi-bin/*' \) -exec chmod 0755 {} +
 
-	$(INSTALL_DIR) $(1)/etc/gfc-client
-	$(INSTALL_CONF) ./files/etc/gfc-client/gfc.env $(1)/etc/gfc-client/gfc.env
+	$(INSTALL_CONF) ./files/etc/gfc-client/gfc.env $(1)/gfc-client/data/gfc.env
+
+	# Backward-compat symlinks (kept 2 major versions; D16). /usr/lib/gfc-client and
+	# /etc/gfc-client resolve to the canonical tree so legacy hard-coded paths keep working.
+	$(INSTALL_DIR) $(1)/usr/lib
+	$(LN) /gfc-client/app $(1)/usr/lib/gfc-client
+	$(LN) /gfc-client/data $(1)/etc/gfc-client
+	# run/log default to tmpfs (persistence switch for log added in Phase 3).
+	$(LN) /tmp/gfc $(1)/gfc-client/run
+	$(LN) /tmp/gfc-log $(1)/gfc-client/log
 
 	# Do NOT install /etc/opkg/distfeeds.conf here — base-files owns that path
 	# (opkg clash). OEM feeds come from image/files overlay (prepare_rootfs).
@@ -91,12 +103,17 @@ endef
 define Package/gfc-client/postinst
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
-mkdir -p /etc/gfc-client /etc/gfc-client/lib/state /etc/gfc-client/lib/rules /etc/gfc-client/lib/dns-lists /var/log/gfc-client
-if [ -f /usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh ]; then
-	. /usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh
-	GFC_PLATFORM=immortalwrt
-	gfc_migrate_volatile_lib
-fi
+# Migrate legacy /etc/gfc-client + /usr/lib/gfc-client into the canonical /gfc-client
+# tree and install the backward-compat symlinks (idempotent; no-op once done).
+for _p in /gfc-client/app/deploy/immortalwrt/lib-gfc-paths.sh \
+	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
+	[ -f "$$_p" ] && { . "$$_p"; break; }
+done
+export GFC_PLATFORM=immortalwrt
+[ "$$(type gfc_migrate_layout 2>/dev/null)" = function ] && gfc_migrate_layout 2>/dev/null || true
+[ "$$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
+mkdir -p /gfc-client/data/lib/state /gfc-client/data/lib/rules \
+	/gfc-client/data/lib/dns-lists /tmp/gfc-log
 /etc/init.d/unbound stop 2>/dev/null || true
 /etc/init.d/unbound disable 2>/dev/null || true
 /etc/init.d/gfc-api enable
@@ -105,10 +122,10 @@ fi
 /etc/init.d/gfc-sing-box enable
 /etc/init.d/gfc-routing enable
 /etc/init.d/gfc-lan-dhcp enable
-if [ -f /etc/gfc-client/lib/state/config_bundle.json ]; then
-	GFC_PLATFORM=immortalwrt GFC_LIB=/etc/gfc-client/lib gfc-bootstrap --reapply >/tmp/gfc-bootstrap.log 2>&1 || echo "gfc-bootstrap reapply failed; keeping existing config" >>/tmp/gfc-bootstrap.log
+if [ -f /gfc-client/data/lib/state/config_bundle.json ]; then
+	GFC_PLATFORM=immortalwrt GFC_LIB=/gfc-client/data/lib gfc-bootstrap --reapply >/tmp/gfc-bootstrap.log 2>&1 || echo "gfc-bootstrap reapply failed; keeping existing config" >>/tmp/gfc-bootstrap.log
 else
-	GFC_PLATFORM=immortalwrt GFC_LIB=/etc/gfc-client/lib gfc-bootstrap >/tmp/gfc-bootstrap.log 2>&1 || true
+	GFC_PLATFORM=immortalwrt GFC_LIB=/gfc-client/data/lib gfc-bootstrap >/tmp/gfc-bootstrap.log 2>&1 || true
 fi
 exit 0
 endef
