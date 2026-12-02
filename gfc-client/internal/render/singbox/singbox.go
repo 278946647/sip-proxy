@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
+	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
 )
 
@@ -104,7 +105,7 @@ func (r *Renderer) IdleConfig() map[string]any {
 	}
 }
 
-func (r *Renderer) RenderActive(payload map[string]any, ruleSets []map[string]any) (map[string]any, error) {
+func (r *Renderer) RenderActive(payload map[string]any, ruleSets []map[string]any, objs *objects.Manager) (map[string]any, error) {
 	node, _ := payload["node"].(map[string]any)
 	vless, _ := payload["vless"].(map[string]any)
 	if node == nil || vless == nil {
@@ -251,6 +252,15 @@ func (r *Renderer) RenderActive(payload map[string]any, ruleSets []map[string]an
 			}
 			// Other traffic uses selected international outbound.
 			routeRules = append(routeRules, map[string]any{"outbound": intlTag})
+		}
+	}
+
+	// --- Phase 2: user-defined objects (addresses/groups/apps) merged as
+	// route rules. Inserted at the TOP of routeRules so user intent wins
+	// over the proxy-prefer default. Nil objects Manager → no-op.
+	if objs != nil {
+		if objRules := buildObjectRules(objs); len(objRules) > 0 {
+			routeRules = append(objRules, routeRules...)
 		}
 	}
 
@@ -859,4 +869,42 @@ func CheckConfig(path string) error {
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// buildObjectRules converts objects.Manager.AllForRender() output into
+// sing-box route rule maps. Each RenderRule becomes one route rule.
+// Outbound mapping:
+//
+//	action="direct" → "direct"
+//	action="proxy"  → preferProxyTag (proxy-prefer, VLESS urltest)
+func buildObjectRules(objs *objects.Manager) []map[string]any {
+	raw := objs.AllForRender()
+	if len(raw) == 0 {
+		return nil
+	}
+	rules := make([]map[string]any, 0, len(raw))
+	for _, rr := range raw {
+		if len(rr.DomainSuffix) == 0 && len(rr.IPCIDR) == 0 && len(rr.GeoIP) == 0 {
+			continue
+		}
+		var outbound string
+		switch rr.Action {
+		case "direct":
+			outbound = "direct"
+		default:
+			outbound = preferProxyTag
+		}
+		m := map[string]any{"outbound": outbound}
+		if len(rr.DomainSuffix) > 0 {
+			m["domain_suffix"] = rr.DomainSuffix
+		}
+		if len(rr.IPCIDR) > 0 {
+			m["ip_cidr"] = rr.IPCIDR
+		}
+		if len(rr.GeoIP) > 0 {
+			m["geoip"] = rr.GeoIP
+		}
+		rules = append(rules, m)
+	}
+	return rules
 }

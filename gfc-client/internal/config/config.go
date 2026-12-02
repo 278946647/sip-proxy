@@ -75,6 +75,11 @@ type Paths struct {
 	DnsmasqConf     string
 	BackupsDir      string
 	WebRoot         string
+	// Phase 2 — object store + auth
+	ObjectsDir      string
+	ObjectsFile     string // objects.json (addresses + groups + apps combined)
+	AdminFile       string // admin.json (admin password hash)
+	JWTSecretFile   string // .jwt-secret (32-byte signing key)
 }
 
 type Config struct {
@@ -131,6 +136,10 @@ func Load() *Config {
 		DnsmasqConf:     filepath.Join(etc, "dnsmasq.conf"),
 		BackupsDir:      filepath.Join(lib, "backups"),
 		WebRoot:         filepath.Join(root, "web"),
+		ObjectsDir:      filepath.Join(etc, "objects"),
+		ObjectsFile:     filepath.Join(etc, "objects", "objects.json"),
+		AdminFile:       filepath.Join(etc, "admin.json"),
+		JWTSecretFile:   filepath.Join(etc, ".jwt-secret"),
 	}
 
 	return &Config{
@@ -250,6 +259,7 @@ func (c *Config) EnsureDirs() error {
 		filepath.Join(c.Paths.Etc, "policy-routing"),
 		c.Paths.Log,
 		c.Paths.BackupsDir,
+		c.Paths.ObjectsDir,
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {

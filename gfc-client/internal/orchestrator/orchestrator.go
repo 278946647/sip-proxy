@@ -11,6 +11,7 @@ import (
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
 	"github.com/278946647/sip-proxy/gfc-client/internal/dnslists"
+	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
 	"github.com/278946647/sip-proxy/gfc-client/internal/payload"
 	"github.com/278946647/sip-proxy/gfc-client/internal/platform"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
@@ -28,6 +29,8 @@ type Orchestrator struct {
 	unbound  *unbound.Renderer
 	rules    *rules.Manager
 	dnsLists *dnslists.Manager
+	// Phase 2 — local user objects (optional, nil until injected by main).
+	objs *objects.Manager
 }
 
 func New(cfg *config.Config) *Orchestrator {
@@ -38,6 +41,12 @@ func New(cfg *config.Config) *Orchestrator {
 		rules:    rules.New(cfg),
 		dnsLists: dnslists.New(cfg),
 	}
+}
+
+// SetObjects injects the local object manager. Safe to call before New()
+// or after; RenderActive calls guard against nil.
+func (o *Orchestrator) SetObjects(m *objects.Manager) {
+	o.objs = m
 }
 
 func (o *Orchestrator) trackedFiles() map[string]string {
@@ -186,7 +195,7 @@ func (o *Orchestrator) applyPayload(p map[string]any, version string, restart, s
 	msgs = append(msgs, "unbound ok")
 
 	ruleSets := o.rules.Entries()
-	cfg, err := o.singbox.RenderActive(p, ruleSets)
+	cfg, err := o.singbox.RenderActive(p, ruleSets, o.objs)
 	if err != nil {
 		o.rollbackQuiet()
 		return false, err.Error()
@@ -483,7 +492,7 @@ func (o *Orchestrator) ReloadSingbox() (bool, string) {
 		addr, _ := node["address"].(string)
 		if strings.TrimSpace(addr) != "" {
 			ruleSets := o.rules.Entries()
-			cfg, err := o.singbox.RenderActive(p, ruleSets)
+			cfg, err := o.singbox.RenderActive(p, ruleSets, o.objs)
 			if err != nil {
 				msgs = append(msgs, "sing-box render: "+err.Error())
 			} else if err := singbox.WriteConfig(o.cfg.Paths.SingboxConfig, cfg); err != nil {

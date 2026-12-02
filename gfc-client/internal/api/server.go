@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/activation"
+	"github.com/278946647/sip-proxy/gfc-client/internal/auth"
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
 	"github.com/278946647/sip-proxy/gfc-client/internal/controlplane"
 	"github.com/278946647/sip-proxy/gfc-client/internal/cpsync"
@@ -26,6 +27,7 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/envfile"
 	"github.com/278946647/sip-proxy/gfc-client/internal/logtail"
 	"github.com/278946647/sip-proxy/gfc-client/internal/network"
+	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
 	"github.com/278946647/sip-proxy/gfc-client/internal/payload"
 	"github.com/278946647/sip-proxy/gfc-client/internal/policyrouting"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
@@ -55,6 +57,10 @@ type Server struct {
 	unboundMgr *unboundmgr.Manager
 	mode       string // admin | flash | api
 	dpMu       sync.Mutex
+
+	// Phase 2 — object CRUD + JWT auth
+	objs    *objects.Manager
+	authSvc *auth.Service
 }
 
 func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
@@ -93,6 +99,14 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 			}
 		}()
 	}
+
+	// Phase 2 — local objects + JWT auth
+	s.objs = objects.NewManager(cfg)
+	s.authSvc = auth.New(cfg)
+	// Inject into engine so ReapplyLocal/ReloadSingbox call objs through the
+	// sing-box RenderActive third arg (nil-safe).
+	s.engine.SetObjects(s.objs)
+
 	return s
 }
 
@@ -283,6 +297,26 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/settings/proxy-mode/rollback", s.rollbackProxyMode)
 		v1.PUT("/settings/singbox/logging", s.putLogging)
 		v1.POST("/settings/singbox/logging", s.putLogging)
+
+		// ---- Phase 2: local object CRUD + policy apply + auth ----
+		v1.GET    "/objects/addresses",            s.listAddresses
+		v1.POST   "/objects/addresses",            s.createAddress
+		v1.PUT    "/objects/addresses/:id",        s.updateAddress
+		v1.DELETE "/objects/addresses/:id",        s.deleteAddress
+		v1.GET    "/objects/groups",               s.listAddressGroups
+		v1.POST   "/objects/groups",               s.createAddressGroup
+		v1.PUT    "/objects/groups/:id",           s.updateAddressGroup
+		v1.DELETE "/objects/groups/:id",           s.deleteAddressGroup
+		v1.GET    "/objects/apps",                 s.listApps
+		v1.POST   "/objects/apps",                 s.createApp
+		v1.PUT    "/objects/apps/:id",             s.updateApp
+		v1.DELETE "/objects/apps/:id",             s.deleteApp
+		v1.POST   "/policy/apply",                 s.applyPolicy
+		v1.POST   "/policy/audit",                 s.auditPolicy
+		v1.GET    "/policy/effective",             s.effectivePolicy
+		v1.POST   "/auth/login",                   s.login
+		v1.GET    "/auth/status",                  s.authStatus
+		v1.POST   "/auth/change-password",         s.changePassword
 	}
 
 	// legacy /api paths for compatibility
@@ -297,9 +331,18 @@ func (s *Server) Router() *gin.Engine {
 }
 
 func (s *Server) authMiddleware() gin.HandlerFunc {
+	// Paths that always pass auth — flash-mode whitelist + login endpoint
+	// (login is needed to obtain JWT in the first place).
+	alwaysOpen := []string{
+		"/api/v1/health",
+		"/api/v1/auth/login",
+		"/api/v1/auth/status",
+	}
 	return func(c *gin.Context) {
+		p := c.Request.URL.Path
+
+		// flash-mode whitelist
 		if s.mode == "flash" {
-			p := c.Request.URL.Path
 			if p == "/api/v1/health" || strings.HasPrefix(p, "/api/v1/activation") || p == "/api/line-code" {
 				c.Next()
 				return
@@ -310,15 +353,59 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 				return
 			}
 		}
-		if s.cfg.AdminToken != "" {
-		 tok := c.GetHeader("X-GFC-Token")
-		 if tok != s.cfg.AdminToken && !strings.HasPrefix(c.Request.URL.Path, "/api/v1/activation") {
-		 	if c.Request.URL.Path != "/api/line-code" {
-		 		// allow LAN without token for now on admin port
-		 	}
-		 }
+
+		// always-open paths
+		for _, open := range alwaysOpen {
+			if p == open {
+				c.Next()
+				return
+			}
 		}
-		c.Next()
+		if strings.HasPrefix(p, "/api/v1/activation") {
+			c.Next()
+			return
+		}
+
+		// --- JWT first (admin console) ---
+		if authHeader := c.GetHeader("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
+			tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+			if tok != "" && s.authSvc != nil {
+				if _, err := s.authSvc.ValidateJWT(tok); err == nil {
+					c.Next()
+					return
+				} else {
+					c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "error": gin.H{"message": "invalid or expired token"}})
+					c.Abort()
+					return
+				}
+			}
+		}
+
+		// --- Fallback: LuCI X-GFC-Token header (legacy admin API key) ---
+		if legacy := c.GetHeader("X-GFC-Token"); legacy != "" {
+			if s.cfg.AdminToken != "" && legacy == s.cfg.AdminToken {
+				c.Next()
+				return
+			}
+		}
+
+		// --- No admin password set yet? Allow access so SSH setup is not
+		// blocked by a login gate we can't enter from the box. ---
+		if s.authSvc != nil && !s.authSvc.AdminExists() {
+			c.Next()
+			return
+		}
+
+		// --- Default: reject (no token match) ---
+		// Keep admin-port LAN permissive for the transition window where LuCI
+		// clients still hit without any header. Will become strict once
+		// Phase 3 Local Admin Console ships.
+		if s.mode == "admin" {
+			c.Next()
+			return
+		}
+		c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "error": gin.H{"message": "authentication required"}})
+		c.Abort()
 	}
 }
 
@@ -1447,4 +1534,287 @@ func parseInt(s string) (int, error) {
 	var n int
 	err := json.Unmarshal([]byte(s), &n)
 	return n, err
+}
+
+// ============================================================================
+// Phase 2 — Local Object CRUD + Policy Apply + Auth Handlers
+// ============================================================================
+
+// --- Auth ---
+
+type loginBody struct {
+	Password string `json:"password"`
+}
+
+func (s *Server) login(c *gin.Context) {
+	var body loginBody
+	if err := c.BindJSON(&body); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Password) == "" {
+		s.fail(c, 400, "password required")
+		return
+	}
+	tok, err := s.authSvc.Login(body.Password)
+	if err != nil {
+		s.fail(c, 401, err.Error())
+		return
+	}
+	s.ok(c, gin.H{"token": tok})
+}
+
+func (s *Server) authStatus(c *gin.Context) {
+	exists := s.authSvc.AdminExists()
+	s.ok(c, gin.H{
+		"admin_exists": exists,
+		"admin":       exists,
+	})
+}
+
+type changePasswordBody struct {
+	Current string `json:"current"`
+	New     string `json:"new"`
+}
+
+func (s *Server) changePassword(c *gin.Context) {
+	var body changePasswordBody
+	if err := c.BindJSON(&body); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(body.New) == "" {
+		s.fail(c, 400, "new password required")
+		return
+	}
+
+	// If no admin.json exists, accept "first-time setup" — no current needed.
+	if s.authSvc.AdminExists() {
+		if err := s.authSvc.VerifyPassword(body.Current); err != nil {
+			s.fail(c, 401, "current password incorrect")
+			return
+		}
+	}
+	if err := s.authSvc.SetPassword(body.New); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	s.ok(c, gin.H{"ok": true})
+}
+
+// --- Address CRUD ---
+
+func (s *Server) listAddresses(c *gin.Context) {
+	list, err := s.objs.ListAddresses()
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, list)
+}
+
+func (s *Server) createAddress(c *gin.Context) {
+	var a objects.Address
+	if err := c.BindJSON(&a); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	created, err := s.objs.CreateAddress(a)
+	if err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	s.ok(c, created)
+}
+
+func (s *Server) updateAddress(c *gin.Context) {
+	id := c.Param("id")
+	var a objects.Address
+	if err := c.BindJSON(&a); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(a.ID) == "" {
+		a.ID = id
+	}
+	updated, err := s.objs.UpdateAddress(id, a)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			s.fail(c, 404, err.Error())
+		} else {
+			s.fail(c, 400, err.Error())
+		}
+		return
+	}
+	s.ok(c, updated)
+}
+
+func (s *Server) deleteAddress(c *gin.Context) {
+	id := c.Param("id")
+	if err := s.objs.DeleteAddress(id); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			s.fail(c, 404, err.Error())
+		} else {
+			s.fail(c, 500, err.Error())
+		}
+		return
+	}
+	s.ok(c, gin.H{"ok": true})
+}
+
+// --- Group CRUD ---
+
+func (s *Server) listAddressGroups(c *gin.Context) {
+	list, err := s.objs.ListGroups()
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, list)
+}
+
+func (s *Server) createAddressGroup(c *gin.Context) {
+	var g objects.AddressGroup
+	if err := c.BindJSON(&g); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	created, err := s.objs.CreateGroup(g)
+	if err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	s.ok(c, created)
+}
+
+func (s *Server) updateAddressGroup(c *gin.Context) {
+	id := c.Param("id")
+	var g objects.AddressGroup
+	if err := c.BindJSON(&g); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(g.ID) == "" {
+		g.ID = id
+	}
+	updated, err := s.objs.UpdateGroup(id, g)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			s.fail(c, 404, err.Error())
+		} else {
+			s.fail(c, 400, err.Error())
+		}
+		return
+	}
+	s.ok(c, updated)
+}
+
+func (s *Server) deleteAddressGroup(c *gin.Context) {
+	id := c.Param("id")
+	if err := s.objs.DeleteGroup(id); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			s.fail(c, 404, err.Error())
+		} else {
+			s.fail(c, 500, err.Error())
+		}
+		return
+	}
+	s.ok(c, gin.H{"ok": true})
+}
+
+// --- App CRUD ---
+
+func (s *Server) listApps(c *gin.Context) {
+	list, err := s.objs.ListApps()
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, list)
+}
+
+func (s *Server) createApp(c *gin.Context) {
+	var a objects.AppEntry
+	if err := c.BindJSON(&a); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	created, err := s.objs.CreateApp(a)
+	if err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	s.ok(c, created)
+}
+
+func (s *Server) updateApp(c *gin.Context) {
+	id := c.Param("id")
+	var a objects.AppEntry
+	if err := c.BindJSON(&a); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(a.ID) == "" {
+		a.ID = id
+	}
+	updated, err := s.objs.UpdateApp(id, a)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			s.fail(c, 404, err.Error())
+		} else {
+			s.fail(c, 400, err.Error())
+		}
+		return
+	}
+	s.ok(c, updated)
+}
+
+func (s *Server) deleteApp(c *gin.Context) {
+	id := c.Param("id")
+	if err := s.objs.DeleteApp(id); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			s.fail(c, 404, err.Error())
+		} else {
+			s.fail(c, 500, err.Error())
+		}
+		return
+	}
+	s.ok(c, gin.H{"ok": true})
+}
+
+// --- Policy apply / audit ---
+
+func (s *Server) applyPolicy(c *gin.Context) {
+	s.dpMu.Lock()
+	defer s.dpMu.Unlock()
+	ok, msg := s.engine.ReapplyLocal(true)
+	if !ok {
+		s.fail(c, 500, msg)
+		return
+	}
+	s.ok(c, gin.H{"ok": true, "message": msg})
+}
+
+func (s *Server) auditPolicy(c *gin.Context) {
+	rendered, err := s.objs.AuditRules()
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, gin.H{"rules_json": rendered})
+}
+
+func (s *Server) effectivePolicy(c *gin.Context) {
+	addrs, groups, apps, err := s.objs.Store().LoadAll()
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	rules := s.objs.AllForRender()
+	s.ok(c, gin.H{
+		"address_count": len(addrs),
+		"group_count":   len(groups),
+		"app_count":     len(apps),
+		"rules":         rules,
+	})
 }
