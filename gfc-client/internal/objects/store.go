@@ -118,6 +118,10 @@ func (s *Store) GetAddress(id string) (Address, error) {
 }
 
 func (s *Store) CreateAddress(a Address) (Address, error) {
+	// Generate ID before validation — Base.Validate() requires a non-empty ID.
+	if a.ID == "" {
+		a.ID = newID("adr_")
+	}
 	if err := a.Validate(); err != nil {
 		return a, err
 	}
@@ -127,13 +131,9 @@ func (s *Store) CreateAddress(a Address) (Address, error) {
 	if err != nil {
 		return a, err
 	}
-	if a.ID == "" {
-		a.ID = newID("adr_")
-	} else {
-		for _, ex := range f.Addresses {
-			if ex.ID == a.ID {
-				return a, fmt.Errorf("address %q already exists", a.ID)
-			}
+	for _, ex := range f.Addresses {
+		if ex.ID == a.ID {
+			return a, fmt.Errorf("address %q already exists", a.ID)
 		}
 	}
 	now := time.Now().UTC()
@@ -147,6 +147,7 @@ func (s *Store) CreateAddress(a Address) (Address, error) {
 }
 
 func (s *Store) UpdateAddress(id string, a Address) (Address, error) {
+	a.ID = id
 	if err := a.Validate(); err != nil {
 		return a, err
 	}
@@ -213,6 +214,9 @@ func (s *Store) ListGroups() ([]AddressGroup, error) {
 }
 
 func (s *Store) CreateGroup(g AddressGroup) (AddressGroup, error) {
+	if g.ID == "" {
+		g.ID = newID("grp_")
+	}
 	if err := g.Validate(); err != nil {
 		return g, err
 	}
@@ -228,13 +232,9 @@ func (s *Store) CreateGroup(g AddressGroup) (AddressGroup, error) {
 			return g, fmt.Errorf("member %q not found in addresses", mid)
 		}
 	}
-	if g.ID == "" {
-		g.ID = newID("grp_")
-	} else {
-		for _, ex := range f.Groups {
-			if ex.ID == g.ID {
-				return g, fmt.Errorf("group %q already exists", g.ID)
-			}
+	for _, ex := range f.Groups {
+		if ex.ID == g.ID {
+			return g, fmt.Errorf("group %q already exists", g.ID)
 		}
 	}
 	now := time.Now().UTC()
@@ -248,6 +248,7 @@ func (s *Store) CreateGroup(g AddressGroup) (AddressGroup, error) {
 }
 
 func (s *Store) UpdateGroup(id string, g AddressGroup) (AddressGroup, error) {
+	g.ID = id
 	if err := g.Validate(); err != nil {
 		return g, err
 	}
@@ -315,6 +316,9 @@ func (s *Store) ListApps() ([]AppEntry, error) {
 }
 
 func (s *Store) CreateApp(a AppEntry) (AppEntry, error) {
+	if a.ID == "" {
+		a.ID = newID("app_")
+	}
 	if err := a.Validate(); err != nil {
 		return a, err
 	}
@@ -324,13 +328,9 @@ func (s *Store) CreateApp(a AppEntry) (AppEntry, error) {
 	if err != nil {
 		return a, err
 	}
-	if a.ID == "" {
-		a.ID = newID("app_")
-	} else {
-		for _, ex := range f.Apps {
-			if ex.ID == a.ID {
-				return a, fmt.Errorf("app %q already exists", a.ID)
-			}
+	for _, ex := range f.Apps {
+		if ex.ID == a.ID {
+			return a, fmt.Errorf("app %q already exists", a.ID)
 		}
 	}
 	now := time.Now().UTC()
@@ -344,6 +344,7 @@ func (s *Store) CreateApp(a AppEntry) (AppEntry, error) {
 }
 
 func (s *Store) UpdateApp(id string, a AppEntry) (AppEntry, error) {
+	a.ID = id
 	if err := a.Validate(); err != nil {
 		return a, err
 	}

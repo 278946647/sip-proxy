@@ -374,6 +374,9 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 					c.Next()
 					return
 				} else {
+					// Log the reason (expired vs bad signature vs malformed) —
+					// the HTTP response stays generic. Visible via logread.
+					log.Printf("auth: jwt rejected for %s: %v (token len=%d)", p, err, len(tok))
 					c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "error": gin.H{"message": "invalid or expired token"}})
 					c.Abort()
 					return

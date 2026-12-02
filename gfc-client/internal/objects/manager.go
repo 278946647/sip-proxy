@@ -3,6 +3,7 @@ package objects
 import (
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"net"
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
@@ -188,39 +189,24 @@ func ipRangeToCIDRs(startIP, endIP string) []string {
 	if s > e {
 		return nil
 	}
-	for s <= e {
-		// find the largest block starting at s that doesn't exceed e
-		maxPrefix := 32
-		for maxPrefix > 0 {
-			// if s & ((1 << (32-maxPrefix)) - 1) != 0, we can't shrink further
-			// Actually the rule: s must be aligned to the block size
-			blockSize := uint32(1) << (32 - maxPrefix)
-			if s&(blockSize-1) == 0 {
-				break
-			}
-			maxPrefix--
+	// Greedy minimal CIDR cover: at each step use the largest power-of-two
+	// block aligned at s that does not overshoot e. A contiguous range always
+	// needs at most 2*32 blocks, so a small cap protects against pathological
+	// inputs without truncating real ranges.
+	const maxBlocks = 4096
+	for s <= e && len(out) < maxBlocks {
+		var size uint32
+		if s == 0 {
+			size = 1 << 31 // largest representable block in uint32
+		} else {
+			size = s & (^s + 1) // lowest set bit = alignment of s
 		}
-		// also bound by (e - s + 1)
-		count := e - s + 1
-		// round down to nearest power of 2
-		size := uint32(1)
-		prefix := 32
-		for size <= count {
-			if s&(size-1) == 0 && s+size-1 <= e {
-				prefix = 32 - bitWidth(size) + 1
-				break
-			}
-			size <<= 1
-			prefix--
+		for size > 1 && size-1 > e-s {
+			size >>= 1
 		}
-		// use the smaller of the two prefixes
-		if maxPrefix < prefix {
-			prefix = maxPrefix
-		}
-		blockSize := uint32(1) << (32 - prefix)
-		cidr := fmt.Sprintf("%s/%d", uint32ToIP(s), prefix)
-		out = append(out, cidr)
-		s += blockSize
+		prefix := 32 - bits.Len32(size) + 1
+		out = append(out, fmt.Sprintf("%s/%d", uint32ToIP(s), prefix))
+		s += size
 	}
 	return out
 }
@@ -236,13 +222,4 @@ func ipToUint32(ip net.IP) uint32 {
 func uint32ToIP(n uint32) string {
 	return fmt.Sprintf("%d.%d.%d.%d",
 		byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
-}
-
-func bitWidth(n uint32) int {
-	w := 0
-	for n > 0 {
-		w++
-		n >>= 1
-	}
-	return w
 }

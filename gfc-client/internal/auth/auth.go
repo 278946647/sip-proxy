@@ -89,9 +89,9 @@ const (
 	jwtT      = 30 * time.Minute
 )
 
-// Claims carries the JWT payload.
+// Claims carries the JWT payload. Subject/Issuer/Expiry come from
+// RegisteredClaims so there is exactly one "sub" JSON field.
 type Claims struct {
-	Subject string `json:"sub"` // "admin"
 	jwt.RegisteredClaims
 }
 
@@ -106,13 +106,12 @@ func (s *Service) Login(password string) (string, error) {
 	}
 	now := time.Now().UTC()
 	claims := Claims{
-		Subject: "admin",
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Subject:   "admin",
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(jwtT)),
-			ID:        fmt.Sprintf("%x-%d", randomHex(8), now.UnixNano()),
+			ID:        fmt.Sprintf("%s-%d", randomHex(8), now.UnixNano()),
 		},
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -157,16 +156,19 @@ func (s *Service) loadJWTSecret() ([]byte, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	// Generate a new 32-byte secret, persist (don't overwrite existing)
+	// Generate a new 32-byte secret, persist as hex (don't overwrite existing).
+	// IMPORTANT: the in-memory key must be byte-identical to the on-disk value,
+	// otherwise tokens signed before a restart fail to verify afterwards.
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return nil, err
 	}
-	s.jwtSecret = buf[:]
-	s.secretLoaded = true
-	if err := os.WriteFile(s.cfg.Paths.JWTSecretFile, []byte(hex.EncodeToString(buf[:])), 0o600); err != nil {
+	secretStr := hex.EncodeToString(buf[:])
+	if err := os.WriteFile(s.cfg.Paths.JWTSecretFile, []byte(secretStr), 0o600); err != nil {
 		return nil, err
 	}
+	s.jwtSecret = []byte(secretStr)
+	s.secretLoaded = true
 	return s.jwtSecret, nil
 }
 
