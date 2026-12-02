@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,9 +89,21 @@ func (r *Runner) tick() {
 	// stale token so we re-activate against the new line. The activation file
 	// is the authoritative source of the device's intended line.
 	if hasToken && hasLineCode {
-		wantLineID, _ := payload["lineId"].(string)
-		if wantLineID != "" && state.LineID != wantLineID {
-			fmt.Printf("new line code detected (want=%s current=%s); dropping stale token to re-activate\n",
+		// payload["lineId"] comes from linecode.Decode (JSON → map[string]any), so a
+		// numeric line id arrives as float64; tolerate string/int forms too.
+		var wantLineID int64
+		switch v := payload["lineId"].(type) {
+		case float64:
+			wantLineID = int64(v)
+		case string:
+			wantLineID, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		case int:
+			wantLineID = int64(v)
+		case int64:
+			wantLineID = v
+		}
+		if wantLineID != 0 && int64(state.LineID) != wantLineID {
+			fmt.Printf("new line code detected (want=%d current=%d); dropping stale token to re-activate\n",
 				wantLineID, state.LineID)
 			_ = os.Remove(r.cfg.Paths.StateFile)
 			hasToken = false
