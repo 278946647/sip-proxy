@@ -3,6 +3,9 @@ import type { AppRouteRecord } from '@/router/types'
 const Layout = () => import('@/layout/index.vue')
 const Placeholder = () => import('@/views/shared/SectionPlaceholder.vue')
 const DashboardPage = () => import('@/views/overview/dashboard/index.vue')
+const DevicePage = () => import('@/views/overview/device/index.vue')
+const AlertsPage = () => import('@/views/overview/alerts/index.vue')
+const HealthPage = () => import('@/views/overview/health/index.vue')
 const NetworkSummaryPage = () => import('@/views/network/summary/index.vue')
 const NetworkWanPage = () => import('@/views/network/wan/index.vue')
 const NetworkLanPage = () => import('@/views/network/lan/index.vue')
@@ -48,9 +51,9 @@ export const asyncRoutes: AppRouteRecord[] = [
     meta: { title: '概览', icon: 'overview', rank: 1 },
     children: [
       { path: 'dashboard', name: 'OverviewDashboard', component: DashboardPage, meta: { title: 'Dashboard', auths: ['overview:read'] } },
-      { path: 'device', name: 'OverviewDevice', component: DashboardPage, meta: { title: '设备状态', auths: ['overview:read'] } },
-      { path: 'alerts', name: 'OverviewAlerts', component: DashboardPage, meta: { title: '告警中心', auths: ['overview:read'] } },
-      { path: 'health', name: 'OverviewHealth', component: DashboardPage, meta: { title: '健康度', auths: ['overview:read'] } },
+      { path: 'device', name: 'OverviewDevice', component: DevicePage, meta: { title: '设备状态', auths: ['overview:read'] } },
+      { path: 'alerts', name: 'OverviewAlerts', component: AlertsPage, meta: { title: '告警中心', auths: ['overview:read'] } },
+      { path: 'health', name: 'OverviewHealth', component: HealthPage, meta: { title: '健康度', auths: ['overview:read'] } },
     ],
   },
   {

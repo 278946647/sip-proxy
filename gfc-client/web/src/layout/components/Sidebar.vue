@@ -13,7 +13,11 @@ function isGroupActive(group: MenuItem) {
 }
 
 function toggleGroup(path: string) {
-  openGroups.value[path] = !openGroups.value[path]
+  const willOpen = !openGroups.value[path]
+  // 手风琴模式：只保留当前点击的菜单，其他全部关闭
+  const next: Record<string, boolean> = {}
+  if (willOpen) next[path] = true
+  openGroups.value = next
 }
 
 function isOpen(group: MenuItem) {

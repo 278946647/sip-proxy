@@ -1,51 +1,130 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import JsonBlock from '@/components/common/JsonBlock.vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import LineChart from '@/components/common/LineChart.vue'
 import DataTable from '@/components/common/DataTable.vue'
-import StatCard from '@/components/common/StatCard.vue'
 import { overviewApi } from '@/api/overview'
 import { connectivityApi } from '@/api/connectivity'
-import { maintenanceApi } from '@/api/maintenance'
 import { asArray, asRecord, textValue } from '@/utils/data'
 
 const loading = ref(false)
 const error = ref('')
 const status = ref<Record<string, unknown>>({})
 const health = ref<Record<string, unknown>>({})
-const metrics = ref<Record<string, unknown>>({})
-const dnsStats = ref<Record<string, unknown>>({})
-const forwardStats = ref<Record<string, unknown>>({})
 const alerts = ref<Record<string, unknown>>({})
 
+// 时间范围
+type RangeKey = '1m' | '10m' | '30m' | '1h' | '24h'
+const rangeOptions: Array<{ key: RangeKey; label: string; seconds: number }> = [
+  { key: '1m', label: '1 分钟', seconds: 60 },
+  { key: '10m', label: '10 分钟', seconds: 600 },
+  { key: '30m', label: '30 分钟', seconds: 1800 },
+  { key: '1h', label: '1 小时', seconds: 3600 },
+  { key: '24h', label: '24 小时', seconds: 86400 },
+]
+const cpuRange = ref<RangeKey>('1m')
+const memRange = ref<RangeKey>('1m')
+
+// 采样缓存：每 5 秒采集一次，最多保留 24 小时（17280 个点）
+const SAMPLE_INTERVAL = 5
+const MAX_SAMPLES = 86400 / SAMPLE_INTERVAL // 24h / 5s
+const cpuHistory = ref<Array<{ t: number; v: number }>>([])
+const memHistory = ref<Array<{ t: number; v: number }>>([])
+
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+// ---- 数据解析 ----
 const device = computed(() => asRecord(status.value.device))
 const system = computed(() => asRecord(status.value.system))
 const network = computed(() => asRecord(status.value.network))
-const tun = computed(() => asRecord(status.value.tun))
-const dns = computed(() => asRecord(status.value.dns))
 const agent = computed(() => asRecord(status.value.agent))
+const memObj = computed(() => asRecord(system.value.memory))
+const memPct = computed(() => Number(memObj.value.used_percent ?? 0))
+const cpuPct = computed(() => Number(system.value.cpu_percent ?? 0))
+
+// ---- 系统信息 ----
+const sysInfo = computed(() => {
+  // 尝试多个字段名获取 WAN IP
+  const wanConfig = asRecord(network.value.wanConfig)
+  const wanInterfaces = asArray(network.value.interfaces)
+  let wanIp = '-'
+  // 从 wanConfig 里找 ipaddr / ip / address
+  if (wanConfig.ipaddr) wanIp = textValue(wanConfig.ipaddr)
+  else if (wanConfig.ip) wanIp = textValue(wanConfig.ip)
+  else if (wanConfig.address) wanIp = textValue(wanConfig.address)
+  // 从 interfaces 里找 WAN 接口的 inet 地址
+  if (wanIp === '-' && wanInterfaces.length) {
+    const wanName = textValue(network.value.wan)
+    for (const iface of wanInterfaces) {
+      const rec = asRecord(iface)
+      if (rec.name === wanName || rec.interface === wanName) {
+        const inet = asArray(rec.addresses).find(a => {
+          const s = textValue(a)
+          return s.includes('.') && !s.includes(':')
+        })
+        if (inet) wanIp = textValue(inet).split('/')[0]
+        break
+      }
+    }
+  }
+
+  return {
+    hostname: textValue(device.value.name || device.value.device_name || device.value.hostname, '-'),
+    firmware: textValue(agent.value.version || device.value.firmware || device.value.version, '-'),
+    mode: textValue(agent.value.proxy_mode || network.value.mode || 'standard', '-'),
+    sysDate: new Date().toLocaleString('zh-CN'),
+    uptime: formatUptime(Number(system.value.uptime_sec ?? 0)),
+    wanIp,
+  }
+})
+
+function formatUptime(sec: number): string {
+  if (!sec) return '-'
+  const days = Math.floor(sec / 86400)
+  const hours = Math.floor((sec % 86400) / 3600)
+  const minutes = Math.floor((sec % 3600) / 60)
+  const parts: string[] = []
+  if (days) parts.push(`${days} 天`)
+  if (hours) parts.push(`${hours} 小时`)
+  if (minutes) parts.push(`${minutes} 分钟`)
+  return parts.join(' ') || '< 1 分钟'
+}
+
+// ---- 图表数据裁剪 ----
+function cropHistory(history: Array<{ t: number; v: number }>, rangeSec: number) {
+  if (!history.length) return []
+  const now = history[history.length - 1].t
+  const cutoff = now - rangeSec
+  return history.filter(p => p.t >= cutoff)
+}
+
+const cpuChartData = computed(() => cropHistory(cpuHistory.value, rangeOptions.find(r => r.key === cpuRange.value)!.seconds))
+const memChartData = computed(() => cropHistory(memHistory.value, rangeOptions.find(r => r.key === memRange.value)!.seconds))
+
+// ---- 服务 & 告警 ----
 const serviceRows = computed(() => Object.entries(health.value).map(([name, value]) => ({ name, ...asRecord(value) })))
 const alertRows = computed(() => asArray(alerts.value.alerts).map(asRecord))
 
+// ---- 加载 ----
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [statusRes, healthRes, metricsRes, dnsStatsRes, forwardStatsRes, agentRes, alertsRes] = await Promise.all([
+    const [statusRes, healthRes, alertsRes] = await Promise.all([
       overviewApi.status(),
       overviewApi.health(),
-      overviewApi.metrics(),
-      maintenanceApi.dnsStats(),
-      maintenanceApi.singboxStats(),
-      connectivityApi.agent(),
       overviewApi.alerts(),
     ])
     if (statusRes.ok) status.value = statusRes.data
     if (healthRes.ok) health.value = healthRes.data
-    if (metricsRes.ok) metrics.value = metricsRes.data
-    if (dnsStatsRes.ok) dnsStats.value = dnsStatsRes.data
-    if (forwardStatsRes.ok) forwardStats.value = forwardStatsRes.data
-    if (agentRes.ok) status.value = { ...status.value, agent: agentRes.data }
     if (alertsRes.ok) alerts.value = alertsRes.data
+
+    // 采集 CPU / 内存历史点
+    const now = Math.floor(Date.now() / 1000)
+    cpuHistory.value.push({ t: now, v: cpuPct.value })
+    memHistory.value.push({ t: now, v: memPct.value })
+    // 裁剪
+    if (cpuHistory.value.length > MAX_SAMPLES) cpuHistory.value = cpuHistory.value.slice(-MAX_SAMPLES)
+    if (memHistory.value.length > MAX_SAMPLES) memHistory.value = memHistory.value.slice(-MAX_SAMPLES)
   } catch (err) {
     error.value = String(err)
   } finally {
@@ -53,7 +132,19 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  pollTimer = setInterval(load, 5000)
+})
+
+onBeforeUnmount(() => {
+  if (pollTimer) clearInterval(pollTimer)
+})
+
+// 时间范围变化时触发刷新（确保裁剪正确）
+watch([cpuRange, memRange], () => {
+  // no-op, computed 自动响应
+})
 </script>
 
 <template>
@@ -61,24 +152,86 @@ onMounted(load)
     <header class="page-head">
       <div>
         <h2>Dashboard</h2>
-        <p>设备运行状态、网络、Unbound DNS、TUN 与 Agent 汇总。</p>
+        <p>系统概览 · 每 5 秒自动刷新</p>
       </div>
-      <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
+      <span v-if="loading" class="loading-dot">刷新中...</span>
     </header>
 
     <div v-if="error" class="error">{{ error }}</div>
 
-    <div class="cards">
-      <StatCard label="激活状态" :value="textValue(status.state)" :tone="status.state === 'active' ? 'ok' : 'warn'" />
-      <StatCard label="设备名称" :value="textValue(device.name || device.device_name || device.id)" />
-      <StatCard label="CPU" :value="textValue(system.cpu || system.cpu_percent)" />
-      <StatCard label="内存" :value="textValue(system.memory || system.mem_percent)" />
-      <StatCard label="网络模式" :value="textValue(network.mode || network.proxy_mode)" />
-      <StatCard label="TUN" :value="textValue(tun.up || tun.status)" :tone="tun.up ? 'ok' : 'normal'" />
-      <StatCard label="Unbound" :value="textValue(dns.ok || dns.status)" :tone="dns.ok ? 'ok' : 'normal'" />
-      <StatCard label="Agent" :value="textValue(agent.status || agent.state)" />
+    <!-- 系统信息标签卡片 -->
+    <section class="panel sysinfo">
+      <h3>系统信息</h3>
+      <div class="sysinfo-grid">
+        <div class="si-row">
+          <span class="si-label">主机名</span>
+          <span class="si-value">{{ sysInfo.hostname }}</span>
+        </div>
+        <div class="si-row">
+          <span class="si-label">固件版本</span>
+          <span class="si-value">{{ sysInfo.firmware }}</span>
+        </div>
+        <div class="si-row">
+          <span class="si-label">模式</span>
+          <span class="si-value">{{ sysInfo.mode }}</span>
+        </div>
+        <div class="si-row">
+          <span class="si-label">系统日期</span>
+          <span class="si-value">{{ sysInfo.sysDate }}</span>
+        </div>
+        <div class="si-row">
+          <span class="si-label">持续运行</span>
+          <span class="si-value">{{ sysInfo.uptime }}</span>
+        </div>
+        <div class="si-row">
+          <span class="si-label">WAN IP</span>
+          <span class="si-value si-wan">{{ sysInfo.wanIp }}</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- CPU & 内存图表 -->
+    <div class="chart-grid">
+      <section class="panel chart-panel">
+        <div class="chart-head">
+          <h3>CPU 使用率</h3>
+          <div class="range-switch">
+            <button
+              v-for="opt in rangeOptions"
+              :key="opt.key"
+              class="range-btn"
+              :class="{ active: cpuRange === opt.key }"
+              @click="cpuRange = opt.key"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+        <div class="chart-body">
+          <LineChart :data="cpuChartData" :height="140" color="#2563eb" />
+          <div class="chart-current">当前 <strong>{{ cpuPct.toFixed(1) }}%</strong></div>
+        </div>
+      </section>
+
+      <section class="panel chart-panel">
+        <div class="chart-head">
+          <h3>内存使用率</h3>
+          <div class="range-switch">
+            <button
+              v-for="opt in rangeOptions"
+              :key="opt.key"
+              class="range-btn"
+              :class="{ active: memRange === opt.key }"
+              @click="memRange = opt.key"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+        <div class="chart-body">
+          <LineChart :data="memChartData" :height="140" color="#d97706" />
+          <div class="chart-current">当前 <strong>{{ memPct.toFixed(1) }}%</strong></div>
+        </div>
+      </section>
     </div>
 
+    <!-- 服务健康 + 告警 -->
     <div class="main-grid">
       <section class="panel">
         <h3>服务健康</h3>
@@ -99,15 +252,6 @@ onMounted(load)
         ]" :rows="alertRows" empty-text="当前没有告警" />
       </section>
     </div>
-
-    <div class="grid">
-      <JsonBlock title="状态详情 /status" :data="status" />
-      <JsonBlock title="服务健康 /health" :data="health" />
-      <JsonBlock title="指标快照 /metrics" :data="metrics" />
-      <JsonBlock title="Unbound 统计 /dns/stats" :data="dnsStats" />
-      <JsonBlock title="转发统计 /singbox/stats" :data="forwardStats" />
-      <JsonBlock title="告警调试 /alerts" :data="alerts" />
-    </div>
   </section>
 </template>
 
@@ -124,8 +268,7 @@ onMounted(load)
   align-items: center;
 }
 
-h2,
-p {
+h2, h3, p {
   margin: 0;
 }
 
@@ -134,44 +277,122 @@ p {
   color: var(--muted);
 }
 
-button {
-  border: 0;
-  border-radius: 8px;
-  padding: 8px 12px;
-  color: #fff;
-  background: var(--brand);
-  cursor: pointer;
-}
-
-.cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 12px;
-}
-
-.main-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-  gap: 12px;
+.loading-dot {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .panel {
-  display: grid;
-  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
 }
 
 .panel h3 {
-  margin: 0;
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  color: #374151;
 }
 
 .error {
   color: var(--danger);
+}
+
+/* 系统信息 */
+.sysinfo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 24px;
+}
+
+.si-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.si-label {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.si-value {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.si-wan {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  color: var(--brand);
+}
+
+/* 图表区 */
+.chart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 14px;
+}
+
+.chart-panel .chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.range-switch {
+  display: flex;
+  gap: 2px;
+}
+
+.range-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: all .15s;
+}
+
+.range-btn:hover {
+  color: var(--text);
+}
+
+.range-btn.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.chart-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chart-current {
+  text-align: right;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.chart-current strong {
+  color: var(--text);
+  font-size: 14px;
+  margin-left: 4px;
+}
+
+/* 主网格 */
+.main-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px;
 }
 </style>
