@@ -309,8 +309,9 @@ p {
 
 .si-row {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: baseline;
+  gap: 6px;
   padding: 4px 0;
   border-bottom: 1px dashed var(--border);
 }

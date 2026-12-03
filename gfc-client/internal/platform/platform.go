@@ -66,6 +66,18 @@ func Restart(service string) (bool, string) {
 }
 
 func ServiceStatus() map[string]any {
+	// expected_state: 服务的预期状态。
+	// "active" = 常驻服务，停止即异常
+	// "inactive" = 一次性 / oneshot 服务（routing 只在改网络时执行），停止是正常
+	// "stopped" = 预留，手动 stop 不告警
+	expected := map[string]string{
+		"agent":    "active",
+		"sing-box": "active",
+		"routing":  "inactive", // oneshot，平时 inactive 正常
+		"unbound":  "active",
+		"web":      "active",
+		"network":  "active",
+	}
 	units := map[string]string{
 		"agent":    config.ServiceAgent,
 		"sing-box": config.ServiceSingbox,
@@ -77,7 +89,16 @@ func ServiceStatus() map[string]any {
 	result := map[string]any{}
 	for name, unit := range units {
 		active, sub := activeState(unit)
-		result[name] = map[string]any{"unit": unit, "active": active, "sub": sub, "platform": Detect()}
+		exp := expected[name]
+		ok := exp == "" || active == exp
+		result[name] = map[string]any{
+			"unit":          unit,
+			"active":        active,
+			"sub":           sub,
+			"platform":      Detect(),
+			"expected_state": exp,
+			"state_ok":      ok,
+		}
 	}
 	return result
 }

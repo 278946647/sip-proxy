@@ -7,6 +7,8 @@ const props = defineProps<{ menus: MenuItem[] }>()
 const route = useRoute()
 const collapsed = ref(false)
 const openGroups = ref<Record<string, boolean>>({})
+// 记录用户主动 toggle 过的组——这些组的展开状态优先于路由自动展开
+const userToggled = ref<Record<string, boolean>>({})
 
 function isGroupActive(group: MenuItem) {
   return route.path === group.path || route.path.startsWith(`${group.path}/`)
@@ -14,22 +16,42 @@ function isGroupActive(group: MenuItem) {
 
 function toggleGroup(path: string) {
   const willOpen = !openGroups.value[path]
-  // 手风琴模式：只保留当前点击的菜单，其他全部关闭
+  // 手风琴模式：只保留当前点击的菜单
   const next: Record<string, boolean> = {}
   if (willOpen) next[path] = true
   openGroups.value = next
+  // 标记用户主动 toggle 过
+  userToggled.value[path] = true
+  // 用户主动关闭时，清理其他 toggle 标记，让路由逻辑可以重新接管
+  if (!willOpen) {
+    for (const k of Object.keys(userToggled.value)) {
+      if (k !== path) userToggled.value[k] = false
+    }
+  }
 }
 
 function isOpen(group: MenuItem) {
-  return openGroups.value[group.path] ?? isGroupActive(group)
+  // 用户主动 toggle 过 → 用用户的决定
+  if (userToggled.value[group.path]) {
+    return openGroups.value[group.path] ?? false
+  }
+  // 否则跟随路由
+  return isGroupActive(group)
 }
 
+// 路由变化时，自动展开 active 组（除非用户刚刚手动关闭它）
 watch(
-  () => [props.menus, route.path],
-  () => {
+  () => route.path,
+  (newPath) => {
     for (const group of props.menus) {
       if (isGroupActive(group)) {
-        openGroups.value[group.path] = true
+        // 只有用户没 toggle 过或用户手动打开过，才跟着路由走
+        if (!userToggled.value[group.path] || openGroups.value[group.path]) {
+          openGroups.value[group.path] = true
+        }
+      } else if (!userToggled.value[group.path]) {
+        // 路由不再是这一组，也没被用户手动固定过 → 自动关闭
+        openGroups.value[group.path] = false
       }
     }
   },

@@ -545,6 +545,20 @@ func (s *Server) getAlerts(c *gin.Context) {
 	health := dataplane.ServiceStatus()
 	for name, raw := range health {
 		info, _ := raw.(map[string]any)
+		// 优先用 state_ok 字段判断（含 expected_state），fallback 到旧逻辑
+		if okVal, has := info["state_ok"]; has {
+			if ok, _ := okVal.(bool); !ok {
+				expected, _ := info["expected_state"].(string)
+				alerts = append(alerts, map[string]any{
+					"severity": "critical",
+					"source":   "service",
+					"title":    name + " 服务异常",
+					"message":  fmt.Sprintf("期望 %s, 实际 %s", expected, toString(info["active"])),
+				})
+			}
+			continue
+		}
+		// fallback: 兼容旧版本，active != active 则告警
 		active := strings.TrimSpace(toString(info["active"]))
 		if active != "" && active != "active" {
 			alerts = append(alerts, map[string]any{
