@@ -3,6 +3,9 @@ import { reactive, ref, watch } from 'vue'
 import { objectsApi } from '@/api/objects'
 import type { Address, AddressKind, RuleAction } from '@/api/types/objects'
 import { errorMessage } from '@/utils/errors'
+import AppModal from '@/components/common/AppModal.vue'
+import AppButton from '@/components/common/AppButton.vue'
+import AppField from '@/components/common/AppField.vue'
 
 const props = defineProps<{
   open: boolean
@@ -92,128 +95,60 @@ async function submit() {
 </script>
 
 <template>
-  <div v-if="open" class="overlay" @click.self="emit('close')">
-    <form class="card" @submit.prevent="submit">
-      <h3>{{ model?.id ? '编辑地址对象' : '新建地址对象' }}</h3>
+  <AppModal
+    :open="open"
+    :title="model?.id ? '编辑地址对象' : '新建地址对象'"
+    @close="emit('close')"
+  >
+    <form class="app-form" @submit.prevent="submit">
+      <AppField label="名称" required>
+        <input v-model="form.name" maxlength="64" placeholder="例如 test-cn" />
+      </AppField>
 
-      <label>名称</label>
-      <input v-model="form.name" maxlength="64" placeholder="例如 test-cn" />
+      <AppField label="类型">
+        <select v-model="form.kind">
+          <option value="subnet">网段 (CIDR)</option>
+          <option value="range">IP 范围</option>
+          <option value="fqdn">域名 (FQDN)</option>
+          <option value="geoip">国家/地区 (GeoIP)</option>
+        </select>
+      </AppField>
 
-      <label>类型</label>
-      <select v-model="form.kind">
-        <option value="subnet">网段 (CIDR)</option>
-        <option value="range">IP 范围</option>
-        <option value="fqdn">域名 (FQDN)</option>
-        <option value="geoip">国家/地区 (GeoIP)</option>
-      </select>
-
-      <template v-if="form.kind === 'subnet'">
-        <label>CIDR</label>
+      <AppField v-if="form.kind === 'subnet'" label="CIDR">
         <input v-model="form.cidr" placeholder="114.114.114.0/24" />
-      </template>
+      </AppField>
       <template v-else-if="form.kind === 'range'">
-        <label>起始 IP</label>
-        <input v-model="form.start_ip" placeholder="10.0.0.1" />
-        <label>结束 IP</label>
-        <input v-model="form.end_ip" placeholder="10.0.0.254" />
+        <AppField label="起始 IP">
+          <input v-model="form.start_ip" placeholder="10.0.0.1" />
+        </AppField>
+        <AppField label="结束 IP">
+          <input v-model="form.end_ip" placeholder="10.0.0.254" />
+        </AppField>
       </template>
-      <template v-else-if="form.kind === 'fqdn'">
-        <label>域名</label>
+      <AppField v-else-if="form.kind === 'fqdn'" label="域名">
         <input v-model="form.domain" placeholder="example.com" />
-      </template>
-      <template v-else>
-        <label>国家/地区代码</label>
+      </AppField>
+      <AppField v-else label="国家/地区代码">
         <input v-model="form.country_code" maxlength="2" placeholder="CN" />
-      </template>
+      </AppField>
 
-      <label>匹配动作</label>
-      <select v-model="form.action">
-        <option value="proxy">走代理</option>
-        <option value="direct">直连</option>
-      </select>
+      <AppField label="匹配动作">
+        <select v-model="form.action">
+          <option value="proxy">走代理</option>
+          <option value="direct">直连</option>
+        </select>
+      </AppField>
 
-      <label>备注（可选）</label>
-      <input v-model="form.desc" />
+      <AppField label="备注（可选）">
+        <input v-model="form.desc" />
+      </AppField>
 
-      <p v-if="error" class="error">{{ error }}</p>
+      <p v-if="error" class="form-error">{{ error }}</p>
 
-      <div class="actions">
-        <button type="button" class="ghost" :disabled="busy" @click="emit('close')">取消</button>
-        <button type="submit" :disabled="busy">{{ busy ? '保存中...' : '保存' }}</button>
+      <div class="app-form-actions">
+        <AppButton variant="ghost" :disabled="busy" @click="emit('close')">取消</AppButton>
+        <AppButton type="submit" :loading="busy">{{ busy ? '保存中…' : '保存' }}</AppButton>
       </div>
     </form>
-  </div>
+  </AppModal>
 </template>
-
-<style scoped>
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.45);
-  display: grid;
-  place-items: center;
-  z-index: 50;
-  padding: 20px;
-}
-
-.card {
-  width: min(460px, 100%);
-  max-height: 90vh;
-  overflow: auto;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 16px;
-  display: grid;
-  gap: 8px;
-}
-
-h3 {
-  margin: 0 0 4px;
-  font-size: 16px;
-}
-
-label {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-input,
-select {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 9px;
-  background: #fff;
-}
-
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 6px;
-}
-
-button {
-  border: 0;
-  border-radius: 6px;
-  padding: 8px 12px;
-  color: #fff;
-  background: var(--brand);
-  cursor: pointer;
-}
-
-button.ghost {
-  color: var(--brand);
-  background: var(--brand-soft, #e8efff);
-}
-
-button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.error {
-  margin: 0;
-  color: var(--danger);
-}
-</style>
