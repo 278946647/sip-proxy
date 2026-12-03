@@ -7,6 +7,9 @@ import AppForm from './AppForm.vue'
 import { objectsApi } from '@/api/objects'
 import type { Address, AddressGroup, AppEntry } from '@/api/types/objects'
 import { errorMessage } from '@/utils/errors'
+import { toastSuccess, toastError } from '@/utils/toast'
+import AppModal from '@/components/common/AppModal.vue'
+import AppButton from '@/components/common/AppButton.vue'
 
 const router = useRouter()
 
@@ -15,7 +18,6 @@ const tab = ref<Tab>('addresses')
 
 const loading = ref(false)
 const error = ref('')
-const message = ref('')
 
 const addresses = ref<Address[]>([])
 const groups = ref<AddressGroup[]>([])
@@ -27,6 +29,13 @@ const appOpen = ref(false)
 const editingAddress = ref<Address | null>(null)
 const editingGroup = ref<AddressGroup | null>(null)
 const editingApp = ref<AppEntry | null>(null)
+
+// 删除确认弹窗
+const deleteOpen = ref(false)
+const deleteTitle = ref('')
+const deleteMessage = ref('')
+const deleteCallback = ref<(() => Promise<void>) | null>(null)
+const deleteBusy = ref(false)
 
 async function loadAll() {
   loading.value = true
@@ -100,41 +109,54 @@ function openEditApp(a: AppEntry) {
   appOpen.value = true
 }
 
-async function removeAddress(a: Address) {
-  if (!window.confirm(`删除地址对象「${a.name}」？引用它的分组会自动移除该成员。`)) return
+function confirmDelete(title: string, message: string, fn: () => Promise<void>) {
+  deleteTitle.value = title
+  deleteMessage.value = message
+  deleteCallback.value = fn
+  deleteOpen.value = true
+}
+
+async function doDelete() {
+  if (!deleteCallback.value) return
+  deleteBusy.value = true
   try {
-    await objectsApi.deleteAddress(a.id)
-    message.value = '已删除'
+    await deleteCallback.value()
+    deleteOpen.value = false
+    toastSuccess('已删除')
     await loadAll()
   } catch (err) {
-    error.value = errorMessage(err)
+    toastError(errorMessage(err))
+  } finally {
+    deleteBusy.value = false
   }
+}
+
+async function removeAddress(a: Address) {
+  confirmDelete(
+    '删除地址对象',
+    `确定删除「${a.name}」？引用它的分组会自动移除该成员。`,
+    () => objectsApi.deleteAddress(a.id),
+  )
 }
 
 async function removeGroup(g: AddressGroup) {
-  if (!window.confirm(`删除地址分组「${g.name}」？`)) return
-  try {
-    await objectsApi.deleteGroup(g.id)
-    message.value = '已删除'
-    await loadAll()
-  } catch (err) {
-    error.value = errorMessage(err)
-  }
+  confirmDelete(
+    '删除地址分组',
+    `确定删除「${g.name}」？`,
+    () => objectsApi.deleteGroup(g.id),
+  )
 }
 
 async function removeApp(a: AppEntry) {
-  if (!window.confirm(`删除应用条目「${a.name}」？`)) return
-  try {
-    await objectsApi.deleteApp(a.id)
-    message.value = '已删除'
-    await loadAll()
-  } catch (err) {
-    error.value = errorMessage(err)
-  }
+  confirmDelete(
+    '删除应用条目',
+    `确定删除「${a.name}」？`,
+    () => objectsApi.deleteApp(a.id),
+  )
 }
 
 async function saved() {
-  message.value = '已保存'
+  toastSuccess('已保存')
   await loadAll()
 }
 
@@ -154,7 +176,6 @@ onMounted(loadAll)
       </div>
     </header>
 
-    <p v-if="message" class="message">{{ message }}</p>
     <p v-if="error" class="error">{{ error }}</p>
 
     <nav class="tabs">
@@ -279,6 +300,17 @@ onMounted(loadAll)
       @saved="saved"
     />
     <AppForm :open="appOpen" :model="editingApp" @close="appOpen = false" @saved="saved" />
+
+    <!-- 删除确认弹窗 -->
+    <AppModal :open="deleteOpen" :title="deleteTitle" :width="380" @close="deleteOpen = false">
+      <p class="confirm-msg">{{ deleteMessage }}</p>
+      <div class="app-form-actions">
+        <AppButton variant="ghost" :disabled="deleteBusy" @click="deleteOpen = false">取消</AppButton>
+        <AppButton variant="danger" :loading="deleteBusy" @click="doDelete">
+          {{ deleteBusy ? '删除中…' : '确认删除' }}
+        </AppButton>
+      </div>
+    </AppModal>
   </section>
 </template>
 
@@ -400,11 +432,14 @@ th {
   color: var(--muted);
 }
 
-.message {
-  color: var(--ok);
-}
-
 .error {
   color: var(--danger);
+}
+
+.confirm-msg {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
 }
 </style>
