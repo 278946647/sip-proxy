@@ -79,7 +79,14 @@ func (s *Service) VerifyPassword(plain string) error {
 	if err := json.Unmarshal(data, &af); err != nil {
 		return fmt.Errorf("corrupt admin.json: %w", err)
 	}
-	return bcrypt.CompareHashAndPassword([]byte(af.PasswordHash), []byte(plain))
+	if err := bcrypt.CompareHashAndPassword([]byte(af.PasswordHash), []byte(plain)); err != nil {
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			// Do not leak the underlying bcrypt error to the UI.
+			return errors.New("密码错误")
+		}
+		return err
+	}
+	return nil
 }
 
 // ---------- JWT ----------
