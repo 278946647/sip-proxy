@@ -206,7 +206,12 @@ watch([cpuRange, memRange], () => {
           </div>
         </div>
         <div class="chart-body">
-          <LineChart :data="cpuChartData" :height="140" color="#2563eb" />
+          <LineChart
+            :data="cpuChartData"
+            :height="140"
+            color="#2563eb"
+            :range-sec="rangeOptions.find(r => r.key === cpuRange)!.seconds"
+          />
           <div class="chart-current">当前 <strong>{{ cpuPct.toFixed(1) }}%</strong></div>
         </div>
       </section>
@@ -225,7 +230,12 @@ watch([cpuRange, memRange], () => {
           </div>
         </div>
         <div class="chart-body">
-          <LineChart :data="memChartData" :height="140" color="#d97706" />
+          <LineChart
+            :data="memChartData"
+            :height="140"
+            color="#d97706"
+            :range-sec="rangeOptions.find(r => r.key === memRange)!.seconds"
+          />
           <div class="chart-current">当前 <strong>{{ memPct.toFixed(1) }}%</strong></div>
         </div>
       </section>
