@@ -96,13 +96,17 @@ const scoreLabel = computed(() => {
 })
 
 // 检查项列表
-const checkItems = computed(() => [
-  { label: 'CPU 负载', pct: cpuPct, ok: cpuPct < 80 },
-  { label: '内存占用', pct: memPct, ok: memPct < 85 },
-  { label: '磁盘占用', pct: diskPct, ok: diskPct < 90 },
-  { label: 'TUN 隧道', pct: tun.value.up ? 0 : 100, ok: !!tun.value.up, text: tun.value.up ? 'UP' : 'DOWN' },
-  { label: 'DNS 探测', pct: dns.value.ok ? 0 : 100, ok: !!dns.value.ok, text: dns.value.ok ? '可达' : '不可达' },
-])
+const checkItems = computed(() => {
+  const tuUp = !!tun.value.up
+  const dnOk = !!dns.value.ok
+  return [
+    { label: 'CPU 负载', pct: cpuPct.value, ok: cpuPct.value < 80 },
+    { label: '内存占用', pct: memPct.value, ok: memPct.value < 85 },
+    { label: '磁盘占用', pct: diskPct.value, ok: diskPct.value < 90 },
+    { label: 'TUN 隧道', pct: tuUp ? 0 : 100, ok: tuUp, text: tuUp ? 'UP' : 'DOWN' },
+    { label: 'DNS 探测', pct: dnOk ? 0 : 100, ok: dnOk, text: dnOk ? '可达' : '不可达' },
+  ]
+})
 
 function progressClass(ok: boolean) {
   return ok ? 'prog-ok' : 'prog-err'
