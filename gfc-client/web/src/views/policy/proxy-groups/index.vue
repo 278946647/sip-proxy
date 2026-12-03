@@ -83,5 +83,5 @@ onMounted(load)
 </template>
 
 <style scoped>
-.page{display:grid;gap:14px}.page-head{display:flex;justify-content:space-between;gap:12px;align-items:center}h2,h3,p{margin:0}p{margin-top:4px;color:var(--muted)}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px}.actions,.manual{display:flex;flex-wrap:wrap;gap:8px}.manual input{flex:1;min-width:140px;border:1px solid var(--border);border-radius:8px;padding:7px}.message{color:var(--ok)}.error{color:var(--danger)}
+.page{display:grid;gap:14px}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px}.actions,.manual{display:flex;flex-wrap:wrap;gap:8px}.manual input{flex:1;min-width:140px;border:1px solid var(--border);border-radius:8px;padding:7px}.message{color:var(--ok)}.error{color:var(--danger)}
 </style>

@@ -266,9 +266,7 @@ onUnmounted(stopPoll)
 
 <style scoped>
 .page{display:grid;gap:14px}
-.page-head{display:flex;justify-content:space-between;gap:12px;align-items:center}
-h2,h3,p{margin:0}
-p{margin-top:4px;color:var(--muted)}
+
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
 .card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px;max-width:720px}
 label{display:grid;gap:6px;color:var(--muted)}

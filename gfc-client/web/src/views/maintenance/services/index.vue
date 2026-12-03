@@ -127,23 +127,6 @@ onMounted(load)
   gap: 14px;
 }
 
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-}
-
-h2,
-p {
-  margin: 0;
-}
-
-p {
-  margin-top: 4px;
-  color: var(--muted);
-}
-
 .actions {
   display: flex;
   flex-wrap: wrap;

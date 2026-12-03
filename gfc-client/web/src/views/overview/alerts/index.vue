@@ -115,7 +115,6 @@ function severityClass(sev: string) {
 
 <style scoped>
 .page { display: grid; gap: 14px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; }
 h2 { margin: 0; }
 .summary-badges { display: flex; gap: 8px; }
 .error { color: var(--danger); }

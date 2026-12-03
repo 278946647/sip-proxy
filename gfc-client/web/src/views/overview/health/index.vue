@@ -49,22 +49,26 @@ const healthScore = computed(() => {
   let score = 100
   let checks = 0
 
+  const cpu = cpuPct.value
+  const mem = memPct.value
+  const disk = diskPct.value
+
   // CPU
   checks++
-  if (cpuPct > 90) score -= 25
-  else if (cpuPct > 75) score -= 10
-  else if (cpuPct > 50) score -= 5
+  if (cpu > 90) score -= 25
+  else if (cpu > 75) score -= 10
+  else if (cpu > 50) score -= 5
 
   // 内存
   checks++
-  if (memPct > 90) score -= 25
-  else if (memPct > 75) score -= 10
-  else if (memPct > 50) score -= 5
+  if (mem > 90) score -= 25
+  else if (mem > 75) score -= 10
+  else if (mem > 50) score -= 5
 
   // 磁盘
   checks++
-  if (diskPct > 90) score -= 20
-  else if (diskPct > 75) score -= 8
+  if (disk > 90) score -= 20
+  else if (disk > 75) score -= 8
 
   // TUN
   checks++
@@ -189,7 +193,6 @@ function progressClass(ok: boolean) {
 
 <style scoped>
 .page { display: grid; gap: 14px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; }
 h2 { margin: 0; }
 .hint { color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); }

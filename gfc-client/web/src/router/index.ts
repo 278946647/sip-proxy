@@ -5,7 +5,7 @@ import { setupGuards } from './guard'
 
 const router = createRouter({
   history: createWebHistory(),
-  routes: staticRoutes as RouteRecordRaw[],
+  routes: staticRoutes as unknown as RouteRecordRaw[],
 })
 
 export function setupRouterGuards(instance: Router, pinia: Pinia) {

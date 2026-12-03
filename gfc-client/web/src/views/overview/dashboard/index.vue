@@ -271,22 +271,6 @@ watch([cpuRange, memRange], () => {
   gap: 14px;
 }
 
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-}
-
-h2, h3, p {
-  margin: 0;
-}
-
-p {
-  margin-top: 4px;
-  color: var(--muted);
-}
-
 .loading-dot {
   color: var(--muted);
   font-size: 12px;

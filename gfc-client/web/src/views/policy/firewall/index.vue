@@ -42,5 +42,5 @@ onMounted(load)
 </template>
 
 <style scoped>
-.page{display:grid;gap:12px}.page-head{display:flex;justify-content:space-between;align-items:center;gap:12px}h2,p{margin:0}p{margin-top:4px;color:var(--muted)}button{border:0;border-radius:4px;padding:7px 12px;color:#fff;background:#2563eb;cursor:pointer}.error{color:var(--danger)}
+.page{display:grid;gap:12px}button{border:0;border-radius:4px;padding:7px 12px;color:#fff;background:#2563eb;cursor:pointer}.error{color:var(--danger)}
 </style>

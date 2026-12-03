@@ -79,5 +79,5 @@ onMounted(load)
 </template>
 
 <style scoped>
-.page{display:grid;gap:14px}.page-head{display:flex;justify-content:space-between;gap:12px;align-items:center}h2,p{margin:0}p{margin-top:4px;color:var(--muted)}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:520px}label{display:grid;gap:6px;color:var(--muted)}select{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.message{color:var(--ok)}.error{color:var(--danger)}
+.page{display:grid;gap:14px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:520px}label{display:grid;gap:6px;color:var(--muted)}select{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.message{color:var(--ok)}.error{color:var(--danger)}
 </style>

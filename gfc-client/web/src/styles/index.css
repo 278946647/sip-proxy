@@ -83,3 +83,31 @@ textarea {
   color: var(--danger);
 }
 
+/* 页面头部（所有页面统一） */
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.page-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.page-head p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.page-head > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+

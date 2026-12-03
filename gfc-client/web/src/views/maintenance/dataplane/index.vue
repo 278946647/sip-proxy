@@ -40,5 +40,5 @@ async function run(action: 'reload' | 'apply' | 'rollback') {
 </template>
 
 <style scoped>
-.page{display:grid;gap:14px}.page-head{display:flex;justify-content:space-between;gap:12px;align-items:center}h2,p{margin:0}p{margin-top:4px;color:var(--muted)}.card{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.danger{background:var(--danger)}.message{width:100%;color:var(--ok)}
+.page{display:grid;gap:14px}.card{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.danger{background:var(--danger)}.message{width:100%;color:var(--ok)}
 </style>

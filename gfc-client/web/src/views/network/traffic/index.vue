@@ -209,7 +209,6 @@ onUnmounted(() => {
 
 <style scoped>
 .page { display: grid; gap: 14px; }
-.page-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 .tabs { display: flex; gap: 0; flex-wrap: wrap; border-bottom: 1px solid #e0e0e0; }
 .tabs button {
   border: 1px solid #e0e0e0; border-bottom: none; background: #f8f8f8; padding: 8px 14px; cursor: pointer; margin-right: -1px;

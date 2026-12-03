@@ -154,7 +154,6 @@ export default { name: 'OverviewDevice', methods: { formatUptime } }
 
 <style scoped>
 .page { display: grid; gap: 14px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; }
 h2 { margin: 0; }
 .hint { color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); }

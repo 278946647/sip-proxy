@@ -34,7 +34,7 @@ const editingApp = ref<AppEntry | null>(null)
 const deleteOpen = ref(false)
 const deleteTitle = ref('')
 const deleteMessage = ref('')
-const deleteCallback = ref<(() => Promise<void>) | null>(null)
+const deleteCallback = ref<(() => Promise<unknown>) | null>(null)
 const deleteBusy = ref(false)
 
 async function loadAll() {
@@ -109,7 +109,7 @@ function openEditApp(a: AppEntry) {
   appOpen.value = true
 }
 
-function confirmDelete(title: string, message: string, fn: () => Promise<void>) {
+function confirmDelete(title: string, message: string, fn: () => Promise<unknown>) {
   deleteTitle.value = title
   deleteMessage.value = message
   deleteCallback.value = fn
@@ -318,23 +318,6 @@ onMounted(loadAll)
 .page {
   display: grid;
   gap: 12px;
-}
-
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-}
-
-h2,
-p {
-  margin: 0;
-}
-
-p {
-  margin-top: 4px;
-  color: var(--muted);
 }
 
 .actions {

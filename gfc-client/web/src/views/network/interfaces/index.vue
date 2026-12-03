@@ -8,7 +8,7 @@ const loading = ref(false)
 const error = ref('')
 const payload = ref<Record<string, unknown>>({})
 
-const rows = computed(() => {
+const rows = computed((): Record<string, unknown>[] => {
   const interfaces = payload.value.interfaces
   if (Array.isArray(interfaces)) return interfaces.map(asRecord)
   return Object.entries(asRecord(interfaces)).map(([name, value]) => ({ name, ...asRecord(value) }))
@@ -63,5 +63,5 @@ onMounted(load)
 </template>
 
 <style scoped>
-.page{display:grid;gap:14px}.page-head{display:flex;justify-content:space-between;gap:12px;align-items:center}h2,p{margin:0}p{margin-top:4px;color:var(--muted)}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid var(--border);padding:9px 10px}th{background:#f8fafc}.error{color:var(--danger)}
+.page{display:grid;gap:14px}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid var(--border);padding:9px 10px}th{background:#f8fafc}.error{color:var(--danger)}
 </style>
