@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import JsonBlock from '@/components/common/JsonBlock.vue'
 import StatCard from '@/components/common/StatCard.vue'
 import { networkApi } from '@/api/network'
@@ -74,8 +74,8 @@ function familyTag(f: string) {
   return f === 'ipv6' ? 'v6' : 'v4'
 }
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     const [summaryRes, interfacesRes, bridgeRes, routingRes] = await Promise.all([
@@ -91,11 +91,17 @@ async function load() {
   } catch (err) {
     error.value = String(err)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
-onMounted(load)
+// 模式 / IP 在向导或接口页变更后，本页静默轮询同步显示
+let poll: number | undefined
+onMounted(() => {
+  void load()
+  poll = window.setInterval(() => { void load(true) }, 10000)
+})
+onUnmounted(() => { if (poll) window.clearInterval(poll) })
 </script>
 
 <template>
@@ -105,7 +111,7 @@ onMounted(load)
         <h2>网络总览</h2>
         <p>展示当前 WAN/LAN、接口、桥接与内核路由表（实时 `ip route`）。</p>
       </div>
-      <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
+      <button :disabled="loading" @click="load()">{{ loading ? '刷新中...' : '刷新' }}</button>
     </header>
     <div v-if="error" class="error">{{ error }}</div>
     <div class="cards">

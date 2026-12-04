@@ -71,7 +71,14 @@ function drawChart() {
   const canvas = canvasRef.value
   if (!canvas) return
   const parent = canvas.parentElement
-  const w = parent?.clientWidth ? Math.max(parent.clientWidth, 320) : 900
+  // clientWidth 含 padding，而 canvas 是父容器内容盒的子元素；直接用会每轮多出 2*padding，
+  // 再配合 ResizeObserver 会形成“越量越宽”的正反馈，导致宽度无限拉宽。
+  // 这里取内容盒宽度，并以上一次已稳定的布局宽度为上限兜底。
+  const cw = parent?.clientWidth ?? 0
+  const cs = parent ? window.getComputedStyle(parent) : null
+  const padX = cs ? (parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)) : 0
+  const contentW = Math.max(cw - padX, 0)
+  const w = contentW > 0 ? Math.max(contentW, 320) : 900
   const h = CHART_H
   const dpr = window.devicePixelRatio || 1
   canvas.width = Math.floor(w * dpr)
@@ -320,7 +327,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.page { display: grid; gap: 14px; }
+.page { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .tabs { display: flex; gap: 0; flex-wrap: wrap; border-bottom: 1px solid #e0e0e0; }
 .tabs button {
   border: 1px solid #e0e0e0; border-bottom: none; background: #f8f8f8; padding: 8px 14px; cursor: pointer; margin-right: -1px;
@@ -328,9 +335,9 @@ onUnmounted(() => {
 .tabs button.active { background: #fff; color: #0069d6; font-weight: 600; border-bottom: 1px solid #fff; margin-bottom: -1px; }
 .tabs.range { border-bottom: none; margin-top: 4px; }
 .summary { color: #475569; font-size: 13px; display: flex; gap: 18px; flex-wrap: wrap; }
-.panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
+.panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; min-width: 0; overflow: hidden; }
 .chart-wrap { position: relative; }
-canvas { width: 100%; height: 280px; display: block; border: 1px solid #e0e0e0; border-radius: 2px; }
+canvas { width: 100%; max-width: 100%; height: 280px; display: block; border: 1px solid #e0e0e0; border-radius: 2px; }
 .legend { display: flex; gap: 16px; margin-top: 8px; font-size: 13px; }
 .legend .in { color: #0054a6; }
 .legend .out { color: #00b121; }

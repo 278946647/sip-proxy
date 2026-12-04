@@ -122,7 +122,9 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 	if name == "loopback" {
 		return nil, fmt.Errorf("不允许编辑 loopback 接口")
 	}
-	// 只允许编辑已存在的逻辑接口段，防止误造新段破坏网络。
+	create := boolValue(body["create"], false)
+	// 默认只允许编辑已存在的逻辑接口段，防止误造新段破坏网络；
+	// 显式 create=true 时走新建流程（段名需合法且未被占用）。
 	cur := ListNetworkUCI()
 	found := false
 	for _, it := range objectList(cur["interfaces"]) {
@@ -131,7 +133,14 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 			break
 		}
 	}
-	if !found {
+	if create {
+		if found {
+			return nil, fmt.Errorf("接口 %s 已存在", name)
+		}
+		if !validUciIdent(name) || strings.Contains(name, "-") {
+			return nil, fmt.Errorf("接口名只能包含字母、数字、下划线，长度 1-15")
+		}
+	} else if !found {
 		return nil, fmt.Errorf("接口 %s 不存在", name)
 	}
 
@@ -148,6 +157,9 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 	if !allowed[proto] {
 		return nil, fmt.Errorf("不支持的协议: %s", proto)
 	}
+	if create && proto == "" {
+		return nil, fmt.Errorf("新建接口必须选择协议 proto")
+	}
 	if proto == "static" && strings.TrimSpace(text(body["ipaddr"])) == "" {
 		return nil, fmt.Errorf("static 协议必须填写 ipaddr")
 	}
@@ -158,6 +170,12 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 	}
 
 	section := "network." + name
+	if create {
+		if _, err := uci("set", section+"=interface"); err != nil {
+			_, _ = m.restoreSnapshot(snapID)
+			return nil, fmt.Errorf("创建接口段失败: %w", err)
+		}
+	}
 	set := func(k, v string) {
 		if v = strings.TrimSpace(v); v == "" {
 			return
@@ -231,7 +249,8 @@ func (m *Manager) reloadIfaceAfterCommit(name string) {
 	}
 }
 
-// ApplyDevice 在防回滚守护下修改 UCI 设备段（当前仅支持网桥 bridge 的 ports）。
+// ApplyDevice 在防回滚守护下新建/修改 UCI 设备段：
+// 网桥端口 ports、MTU、MAC、TX 队列长度 txqueuelen、IPv6 开关。
 // 复用与 ApplyIface 相同的快照 / 待确认 / 超时回滚机制，二者互斥（同时只允许一个待确认变更）。
 func (m *Manager) ApplyDevice(body map[string]any) (map[string]any, error) {
 	ifaceGuardMu.Lock()
@@ -244,25 +263,48 @@ func (m *Manager) ApplyDevice(body map[string]any) (map[string]any, error) {
 	if name == "" {
 		return nil, fmt.Errorf("缺少设备名 name")
 	}
+	create := boolValue(body["create"], false)
 	ports := stringList(body["ports"])
-	if len(ports) == 0 {
-		return nil, fmt.Errorf("网桥至少需要保留一个端口")
-	}
 
 	// 按设备名定位 UCI 段（网桥通常是匿名段 @device[N]）。
 	section := ""
-	isBridge := false
+	devType := ""
 	for _, it := range objectList(ListNetworkUCI()["devices"]) {
 		if text(it["name"]) == name {
 			section = "network." + text(it["section"])
-			isBridge = strings.EqualFold(text(it["type"]), "bridge")
+			devType = strings.ToLower(text(it["type"]))
 			break
 		}
 	}
-	if section == "" {
+	if create {
+		if section != "" {
+			return nil, fmt.Errorf("设备 %s 已存在", name)
+		}
+		if !validUciIdent(name) {
+			return nil, fmt.Errorf("设备名只能包含字母、数字、下划线、中划线，长度 1-15")
+		}
+		devType = strings.ToLower(strings.TrimSpace(text(body["device_type"])))
+		if devType == "" {
+			devType = "bridge"
+		}
+		if devType != "bridge" {
+			return nil, fmt.Errorf("当前仅支持新建网桥(bridge)设备")
+		}
+		// UCI 段名不允许中划线，设备名(option name)可以；段名做一层替换。
+		section = "network." + strings.ReplaceAll(name, "-", "_")
+	} else if section == "" {
 		return nil, fmt.Errorf("设备 %s 不存在", name)
 	}
-	if !isBridge {
+	isBridge := devType == "bridge"
+	// 网桥端口：显式传 ports 时才校验/写入；编辑其它参数不要求带 ports。
+	_, portsGiven := body["ports"]
+	if isBridge && portsGiven && len(ports) == 0 {
+		return nil, fmt.Errorf("网桥至少需要保留一个端口")
+	}
+	if create && len(ports) == 0 {
+		return nil, fmt.Errorf("新建网桥至少需要一个端口")
+	}
+	if !isBridge && portsGiven && len(ports) > 0 {
 		return nil, fmt.Errorf("%s 不是网桥设备，不支持端口编辑", name)
 	}
 
@@ -279,10 +321,115 @@ func (m *Manager) ApplyDevice(body map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("备份网络配置失败: %w", err)
 	}
 
-	joined := strings.Join(ports, " ")
-	if _, err := uci("set", section+".ports="+joined); err != nil {
+	if create {
+		if _, err := uci("set", section+"=device"); err != nil {
+			_, _ = m.restoreSnapshot(snapID)
+			return nil, fmt.Errorf("创建设备段失败: %w", err)
+		}
+		_, _ = uci("set", section+".type="+devType)
+		_, _ = uci("set", section+".name="+name)
+	}
+
+	summaryParts := []string{}
+	if isBridge && (portsGiven || create) {
+		joined := strings.Join(ports, " ")
+		if _, err := uci("set", section+".ports="+joined); err != nil {
+			_, _ = m.restoreSnapshot(snapID)
+			return nil, fmt.Errorf("写入网桥端口失败: %w", err)
+		}
+		summaryParts = append(summaryParts, "端口="+joined)
+	}
+	// 通用链路参数：仅在显式提供时写入，空字符串表示删除该选项（恢复默认）。
+	setOpt := func(key string) {
+		v, ok := body[key]
+		if !ok {
+			return
+		}
+		s := strings.TrimSpace(text(v))
+		if s == "" {
+			_, _ = uci("-q", "delete", section+"."+key)
+			summaryParts = append(summaryParts, key+"=默认")
+			return
+		}
+		_, _ = uci("set", section+"."+key+"="+s)
+		summaryParts = append(summaryParts, key+"="+s)
+	}
+	setOpt("mtu")
+	setOpt("macaddr")
+	setOpt("txqueuelen")
+	setOpt("ipv6")
+
+	if _, err := uci("commit", "network"); err != nil {
 		_, _ = m.restoreSnapshot(snapID)
-		return nil, fmt.Errorf("写入网桥端口失败: %w", err)
+		return nil, fmt.Errorf("uci commit 失败: %w", err)
+	}
+
+	timeout := clampSec(intValue(body["confirm_timeout_sec"], 90), 30, 300)
+	summary := name
+	if create {
+		summary += "（新建 " + devType + "）"
+	}
+	if len(summaryParts) > 0 {
+		summary += " " + strings.Join(summaryParts, " ")
+	}
+	p := &pendingIface{
+		Token:      newIfaceToken(),
+		SnapshotID: snapID,
+		Kind:       "device",
+		Target:     section,
+		Name:       name,
+		Summary:    summary,
+		ExpiresAt:  time.Now().UTC().Add(time.Duration(timeout) * time.Second).Format(time.RFC3339),
+	}
+	if err := saveIfacePending(m.cfg, p); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, err
+	}
+
+	go m.reloadDeviceAfterCommit(name)
+	return m.pendingView(p), nil
+}
+
+// DeleteIface 删除一个逻辑接口段，同样纳入快照 + 待确认 + 超时回滚守护。
+func (m *Manager) DeleteIface(body map[string]any) (map[string]any, error) {
+	ifaceGuardMu.Lock()
+	defer ifaceGuardMu.Unlock()
+
+	if !platform.IsOpenWrt() {
+		return nil, fmt.Errorf("interface delete is only supported on ImmortalWrt/OpenWrt")
+	}
+	name := strings.TrimSpace(text(body["name"]))
+	if name == "" {
+		return nil, fmt.Errorf("缺少接口名 name")
+	}
+	if name == "loopback" || name == "lan" {
+		return nil, fmt.Errorf("不允许删除 %s 接口", name)
+	}
+	found := false
+	for _, it := range objectList(ListNetworkUCI()["interfaces"]) {
+		if text(it["name"]) == name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("接口 %s 不存在", name)
+	}
+	if existing, _ := loadIfacePending(m.cfg); existing != nil {
+		if pendingExpired(existing, time.Now().UTC()) {
+			_, _ = m.rollbackIfaceLocked("timeout")
+		} else {
+			return nil, fmt.Errorf("已有未确认的网络变更（%s），请先确认或等待回滚", existing.Name)
+		}
+	}
+
+	snapID, err := m.snapshotOpenWrtNetwork()
+	if err != nil {
+		return nil, fmt.Errorf("备份网络配置失败: %w", err)
+	}
+	if _, err := uci("delete", "network."+name); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, fmt.Errorf("删除接口失败: %w", err)
 	}
 	if _, err := uci("commit", "network"); err != nil {
 		_, _ = m.restoreSnapshot(snapID)
@@ -293,10 +440,125 @@ func (m *Manager) ApplyDevice(body map[string]any) (map[string]any, error) {
 	p := &pendingIface{
 		Token:      newIfaceToken(),
 		SnapshotID: snapID,
-		Kind:       "device",
-		Target:     section,
+		Kind:       "iface-delete",
 		Name:       name,
-		Summary:    fmt.Sprintf("%s 端口成员 = %s", name, joined),
+		Summary:    fmt.Sprintf("删除接口 %s", name),
+		ExpiresAt:  time.Now().UTC().Add(time.Duration(timeout) * time.Second).Format(time.RFC3339),
+	}
+	if err := saveIfacePending(m.cfg, p); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, err
+	}
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		if _, err := initd("network", "restart"); err != nil {
+			log.Printf("iface-guard: network restart 失败: %v", err)
+		}
+	}()
+	return m.pendingView(p), nil
+}
+
+// ApplyGatewayNet 网关模式一次性写入 WAN（dhcp/static/pppoe）+ LAN（ipaddr/netmask）。
+// 两者在同一个快照 / 待确认 / 超时回滚事务内提交，避免分两次写被 pending 互斥卡住。
+func (m *Manager) ApplyGatewayNet(body map[string]any) (map[string]any, error) {
+	ifaceGuardMu.Lock()
+	defer ifaceGuardMu.Unlock()
+
+	if !platform.IsOpenWrt() {
+		return nil, fmt.Errorf("gateway apply is only supported on ImmortalWrt/OpenWrt")
+	}
+	wan, _ := body["wan"].(map[string]any)
+	lan, _ := body["lan"].(map[string]any)
+	if wan == nil && lan == nil {
+		return nil, fmt.Errorf("缺少 wan 或 lan 配置")
+	}
+
+	wanMode := strings.ToLower(strings.TrimSpace(text(wan["mode"])))
+	if wan != nil {
+		if wanMode == "" {
+			wanMode = "dhcp"
+		}
+		switch wanMode {
+		case "dhcp", "pppoe":
+		case "static":
+			if strings.TrimSpace(text(wan["address"])) == "" || strings.TrimSpace(text(wan["netmask"])) == "" {
+				return nil, fmt.Errorf("静态 WAN 必须填写 IP 与掩码")
+			}
+		default:
+			return nil, fmt.Errorf("不支持的 WAN 模式: %s", wanMode)
+		}
+	}
+	if lan != nil {
+		if strings.TrimSpace(text(lan["ipaddr"])) == "" {
+			return nil, fmt.Errorf("LAN 必须填写 IP 地址")
+		}
+	}
+
+	if existing, _ := loadIfacePending(m.cfg); existing != nil {
+		if pendingExpired(existing, time.Now().UTC()) {
+			_, _ = m.rollbackIfaceLocked("timeout")
+		} else {
+			return nil, fmt.Errorf("已有未确认的网络变更（%s），请先确认或等待回滚", existing.Name)
+		}
+	}
+
+	snapID, err := m.snapshotOpenWrtNetwork()
+	if err != nil {
+		return nil, fmt.Errorf("备份网络配置失败: %w", err)
+	}
+
+	summary := []string{}
+	if wan != nil {
+		sec := "network.wan"
+		_, _ = uci("set", sec+".proto="+wanMode)
+		if wanMode == "static" {
+			_, _ = uci("set", sec+".ipaddr="+strings.TrimSpace(text(wan["address"])))
+			_, _ = uci("set", sec+".netmask="+strings.TrimSpace(text(wan["netmask"])))
+			if gw := strings.TrimSpace(text(wan["gateway"])); gw != "" {
+				_, _ = uci("set", sec+".gateway="+gw)
+			} else {
+				_, _ = uci("-q", "delete", sec+".gateway")
+			}
+		} else {
+			// DHCP / PPPoE 下清掉静态残留，避免旧地址继续生效。
+			_, _ = uci("-q", "delete", sec+".ipaddr")
+			_, _ = uci("-q", "delete", sec+".netmask")
+			_, _ = uci("-q", "delete", sec+".gateway")
+		}
+		if wanMode == "pppoe" {
+			if u := strings.TrimSpace(text(wan["pppoe_username"])); u != "" {
+				_, _ = uci("set", sec+".pppoe_username="+u)
+			}
+			if p := strings.TrimSpace(text(wan["pppoe_password"])); p != "" {
+				_, _ = uci("set", sec+".pppoe_password="+p)
+			}
+		}
+		summary = append(summary, "WAN="+wanMode+" "+text(wan["address"]))
+	}
+	if lan != nil {
+		sec := "network.lan"
+		mask := strings.TrimSpace(text(lan["netmask"]))
+		if mask == "" {
+			mask = "255.255.255.0"
+		}
+		_, _ = uci("set", sec+".proto=static")
+		_, _ = uci("set", sec+".ipaddr="+strings.TrimSpace(text(lan["ipaddr"])))
+		_, _ = uci("set", sec+".netmask="+mask)
+		summary = append(summary, "LAN="+text(lan["ipaddr"])+"/"+mask)
+	}
+
+	if _, err := uci("commit", "network"); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, fmt.Errorf("uci commit 失败: %w", err)
+	}
+
+	timeout := clampSec(intValue(body["confirm_timeout_sec"], 120), 30, 300)
+	p := &pendingIface{
+		Token:      newIfaceToken(),
+		SnapshotID: snapID,
+		Kind:       "gateway",
+		Name:       "gateway",
+		Summary:    "网关模式 " + strings.Join(summary, " "),
 		ExpiresAt:  time.Now().UTC().Add(time.Duration(timeout) * time.Second).Format(time.RFC3339),
 	}
 	if err := saveIfacePending(m.cfg, p); err != nil {
@@ -304,8 +566,28 @@ func (m *Manager) ApplyDevice(body map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 
-	go m.reloadDeviceAfterCommit(name)
+	// 延后重载，避免网络闪断导致 HTTP 响应发不回去。
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		if _, err := initd("network", "restart"); err != nil {
+			log.Printf("iface-guard: network restart 失败: %v", err)
+		}
+	}()
 	return m.pendingView(p), nil
+}
+
+// validUciIdent 限制新建段/设备名，避免注入非法 UCI 标识或异常长名字。
+func validUciIdent(s string) bool {
+	if len(s) == 0 || len(s) > 15 {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // reloadDeviceAfterCommit 重新拉起持有该网桥的逻辑接口（br-lan → lan），失败则整体重启网络。

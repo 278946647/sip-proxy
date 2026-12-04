@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { networkApi } from '@/api/network'
 import { asArray, asRecord, textValue } from '@/utils/data'
+import { useNetworkGuard } from '../useNetworkGuard'
+import GuardBanner from '../GuardBanner.vue'
 
+const router = useRouter()
 const loading = ref(false)
-const saving = ref(false)
-const error = ref('')
-const message = ref('')
 const live = ref<Record<string, unknown>>({})
-const uci = ref<Record<string, unknown>>({})
-const editing = ref('')
-const editPorts = ref<string[]>([])
-const now = ref(Date.now())
+const { uci, pending, hasPending, pendingLeft, guardBusy, message, error, loadUci, confirm, rollback } = useNetworkGuard()
 
 interface NicRow {
   name: string
@@ -35,15 +33,7 @@ const lanDevice = computed(() => {
 
 const bridgePorts = computed(() => {
   const m = new Map<string, string[]>()
-  for (const d of asArray(uci.value.devices)) {
-    const r = asRecord(d)
-    const name = textValue(r.name)
-    const portsRaw = r.ports
-    let ports: string[] = []
-    if (Array.isArray(portsRaw)) ports = portsRaw.map(String)
-    else if (textValue(portsRaw)) ports = [textValue(portsRaw)]
-    if (name) m.set(name, ports)
-  }
+  for (const d of devices.value) m.set(d.name, d.ports)
   return m
 })
 
@@ -70,12 +60,7 @@ function typeOf(name: string, fallback: string): string {
 }
 
 const typeLabel: Record<string, string> = {
-  ether: '以太网',
-  bridge: '网桥',
-  wireguard: 'WireGuard',
-  tun: '隧道',
-  dummy: '虚拟',
-  other: '其他',
+  ether: '以太网', bridge: '网桥', wireguard: 'WireGuard', tun: '隧道', dummy: '虚拟', other: '其他',
 }
 
 const nics = computed<NicRow[]>(() => asArray(live.value.interfaces).map((it) => {
@@ -93,144 +78,46 @@ const nics = computed<NicRow[]>(() => asArray(live.value.interfaces).map((it) =>
   }
 }))
 
-const bridges = computed(() => asArray(uci.value.devices).map((it) => {
+function portsOf(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map(String).filter(Boolean)
+  const s = textValue(v, '')
+  return s ? s.split(/\s+/).filter(Boolean) : []
+}
+
+// UCI 设备段：可下沉编辑的配置对象
+const devices = computed(() => asArray(uci.value.devices).map((it) => {
   const r = asRecord(it)
-  const name = textValue(r.name)
-  const portsRaw = r.ports
-  let ports: string[] = []
-  if (Array.isArray(portsRaw)) ports = portsRaw.map(String)
-  else if (textValue(portsRaw)) ports = [textValue(portsRaw)]
-  return { name, type: textValue(r.type), ports }
+  return {
+    name: textValue(r.name),
+    section: textValue(r.section),
+    type: textValue(r.type),
+    ports: portsOf(r.ports),
+    mtu: textValue(r.mtu),
+    macaddr: textValue(r.macaddr),
+  }
 }))
 
-// 候选端口：实时网卡中的以太网口（排除网桥自身）
-const portCandidates = computed(() => nics.value
-  .filter((n) => n.type === 'ether')
-  .map((n) => n.name))
-
-const pending = computed(() => {
-  const raw = uci.value.pending_iface
-  if (!raw) return null
-  const p = asRecord(raw)
-  if (!p.token) return null
-  return {
-    token: textValue(p.token),
-    name: textValue(p.name),
-    summary: textValue(p.summary),
-    expiresAt: textValue(p.expires_at),
-  }
-})
-
-const hasPending = computed(() => pending.value !== null)
-
-const pendingLeft = computed(() => {
-  if (!pending.value) return 0
-  const exp = new Date(pending.value.expiresAt).getTime()
-  const left = Math.floor((exp - now.value) / 1000)
-  return left > 0 ? left : 0
-})
-
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
-  error.value = ''
   try {
-    const [liveRes, uciRes] = await Promise.all([networkApi.interfaces(), networkApi.uci()])
+    const [liveRes] = await Promise.all([networkApi.interfaces(), loadUci()])
+    if (seq !== loadSeq) return
     if (liveRes.ok) live.value = liveRes.data
-    if (uciRes.ok) uci.value = uciRes.data
   } catch (err) {
-    error.value = String(err)
+    if (seq === loadSeq) error.value = String(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
-function startEdit(name: string, ports: string[]) {
-  editing.value = name
-  editPorts.value = [...ports]
-  message.value = ''
-  error.value = ''
-}
-
-function cancelEdit() {
-  editing.value = ''
-}
-
-function togglePort(name: string) {
-  if (editPorts.value.includes(name)) {
-    editPorts.value = editPorts.value.filter((p) => p !== name)
-  } else {
-    editPorts.value = [...editPorts.value, name]
-  }
-}
-
-async function submit() {
-  if (!editing.value) return
-  if (!editPorts.value.length) {
-    error.value = '网桥至少需要保留一个端口'
-    return
-  }
-  saving.value = true
-  message.value = ''
-  error.value = ''
-  try {
-    const res = await networkApi.updateDevice({
-      name: editing.value,
-      ports: editPorts.value,
-      confirm_timeout_sec: 90,
-    })
-    if (res.ok) {
-      message.value = '网桥端口已应用，请在倒计时内确认连通性；超时将自动回滚。'
-      editing.value = ''
-      await load()
-    } else {
-      error.value = res.error?.message ?? '保存失败'
-    }
-  } catch (err) {
-    error.value = String(err)
-  } finally {
-    saving.value = false
-  }
-}
-
-async function confirm() {
-  if (!pending.value) return
-  saving.value = true
-  try {
-    const res = await networkApi.confirmIface(pending.value.token)
-    message.value = res.ok ? '网络变更已确认。' : (res.error?.message ?? '确认失败')
-    await load()
-  } catch (err) {
-    error.value = String(err)
-  } finally {
-    saving.value = false
-  }
-}
-
-async function rollback() {
-  if (!pending.value) return
-  saving.value = true
-  try {
-    const res = await networkApi.rollbackIface()
-    message.value = res.ok ? '已回滚到变更前的配置。' : (res.error?.message ?? '回滚失败')
-    await load()
-  } catch (err) {
-    error.value = String(err)
-  } finally {
-    saving.value = false
-  }
-}
-
-let timer: number | undefined
 let poll: number | undefined
 onMounted(() => {
-  load()
-  timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-  poll = window.setInterval(() => { load() }, 5000)
+  void load()
+  poll = window.setInterval(() => { void load() }, 5000)
 })
-onUnmounted(() => {
-  if (timer) clearInterval(timer)
-  if (poll) clearInterval(poll)
-})
+onUnmounted(() => { if (poll) window.clearInterval(poll) })
 </script>
 
 <template>
@@ -238,27 +125,50 @@ onUnmounted(() => {
     <header class="page-head">
       <div>
         <h2>网络设备</h2>
-        <p>物理 / 虚拟网卡与网桥设备（br-lan 等）。网桥端口可直接编辑，修改后进入待确认状态，超时自动回滚。</p>
+        <p>物理 / 虚拟网卡与 UCI 设备配置。点击「配置」进入独立参数设置页；变更需确认连通性，超时自动回滚。</p>
       </div>
-      <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
+      <div class="head-actions">
+        <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
+        <button class="primary" :disabled="hasPending" @click="router.push('/network/devices/create')">添加设备配置</button>
+      </div>
     </header>
 
-    <div v-if="hasPending" class="pending-banner">
-      <span class="dot"></span>
-      <div class="pending-text">
-        <strong>待确认的网络变更：</strong>{{ pending?.summary }}
-        <span class="countdown">剩余 {{ pendingLeft }}s</span>
-      </div>
-      <div class="pending-actions">
-        <button class="primary" :disabled="saving" @click="confirm">确认连通正常</button>
-        <button class="danger" :disabled="saving" @click="rollback">回滚</button>
-      </div>
-    </div>
+    <GuardBanner
+      v-if="hasPending"
+      :summary="pending?.summary ?? ''"
+      :seconds-left="pendingLeft"
+      :busy="guardBusy"
+      @confirm="confirm"
+      @rollback="rollback"
+    />
     <div v-if="message" class="notice ok">{{ message }}</div>
-    <div v-if="error" class="error">{{ error }}</div>
+    <div v-if="error" class="notice err">{{ error }}</div>
 
     <section class="card">
-      <h3>网卡列表</h3>
+      <h3>设备配置（UCI）</h3>
+      <table>
+        <thead><tr><th>设备名</th><th>类型</th><th>网桥端口</th><th>MTU</th><th>MAC</th><th class="ops">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="d in devices" :key="d.section || d.name">
+            <td class="mono">{{ d.name || '-' }}</td>
+            <td>{{ typeLabel[d.type] || d.type || '-' }}</td>
+            <td>
+              <span v-for="p in d.ports" :key="p" class="chip">{{ p }}</span>
+              <span v-if="!d.ports.length" class="muted">-</span>
+            </td>
+            <td>{{ d.mtu || '-' }}</td>
+            <td class="mono small">{{ d.macaddr || '-' }}</td>
+            <td class="ops">
+              <button class="link" :disabled="guardBusy || hasPending" @click="router.push(`/network/devices/${encodeURIComponent(d.name)}`)">配置</button>
+            </td>
+          </tr>
+          <tr v-if="!devices.length"><td colspan="6" class="muted">无设备配置段</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h3>网卡列表（实时）</h3>
       <table>
         <thead>
           <tr><th>名称</th><th>类型</th><th>状态</th><th>MAC</th><th>MTU</th><th>地址</th><th>角色</th></tr>
@@ -285,89 +195,35 @@ onUnmounted(() => {
         </tbody>
       </table>
     </section>
-
-    <section class="card">
-      <h3>网桥设备</h3>
-      <table>
-        <thead><tr><th>名称</th><th>类型</th><th>端口成员</th><th class="ops">操作</th></tr></thead>
-        <tbody>
-          <tr v-for="b in bridges" :key="b.name" :class="{ editing: editing === b.name }">
-            <td class="mono">{{ b.name || '-' }}</td>
-            <td>{{ typeLabel[b.type] || b.type || '-' }}</td>
-            <td>
-              <span v-for="p in b.ports" :key="p" class="chip">{{ p }}</span>
-              <span v-if="!b.ports.length" class="muted">无端口</span>
-            </td>
-            <td class="ops">
-              <button
-                v-if="b.type === 'bridge'"
-                class="link"
-                :disabled="saving || hasPending"
-                @click="startEdit(b.name, b.ports)"
-              >编辑端口</button>
-              <span v-else class="muted">-</span>
-            </td>
-          </tr>
-          <tr v-if="!bridges.length"><td colspan="4" class="muted">无网桥设备</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section v-if="editing" class="card form">
-      <h3>编辑网桥端口：{{ editing }}</h3>
-      <p class="hint">勾选要加入网桥的物理端口。注意：把 WAN 上联口勾进网桥可能导致断网；保存后请在倒计时内确认，超时将自动回滚。</p>
-      <div class="ports">
-        <label v-for="p in portCandidates" :key="p" class="port-item">
-          <input type="checkbox" :checked="editPorts.includes(p)" :disabled="saving" @change="togglePort(p)" />
-          <span class="mono">{{ p }}</span>
-        </label>
-        <span v-if="!portCandidates.length" class="muted">暂无可选物理端口</span>
-      </div>
-      <div class="actions">
-        <button class="primary" :disabled="saving || !editPorts.length" @click="submit">{{ saving ? '应用中...' : '保存并应用' }}</button>
-        <button class="ghost" :disabled="saving" @click="cancelEdit">取消</button>
-      </div>
-    </section>
   </section>
 </template>
 
 <style scoped>
-.page { display: grid; gap: 14px; }
-button { border: 0; border-radius: 8px; padding: 8px 12px; color: #fff; background: var(--brand); cursor: pointer; }
-.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: auto; }
-.card h3 { margin: 0; padding: 10px 12px; background: #f8fafc; border-bottom: 1px solid var(--border); font-size: 14px; }
-table { width: 100%; border-collapse: collapse; }
-th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; font-size: 13px; }
-th { color: var(--muted); font-weight: 600; background: #fafbfc; }
+.page { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.page-head h2 { margin: 0 0 4px; font-size: 18px; }
+.page-head p { margin: 0; color: #64748b; font-size: 13px; }
+.head-actions { display: flex; gap: 8px; }
+.head-actions button { border: 1px solid #cbd5e1; background: #fff; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.head-actions .primary { background: #0069d6; border-color: #0069d6; color: #fff; }
+.card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; min-width: 0; }
+.card h3 { margin: 0 0 10px; font-size: 15px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #f1f5f9; }
+th { color: #475569; font-weight: 600; background: #f8fafc; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .small { font-size: 12px; }
-.muted { color: var(--muted); }
-.error { color: var(--danger); }
-.state-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
-.state-dot.up { background: #16a34a; }
-.state-dot.down { background: #9ca3af; }
-.badge { display: inline-flex; border-radius: 999px; padding: 2px 8px; background: #e5e7eb; color: #334155; font-size: 12px; }
-.badge.wan { background: #dbeafe; color: #1d4ed8; }
-.badge.lan { background: #dcfce7; color: #15803d; }
-.badge.lan-sub { background: #ecfccb; color: #4d7c0f; }
-.chip { display: inline-block; background: #f1f5f9; border-radius: 5px; padding: 2px 8px; margin-right: 6px; font-size: 12px; font-family: ui-monospace, monospace; }
-button.primary { background: var(--brand); }
-button.ghost { background: #f1f5f9; color: #334155; }
-button.danger { background: var(--danger, #dc2626); }
-button.link { background: transparent; color: var(--brand); padding: 2px 6px; }
-.ops { text-align: right; white-space: nowrap; }
-tr.editing { background: #eff6ff; }
-.pending-banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; }
-.pending-banner .dot { width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; animation: pulse 1.2s infinite; }
-@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
-.pending-text { flex: 1; font-size: 13px; color: #78350f; }
-.countdown { margin-left: 10px; font-weight: 700; color: #b45309; }
-.pending-actions { display: flex; gap: 8px; }
-.notice { padding: 8px 12px; border-radius: 6px; font-size: 13px; }
-.notice.ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; }
-.form h3 { margin: 0; padding: 10px 12px; background: #f8fafc; border-bottom: 1px solid var(--border); font-size: 14px; }
-.hint { margin: 0; padding: 8px 14px; font-size: 12px; color: #b45309; background: #fffbeb; border-bottom: 1px solid #fde68a; }
-.ports { display: flex; flex-wrap: wrap; gap: 14px; padding: 14px; }
-.port-item { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-.actions { display: flex; gap: 10px; padding: 0 14px 14px; }
+.muted { color: #94a3b8; }
+.chip { display: inline-block; background: #f1f5f9; border-radius: 4px; padding: 2px 8px; margin-right: 6px; font-family: ui-monospace, monospace; font-size: 12px; }
+.link { background: none; border: none; color: #0069d6; cursor: pointer; padding: 0; font-size: 13px; }
+.link:disabled { color: #94a3b8; cursor: not-allowed; }
+.state-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #cbd5e1; }
+.state-dot.up { background: #22c55e; } .state-dot.down { background: #ef4444; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #e2e8f0; color: #334155; }
+.badge.wan { background: #fff7ed; color: #c2410c; }
+.badge.lan { background: #eff6ff; color: #1d4ed8; }
+.badge.lan-sub { background: #f0fdf4; color: #15803d; }
+.notice { border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+.notice.ok { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+.notice.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
 </style>

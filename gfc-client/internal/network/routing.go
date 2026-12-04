@@ -29,6 +29,8 @@ func ListRoutingTable() map[string]any {
 		"other":     {},
 	}
 	defaults := map[string]map[string]any{}
+	// routes 是打平后的全量路由（含默认路由），供路由表预览页直接渲染/过滤。
+	routes := []map[string]any{}
 	total := 0
 
 	for _, family := range []string{"ipv4", "ipv6"} {
@@ -56,19 +58,24 @@ func ListRoutingTable() map[string]any {
 				"src":      r.PrefSrc,
 				"metric":   r.Metric,
 			}
+			group := classifyRoute(r)
 			if r.Dst == "default" || r.Dst == "::/0" {
+				group = "default"
 				if _, exists := defaults[family]; !exists {
 					defaults[family] = entry
 				}
-				continue
+			} else {
+				groups[group] = append(groups[group], entry)
 			}
-			groups[classifyRoute(r)] = append(groups[classifyRoute(r)], entry)
+			entry["group"] = group
+			routes = append(routes, entry)
 		}
 	}
 
 	return map[string]any{
 		"defaults": defaults,
 		"groups":   groups,
+		"routes":   routes,
 		"total":    total,
 	}
 }

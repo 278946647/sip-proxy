@@ -1,31 +1,29 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { networkApi } from '@/api/network'
 import { asArray, asRecord, textValue } from '@/utils/data'
+import { useNetworkGuard } from '../useNetworkGuard'
+import GuardBanner from '../GuardBanner.vue'
 
+const router = useRouter()
 const loading = ref(false)
-const saving = ref(false)
-const error = ref('')
-const message = ref('')
-const uci = ref<Record<string, unknown>>({})
 const live = ref<Record<string, unknown>>({})
-const editing = ref<string>('')
-const now = ref(Date.now())
+const deleting = ref('')
+const { uci, pending, hasPending, pendingLeft, guardBusy, message, error, loadUci, confirm, rollback } = useNetworkGuard()
 
-const form = ref({
-  proto: '',
-  device: '',
-  ipaddr: '',
-  netmask: '',
-  gateway: '',
-  metric: null as number | null,
-  mtu: null as number | null,
-  dns: '',
-  pppoeUsername: '',
-  pppoePassword: '',
+const rawIfaces = computed(() => asArray(uci.value.interfaces).map(asRecord))
+
+const liveMap = computed(() => {
+  const m = new Map<string, Record<string, unknown>>()
+  for (const it of asArray(live.value.interfaces)) {
+    const r = asRecord(it)
+    m.set(textValue(r.name) || textValue(r.interface), r)
+  }
+  return m
 })
 
-interface IfaceRow {
+interface IfaceCard {
   name: string
   proto: string
   device: string
@@ -36,27 +34,13 @@ interface IfaceRow {
   up: boolean
   state: string
   addrs: string[]
+  mac: string
+  mtu: string
 }
 
-const rawIfaces = computed(() => asArray(uci.value.interfaces).map(asRecord))
-
-const liveMap = computed(() => {
-  const m = new Map<string, { up: boolean; state: string; addrs: string[] }>()
-  for (const it of asArray(live.value.interfaces)) {
-    const r = asRecord(it)
-    const name = textValue(r.name) || textValue(r.interface)
-    m.set(name, {
-      up: Boolean(r.up),
-      state: textValue(r.state),
-      addrs: asArray(r.addresses).map(String).filter(Boolean),
-    })
-  }
-  return m
-})
-
-const rows = computed<IfaceRow[]>(() => rawIfaces.value.map((r) => {
+const cards = computed<IfaceCard[]>(() => rawIfaces.value.map((r) => {
   const device = textValue(r.device) || textValue(r.ifname)
-  const lv = liveMap.value.get(device) || liveMap.value.get(textValue(r.name)) || { up: false, state: '', addrs: [] as string[] }
+  const lv = liveMap.value.get(device) || liveMap.value.get(textValue(r.name)) || {}
   return {
     name: textValue(r.name),
     proto: textValue(r.proto),
@@ -65,45 +49,25 @@ const rows = computed<IfaceRow[]>(() => rawIfaces.value.map((r) => {
     netmask: textValue(r.netmask),
     gateway: textValue(r.gateway),
     metric: textValue(r.metric),
-    up: lv.up,
-    state: lv.state,
-    addrs: lv.addrs,
+    up: Boolean(lv.up),
+    state: textValue(lv.state),
+    addrs: asArray(lv.addresses).map(String).filter(Boolean),
+    mac: textValue(lv.mac) || textValue(lv.hwaddr),
+    mtu: textValue(lv.mtu),
   }
 }))
 
-const pending = computed(() => {
-  // 注意：不能用 textValue 判空——它对 undefined 返回占位符 "-"（真值），会导致无待确认时横幅常显。
-  const raw = uci.value.pending_iface
-  if (!raw) return null
-  const p = asRecord(raw)
-  if (!p.token) return null
-  return {
-    token: textValue(p.token),
-    name: textValue(p.name),
-    summary: textValue(p.summary),
-    expiresAt: textValue(p.expires_at),
-    secondsLeft: Number(p.seconds_left) || 0,
-  }
-})
-
-const pendingLeft = computed(() => {
-  if (!pending.value) return 0
-  const exp = new Date(pending.value.expiresAt).getTime()
-  const left = Math.floor((exp - now.value) / 1000)
-  return left > 0 ? left : 0
-})
-
-const hasPending = computed(() => pending.value !== null)
+const protoLabel: Record<string, string> = {
+  dhcp: 'DHCP 客户端', static: '静态地址', pppoe: 'PPPoE', dhcpv6: 'DHCPv6 客户端', none: '无协议',
+}
 
 let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
   loading.value = true
   try {
-    const [uciRes, liveRes] = await Promise.all([networkApi.uci(), networkApi.interfaces()])
-    // 丢弃过期响应：避免轮询与保存后的加载乱序覆盖（旧数据无 pending 会冲掉横幅）。
+    const [, liveRes] = await Promise.all([loadUci(), networkApi.interfaces()])
     if (seq !== loadSeq) return
-    if (uciRes.ok) uci.value = uciRes.data
     if (liveRes.ok) live.value = liveRes.data
   } catch (err) {
     if (seq === loadSeq) error.value = String(err)
@@ -112,117 +76,35 @@ async function load() {
   }
 }
 
-function dnsText(v: unknown): string {
-  if (Array.isArray(v)) return v.map(String).filter(Boolean).join(', ')
-  const s = textValue(v)
-  return s === '-' ? '' : s
+function openEdit(name: string) {
+  router.push(`/network/interfaces-uci/${encodeURIComponent(name)}`)
 }
 
-function dnsList(s: string): string[] {
-  return s.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean)
-}
-
-function startEdit(name: string) {
-  const raw = rawIfaces.value.find((r) => textValue(r.name) === name)
-  if (!raw) return
-  editing.value = name
-  form.value = {
-    proto: textValue(raw.proto),
-    device: textValue(raw.device) || textValue(raw.ifname),
-    ipaddr: textValue(raw.ipaddr),
-    netmask: textValue(raw.netmask),
-    gateway: textValue(raw.gateway),
-    metric: raw.metric == null ? null : Number(raw.metric),
-    mtu: raw.mtu == null ? null : Number(raw.mtu),
-    dns: dnsText(raw.dns),
-    pppoeUsername: textValue(raw.pppoe_username) === '-' ? '' : textValue(raw.pppoe_username),
-    pppoePassword: '',
-  }
-  message.value = ''
-  error.value = ''
-}
-
-function cancelEdit() {
-  editing.value = ''
-}
-
-async function submit() {
-  if (!editing.value) return
-  const payload: Record<string, unknown> = {
-    name: editing.value,
-    proto: form.value.proto,
-    device: form.value.device,
-    ipaddr: form.value.ipaddr,
-    netmask: form.value.netmask,
-    gateway: form.value.gateway,
-    dns: dnsList(form.value.dns),
-    confirm_timeout_sec: 90,
-  }
-  if (form.value.metric != null) payload.metric = form.value.metric
-  if (form.value.mtu != null) payload.mtu = form.value.mtu
-  if (form.value.proto === 'pppoe' || form.value.pppoeUsername) {
-    payload.pppoe_username = form.value.pppoeUsername
-    // 留空表示保持原密码不变
-    if (form.value.pppoePassword) payload.pppoe_password = form.value.pppoePassword
-  }
-  saving.value = true
-  message.value = ''
+async function removeIface(name: string) {
+  if (!window.confirm(`确认删除接口 ${name}？删除后需确认连通性，超时自动回滚。`)) return
+  deleting.value = name
   error.value = ''
   try {
-    const res = await networkApi.updateIface(payload)
+    const res = await networkApi.deleteIface(name)
     if (res.ok) {
-      message.value = '接口配置已应用，请在倒计时内确认连通性；超时将自动回滚。'
-      editing.value = ''
+      message.value = '接口已删除，请在倒计时内确认；超时将自动恢复。'
       await load()
     } else {
-      error.value = res.error?.message ?? '保存失败'
+      error.value = res.error?.message ?? '删除失败'
     }
   } catch (err) {
     error.value = String(err)
   } finally {
-    saving.value = false
+    deleting.value = ''
   }
 }
 
-async function confirm() {
-  if (!pending.value) return
-  saving.value = true
-  try {
-    const res = await networkApi.confirmIface(pending.value.token)
-    message.value = res.ok ? '接口变更已确认。' : (res.error?.message ?? '确认失败')
-    await load()
-  } catch (err) {
-    error.value = String(err)
-  } finally {
-    saving.value = false
-  }
-}
-
-async function rollback() {
-  if (!pending.value) return
-  saving.value = true
-  try {
-    const res = await networkApi.rollbackIface()
-    message.value = res.ok ? '已回滚到变更前的配置。' : (res.error?.message ?? '回滚失败')
-    await load()
-  } catch (err) {
-    error.value = String(err)
-  } finally {
-    saving.value = false
-  }
-}
-
-let timer: number | undefined
 let poll: number | undefined
 onMounted(() => {
-  load()
-  timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-  poll = window.setInterval(() => { load() }, 5000)
+  void load()
+  poll = window.setInterval(() => { void load() }, 5000)
 })
-onUnmounted(() => {
-  if (timer) clearInterval(timer)
-  if (poll) clearInterval(poll)
-})
+onUnmounted(() => { if (poll) window.clearInterval(poll) })
 </script>
 
 <template>
@@ -230,149 +112,96 @@ onUnmounted(() => {
     <header class="page-head">
       <div>
         <h2>网络接口</h2>
-        <p>OpenWrt UCI 三层接口（L3）。修改后进入待确认状态：请确认设备仍可访问，否则超时自动回滚。</p>
+        <p>OpenWrt UCI 三层接口（L3）。点击「编辑」进入独立配置页；所有变更需确认连通性，超时自动回滚。</p>
       </div>
-      <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
+      <div class="head-actions">
+        <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
+        <button class="primary" :disabled="hasPending" @click="router.push('/network/interfaces-uci/create')">添加新接口</button>
+      </div>
     </header>
 
-    <div v-if="hasPending" class="pending-banner">
-      <span class="dot"></span>
-      <div class="pending-text">
-        <strong>待确认的接口变更：</strong>{{ pending?.summary }}
-        <span class="countdown">剩余 {{ pendingLeft }}s</span>
-      </div>
-      <div class="pending-actions">
-        <button class="primary" :disabled="saving" @click="confirm">确认连通正常</button>
-        <button class="danger" :disabled="saving" @click="rollback">回滚</button>
-      </div>
-    </div>
+    <GuardBanner
+      v-if="hasPending"
+      :summary="pending?.summary ?? ''"
+      :seconds-left="pendingLeft"
+      :busy="guardBusy"
+      @confirm="confirm"
+      @rollback="rollback"
+    />
     <div v-if="message" class="notice ok">{{ message }}</div>
     <div v-if="error" class="notice err">{{ error }}</div>
 
-    <section class="card">
-      <table>
-        <thead>
-          <tr><th>接口</th><th>协议</th><th>绑定设备</th><th>状态</th><th>IP 地址</th><th>掩码</th><th>网关</th><th>metric</th><th class="ops">操作</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.name" :class="{ editing: editing === row.name }">
-            <td class="mono">{{ row.name }}</td>
-            <td><span class="proto" :class="row.proto">{{ row.proto || '-' }}</span></td>
-            <td class="mono">{{ row.device || '-' }}</td>
-            <td><span class="state-dot" :class="row.up ? 'up' : 'down'"></span>{{ row.state || '-' }}</td>
-            <td class="mono small">
-              <div v-for="a in row.addrs" :key="a">{{ a }}</div>
-              <span v-if="row.ipaddr && !row.addrs.length">{{ row.ipaddr }}</span>
-              <span v-if="!row.addrs.length && !row.ipaddr" class="muted">-</span>
-            </td>
-            <td class="mono small">{{ row.netmask || '-' }}</td>
-            <td class="mono small">{{ row.gateway || '-' }}</td>
-            <td>{{ row.metric || '-' }}</td>
-            <td class="ops">
-              <button v-if="row.name !== 'loopback'" class="link" :disabled="saving || hasPending" @click="startEdit(row.name)">编辑</button>
-              <span v-else class="muted">-</span>
-            </td>
-          </tr>
-          <tr v-if="!rows.length"><td colspan="9" class="muted">暂无接口数据</td></tr>
-        </tbody>
-      </table>
-    </section>
+    <div class="cards">
+      <article v-for="c in cards" :key="c.name" class="iface-card">
+        <header class="iface-head">
+          <div>
+            <h3 class="mono">{{ c.name }}</h3>
+            <span class="proto">{{ protoLabel[c.proto] || c.proto || '-' }}</span>
+          </div>
+          <span class="state" :class="c.up ? 'up' : 'down'">
+            <i></i>{{ c.up ? '已连接' : '未连接' }}
+          </span>
+        </header>
 
-    <section v-if="editing" class="card form">
-      <h3>编辑接口：{{ editing }}</h3>
-      <p class="hint">保存后会立即写入 UCI 并重载接口。请在倒计时内确认设备仍可访问，超时将自动回滚。</p>
-      <div class="grid">
-        <label>协议
-          <select v-model="form.proto" :disabled="saving">
-            <option value="">保持不变</option>
-            <option value="dhcp">dhcp</option>
-            <option value="static">static</option>
-            <option value="pppoe">pppoe</option>
-            <option value="dhcpv6">dhcpv6</option>
-            <option value="none">none</option>
-          </select>
-        </label>
-        <label>绑定设备
-          <input v-model="form.device" placeholder="如 eth0 / br-lan" :disabled="saving" />
-        </label>
-        <label>IP 地址
-          <input v-model="form.ipaddr" placeholder="static 时必填" :disabled="saving" />
-        </label>
-        <label>掩码
-          <input v-model="form.netmask" placeholder="255.255.255.0" :disabled="saving" />
-        </label>
-        <label>网关
-          <input v-model="form.gateway" placeholder="可选" :disabled="saving" />
-        </label>
-        <label>Metric
-          <input v-model.number="form.metric" type="number" min="0" :disabled="saving" />
-        </label>
-        <label>MTU
-          <input v-model.number="form.mtu" type="number" min="576" max="9000" :disabled="saving" />
-        </label>
-        <label>DNS 服务器
-          <input v-model="form.dns" placeholder="多个用逗号分隔，如 223.5.5.5, 1.1.1.1" :disabled="saving" />
-        </label>
-        <template v-if="form.proto === 'pppoe'">
-          <label>PPPoE 用户名
-            <input v-model="form.pppoeUsername" autocomplete="off" :disabled="saving" />
-          </label>
-          <label>PPPoE 密码
-            <input v-model="form.pppoePassword" type="password" autocomplete="new-password" placeholder="留空表示不修改" :disabled="saving" />
-          </label>
-        </template>
-      </div>
-      <div class="actions">
-        <button class="primary" :disabled="saving" @click="submit">{{ saving ? '应用中...' : '保存并应用' }}</button>
-        <button class="ghost" :disabled="saving" @click="cancelEdit">取消</button>
-      </div>
-    </section>
+        <dl class="kv">
+          <div><dt>绑定设备</dt><dd class="mono">{{ c.device || '-' }}</dd></div>
+          <div><dt>IPv4</dt><dd class="mono">{{ c.ipaddr || '-' }}<span v-if="c.netmask"> / {{ c.netmask }}</span></dd></div>
+          <div><dt>网关</dt><dd class="mono">{{ c.gateway || '-' }}</dd></div>
+          <div><dt>运行地址</dt>
+            <dd class="mono">
+              <div v-for="a in c.addrs" :key="a">{{ a }}</div>
+              <span v-if="!c.addrs.length">-</span>
+            </dd>
+          </div>
+          <div><dt>MAC</dt><dd class="mono small">{{ c.mac || '-' }}</dd></div>
+          <div><dt>MTU / Metric</dt><dd>{{ c.mtu || '-' }} / {{ c.metric || '-' }}</dd></div>
+        </dl>
 
-    <p class="tip">注意：修改 WAN 接口可能导致远程连接中断。若无法确认，倒计时结束后会自动恢复到变更前的配置。</p>
+        <footer class="ops">
+          <button v-if="c.name !== 'loopback'" class="link" :disabled="guardBusy || hasPending" @click="openEdit(c.name)">编辑</button>
+          <button
+            v-if="c.name !== 'loopback' && c.name !== 'lan'"
+            class="link danger"
+            :disabled="guardBusy || hasPending || deleting === c.name"
+            @click="removeIface(c.name)"
+          >{{ deleting === c.name ? '删除中...' : '删除' }}</button>
+          <span v-if="c.name === 'loopback'" class="muted">系统接口不可编辑</span>
+        </footer>
+      </article>
+      <div v-if="!cards.length" class="muted">暂无接口数据</div>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.page { display: grid; gap: 12px; }
-button { border: 0; border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
-button.primary { color: #fff; background: var(--brand, #2563eb); }
-button.ghost { background: #f1f5f9; color: #334155; }
-button.danger { color: #fff; background: var(--danger, #dc2626); }
-button.link { background: transparent; color: var(--brand, #2563eb); padding: 2px 6px; }
-button:disabled { opacity: .5; cursor: not-allowed; }
-.card { background: var(--panel, #fff); border: 1px solid var(--border, #e2e8f0); border-radius: 8px; overflow: auto; }
-table { width: 100%; border-collapse: collapse; }
-th, td { padding: 8px 10px; border-bottom: 1px solid var(--border, #e2e8f0); text-align: left; font-size: 13px; }
-th { color: var(--muted, #64748b); font-weight: 600; background: #fafbfc; }
-tr.editing { background: #eff6ff; }
+.page { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.page-head h2 { margin: 0 0 4px; font-size: 18px; }
+.page-head p { margin: 0; color: #64748b; font-size: 13px; }
+.head-actions { display: flex; gap: 8px; }
+.head-actions button { border: 1px solid #cbd5e1; background: #fff; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.head-actions .primary { background: #0069d6; border-color: #0069d6; color: #fff; }
+.cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+.iface-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; display: grid; gap: 12px; }
+.iface-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.iface-head h3 { margin: 0 0 4px; font-size: 16px; }
+.proto { font-size: 12px; color: #475569; background: #f1f5f9; padding: 2px 8px; border-radius: 999px; }
+.state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.state i { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
+.state.up { color: #15803d; } .state.up i { background: #22c55e; }
+.state.down { color: #b91c1c; } .state.down i { background: #ef4444; }
+.kv { margin: 0; display: grid; gap: 6px; }
+.kv > div { display: flex; gap: 10px; font-size: 13px; }
+.kv dt { width: 78px; flex: none; color: #64748b; }
+.kv dd { margin: 0; word-break: break-all; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .small { font-size: 12px; }
-.muted { color: var(--muted, #64748b); }
-.ops { text-align: right; white-space: nowrap; }
-.state-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
-.state-dot.up { background: #16a34a; }
-.state-dot.down { background: #9ca3af; }
-.proto { font-size: 11px; padding: 2px 8px; border-radius: 5px; background: #e5e7eb; color: #334155; }
-.proto.dhcp { background: #dbeafe; color: #1d4ed8; }
-.proto.static { background: #dcfce7; color: #15803d; }
-.proto.pppoe { background: #fef3c7; color: #b45309; }
-.proto.dhcpv6 { background: #ede9fe; color: #6d28d9; }
-
-.pending-banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; }
-.pending-banner .dot { width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; animation: pulse 1.2s infinite; }
-@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
-.pending-text { flex: 1; font-size: 13px; color: #78350f; }
-.countdown { margin-left: 10px; font-weight: 700; color: #b45309; }
-.pending-actions { display: flex; gap: 8px; }
-
-.form h3 { margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--border, #e2e8f0); font-size: 14px; background: #f8fafc; }
-.hint { margin: 0; padding: 8px 14px; font-size: 12px; color: #b45309; background: #fffbeb; border-bottom: 1px solid #fde68a; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; padding: 14px; }
-label { display: grid; gap: 5px; color: #334155; font-size: 13px; }
-input, select { border: 1px solid var(--border, #e2e8f0); border-radius: 6px; padding: 7px 9px; background: #fff; font-size: 13px; }
-.actions { display: flex; gap: 10px; padding: 0 14px 14px; }
-.notice { padding: 8px 12px; border-radius: 6px; font-size: 13px; }
-.notice.ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; }
-.notice.err { background: #fef2f2; border: 1px solid #fecaca; color: #dc2626; }
-.tip { font-size: 12px; color: var(--muted, #64748b); margin: 0; }
+.ops { display: flex; gap: 12px; border-top: 1px solid #f1f5f9; padding-top: 10px; }
+.link { background: none; border: none; color: #0069d6; cursor: pointer; padding: 0; font-size: 13px; }
+.link.danger { color: #b91c1c; }
+.link:disabled { color: #94a3b8; cursor: not-allowed; }
+.muted { color: #94a3b8; font-size: 13px; }
+.notice { border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+.notice.ok { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+.notice.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
 </style>
