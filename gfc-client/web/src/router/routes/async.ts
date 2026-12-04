@@ -6,6 +6,7 @@ const DashboardPage = () => import('@/views/overview/dashboard/index.vue')
 const DevicePage = () => import('@/views/overview/device/index.vue')
 const AlertsPage = () => import('@/views/overview/alerts/index.vue')
 const HealthPage = () => import('@/views/overview/health/index.vue')
+const NetworkWizardPage = () => import('@/views/network/wizard/index.vue')
 const NetworkSummaryPage = () => import('@/views/network/summary/index.vue')
 const NetworkWanPage = () => import('@/views/network/wan/index.vue')
 const NetworkLanPage = () => import('@/views/network/lan/index.vue')
@@ -63,6 +64,7 @@ export const asyncRoutes: AppRouteRecord[] = [
     redirect: '/network/summary',
     meta: { title: '网络', icon: 'network', rank: 2 },
     children: [
+      { path: 'wizard', name: 'NetworkWizard', component: NetworkWizardPage, meta: { title: '上线向导', auths: ['network:read'] } },
       { path: 'summary', name: 'NetworkSummary', component: NetworkSummaryPage, meta: { title: '网络总览', auths: ['network:read'] } },
       { path: 'wan', name: 'NetworkWan', component: NetworkWanPage, meta: { title: 'WAN 配置', auths: ['network:wan:read'] } },
       { path: 'lan', name: 'NetworkLan', component: NetworkLanPage, meta: { title: 'LAN / 桥接', auths: ['network:lan:read'] } },
@@ -70,7 +72,7 @@ export const asyncRoutes: AppRouteRecord[] = [
       { path: 'dns-upstream', name: 'NetworkDnsUpstream', component: NetworkDnsUpstreamPage, meta: { title: 'DNS 上游', auths: ['network:dns:read'] } },
       { path: 'routes', name: 'NetworkRoutes', component: NetworkRoutesPage, meta: { title: '静态路由', auths: ['network:routes:read'] } },
       { path: 'vlan', name: 'NetworkVlan', component: NetworkVlanPage, meta: { title: 'VLAN', auths: ['network:vlan:read'] } },
-      { path: 'interfaces', name: 'NetworkInterfaces', component: NetworkInterfacesPage, meta: { title: '接口管理', auths: ['network:interfaces:read'] } },
+      { path: 'interfaces', name: 'NetworkInterfaces', component: NetworkInterfacesPage, meta: { title: '接口管理', auths: ['network:interfaces:read'], hidden: true } },
       { path: 'traffic', name: 'NetworkTraffic', component: NetworkTrafficPage, meta: { title: '接口流量', auths: ['network:read'] } },
     ],
   },
