@@ -4,6 +4,7 @@ export const networkApi = {
   summary: () => get<Record<string, unknown>>('/network'),
   interfaces: () => get<Record<string, unknown>>('/network/interfaces'),
   routingTable: () => get<Record<string, unknown>>('/network/routing-table'),
+  uci: () => get<Record<string, unknown>>('/network/uci'),
   bridge: () => get<Record<string, unknown>>('/network/bridge'),
   updateBridge: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/bridge', payload),
   wan: () => get<Record<string, unknown>>('/network/wan'),

@@ -8,6 +8,8 @@ const AlertsPage = () => import('@/views/overview/alerts/index.vue')
 const HealthPage = () => import('@/views/overview/health/index.vue')
 const NetworkWizardPage = () => import('@/views/network/wizard/index.vue')
 const NetworkSummaryPage = () => import('@/views/network/summary/index.vue')
+const NetworkUciInterfacesPage = () => import('@/views/network/interfaces-uci/index.vue')
+const NetworkDevicesPage = () => import('@/views/network/devices/index.vue')
 const NetworkWanPage = () => import('@/views/network/wan/index.vue')
 const NetworkLanPage = () => import('@/views/network/lan/index.vue')
 const NetworkDhcpPage = () => import('@/views/network/dhcp/index.vue')
@@ -66,6 +68,8 @@ export const asyncRoutes: AppRouteRecord[] = [
     children: [
       { path: 'wizard', name: 'NetworkWizard', component: NetworkWizardPage, meta: { title: '上线向导', auths: ['network:read'] } },
       { path: 'summary', name: 'NetworkSummary', component: NetworkSummaryPage, meta: { title: '网络总览', auths: ['network:read'] } },
+      { path: 'interfaces-uci', name: 'NetworkUciInterfaces', component: NetworkUciInterfacesPage, meta: { title: '网络接口', auths: ['network:read'] } },
+      { path: 'devices', name: 'NetworkDevices', component: NetworkDevicesPage, meta: { title: '网络设备', auths: ['network:read'] } },
       { path: 'wan', name: 'NetworkWan', component: NetworkWanPage, meta: { title: 'WAN 配置', auths: ['network:wan:read'] } },
       { path: 'lan', name: 'NetworkLan', component: NetworkLanPage, meta: { title: 'LAN / 桥接', auths: ['network:lan:read'] } },
       { path: 'dhcp', name: 'NetworkDhcp', component: NetworkDhcpPage, meta: { title: 'DHCP 服务', auths: ['network:dhcp:read'] } },

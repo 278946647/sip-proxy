@@ -282,6 +282,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/network/routes", s.putRoutes)
 		v1.GET("/network/route-devices", s.getRouteDevices)
 		v1.GET("/network/routing-table", s.getRoutingTable)
+		v1.GET("/network/uci", s.getNetworkUCI)
 		v1.GET("/network/vlan", s.getVLAN)
 		v1.PUT("/network/vlan", s.putVLAN)
 		v1.POST("/network/vlan", s.putVLAN)
@@ -921,6 +922,11 @@ func (s *Server) putRoutes(c *gin.Context) {
 
 func (s *Server) getRoutingTable(c *gin.Context) {
 	s.ok(c, network.ListRoutingTable())
+}
+
+// getNetworkUCI 返回 UCI network 配置中的 interface / device 段（只读，供网络接口/设备页展示）。
+func (s *Server) getNetworkUCI(c *gin.Context) {
+	s.ok(c, network.ListNetworkUCI())
 }
 
 func (s *Server) getVLAN(c *gin.Context) {
