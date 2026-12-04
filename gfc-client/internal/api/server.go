@@ -281,6 +281,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.PUT("/network/routes", s.putRoutes)
 		v1.POST("/network/routes", s.putRoutes)
 		v1.GET("/network/route-devices", s.getRouteDevices)
+		v1.GET("/network/routing-table", s.getRoutingTable)
 		v1.GET("/network/vlan", s.getVLAN)
 		v1.PUT("/network/vlan", s.putVLAN)
 		v1.POST("/network/vlan", s.putVLAN)
@@ -916,6 +917,10 @@ func (s *Server) putRoutes(c *gin.Context) {
 		return
 	}
 	s.ok(c, result)
+}
+
+func (s *Server) getRoutingTable(c *gin.Context) {
+	s.ok(c, network.ListRoutingTable())
 }
 
 func (s *Server) getVLAN(c *gin.Context) {
