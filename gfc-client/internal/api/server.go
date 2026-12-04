@@ -811,7 +811,7 @@ func (s *Server) getNetwork(c *gin.Context) {
 }
 
 func (s *Server) getInterfaces(c *gin.Context) {
-	s.ok(c, map[string]any{"interfaces": network.ListInterfaces()})
+	s.ok(c, map[string]any{"interfaces": network.ListInterfaceDetails()})
 }
 
 func (s *Server) getBridge(c *gin.Context) {

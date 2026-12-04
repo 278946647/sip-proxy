@@ -34,13 +34,17 @@ const dns = computed(() => asRecord(status.value.dns))
 const ifaceRows = computed(() => {
   const ifaces = asArray(network.value.interfaces)
   return ifaces.map(iface => {
+    // 兼容：后端旧版返回字符串数组（仅名称），新版返回对象数组
+    if (typeof iface === 'string') {
+      return { name: iface, mac: '-', state: '-', ipv4: '-' }
+    }
     const r = asRecord(iface)
-    const addrs = asArray(r.addresses).map(a => textValue(a)).join(', ')
+    const addrs = asArray(r.addresses || r.addrs).map(a => textValue(a)).join(', ')
     return {
-      name: textValue(r.name || r.interface),
-      mac: textValue(r.mac),
-      state: textValue(r.state || r.operstate),
-      ipv4: addrs,
+      name: textValue(r.name || r.interface || r.ifname, '-'),
+      mac: textValue(r.mac || r.hwaddr || r.hardware_addr, '-'),
+      state: textValue(r.state || r.operstate || r.status, '-'),
+      ipv4: addrs || '-',
     }
   })
 })

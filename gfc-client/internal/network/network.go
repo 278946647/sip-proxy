@@ -47,7 +47,7 @@ func (m *Manager) Status() map[string]any {
 	return map[string]any{
 		"wan":         wan,
 		"lan":         lan,
-		"interfaces":  ListInterfaces(),
+		"interfaces":  ListInterfaceDetails(),
 		"lanAddress":  lanAddress,
 		"lanNetwork":  lanNetwork,
 		"gateway":     lanAddress,
@@ -179,6 +179,81 @@ func (m *Manager) loadConfig(name string, defaults map[string]any) map[string]an
 
 func ListInterfaces() []string {
 	return listInterfaces(false)
+}
+
+// ListInterfaceDetails 返回接口的完整信息（名称/MAC/状态/MTU/地址/类型），
+// 供设备状态页与网络接口页展示。与 ListInterfaces（仅名称）分开，不影响默认网卡选取逻辑。
+func ListInterfaceDetails() []map[string]any {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []map[string]any
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		n := iface.Name
+		if strings.HasPrefix(n, "docker") || strings.HasPrefix(n, "veth") {
+			continue
+		}
+		up := iface.Flags&net.FlagUp != 0
+		state := "DOWN"
+		if up {
+			state = "UP"
+		}
+		mac := iface.HardwareAddr.String()
+		if mac == "" {
+			mac = "-"
+		}
+		var addrs []string
+		if as, err := iface.Addrs(); err == nil {
+			for _, a := range as {
+				addrs = append(addrs, a.String())
+			}
+		}
+		out = append(out, map[string]any{
+			"name":          n,
+			"ifname":        n,
+			"interface":     n,
+			"state":         state,
+			"operstate":     strings.ToLower(state),
+			"status":        strings.ToLower(state),
+			"up":            up,
+			"mtu":           iface.MTU,
+			"mac":           mac,
+			"hwaddr":        mac,
+			"hardware_addr": mac,
+			"type":          ifaceType(n),
+			"addresses":     addrs,
+			"addrs":         addrs,
+		})
+	}
+	return out
+}
+
+// ifaceType 按接口名前缀推断类型，用于前端分类展示。
+func ifaceType(n string) string {
+	switch {
+	case strings.HasPrefix(n, "br"):
+		return "bridge"
+	case strings.HasPrefix(n, "awg"):
+		return "wireguard"
+	case strings.HasPrefix(n, "gfctun") || strings.HasPrefix(n, "tun"):
+		return "tun"
+	case strings.HasPrefix(n, "eth") || strings.HasPrefix(n, "en"):
+		return "ethernet"
+	case strings.HasPrefix(n, "wlan") || strings.HasPrefix(n, "wl"):
+		return "wireless"
+	case strings.HasPrefix(n, "ifb"):
+		return "ifb"
+	case strings.HasPrefix(n, "dummy"):
+		return "dummy"
+	case strings.HasPrefix(n, "teql"):
+		return "teql"
+	default:
+		return "other"
+	}
 }
 
 // ListRouteDevices returns interface names usable as static route targets (includes gfctun).
