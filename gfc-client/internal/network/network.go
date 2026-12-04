@@ -86,7 +86,9 @@ func (m *Manager) LoadDHCP() map[string]any {
 }
 
 func (m *Manager) LoadRoutes() map[string]any {
-	return m.loadConfig("network-routes.json", map[string]any{"routes": []any{}})
+	cfg := m.loadConfig("network-routes.json", map[string]any{"routes": []any{}})
+	defaultRouteSources(cfg) // 读取时为缺失 source 的旧数据回填 manual（不写盘）
+	return cfg
 }
 
 func (m *Manager) LoadVLAN() map[string]any {
@@ -399,11 +401,47 @@ func (m *Manager) ApplyDHCP(body map[string]any) (map[string]any, error) {
 
 func (m *Manager) ApplyRoutes(body map[string]any) (map[string]any, error) {
 	cfg := m.LoadRoutes()
+	// 保留已有路由的来源：平台下发(platform)的路由不应被本地保存覆盖为 manual。
+	existing := map[string]string{}
+	for _, r := range objectList(cfg["routes"]) {
+		if s := text(r["source"]); validSource(s) {
+			existing[routeKey(r)] = s
+		}
+	}
 	for k, v := range body {
 		cfg[k] = v
 	}
 	normalizeRoutes(cfg)
+	for _, r := range objectList(cfg["routes"]) {
+		if !validSource(text(r["source"])) {
+			if s, ok := existing[routeKey(r)]; ok {
+				r["source"] = s
+			} else {
+				r["source"] = "manual"
+			}
+		}
+	}
 	return m.saveNetworkConfig("network-routes.json", cfg, true)
+}
+
+func validSource(s string) bool { return s == "platform" || s == "manual" }
+
+// routeKey 用 出接口|目标 作为路由的稳定匹配键，用于在保存时继承已有来源。
+func routeKey(r map[string]any) string {
+	dest := strings.TrimSpace(text(r["destination"]))
+	if dest == "" {
+		dest = strings.TrimSpace(text(r["target"]))
+	}
+	return strings.TrimSpace(text(r["interface"])) + "|" + dest
+}
+
+// defaultRouteSources 为缺失/非法 source 的路由补默认值 manual。
+func defaultRouteSources(cfg map[string]any) {
+	for _, r := range objectList(cfg["routes"]) {
+		if !validSource(text(r["source"])) {
+			r["source"] = "manual"
+		}
+	}
 }
 
 // normalizeRoutes 将前端传入的 destination（CIDR，如 10.10.0.0/16）拆成

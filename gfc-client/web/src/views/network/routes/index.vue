@@ -9,6 +9,11 @@ interface RouteRow {
   iface: string
   metric: number
   comment: string
+  source: 'platform' | 'manual'
+}
+
+function srcOf(v: unknown): 'platform' | 'manual' {
+  return textValue(v) === 'platform' ? 'platform' : 'manual'
 }
 
 const loading = ref(false)
@@ -29,6 +34,7 @@ const rows = computed<RouteRow[]>(() =>
       iface: textValue(r.interface),
       metric: Number(r.metric) || 0,
       comment: textValue(r.comment),
+      source: srcOf(r.source),
     }
   }),
 )
@@ -42,6 +48,7 @@ function snapshot(): Array<Record<string, unknown>> {
       interface: textValue(r.interface),
       metric: Number(r.metric) || 100,
       comment: textValue(r.comment),
+      source: srcOf(r.source),
     }
   })
 }
@@ -101,8 +108,15 @@ async function submit() {
     metric: Number(form.value.metric) || 100,
     comment: form.value.comment.trim(),
   }
-  if (editing.value >= 0) next[editing.value] = item
-  else next.push(item)
+  if (editing.value >= 0) {
+    // 编辑时保留原来源（平台下发的不因本地编辑而变成 manual）
+    const prev = next[editing.value]
+    item.source = prev && (prev as any).source === 'platform' ? 'platform' : 'manual'
+    next[editing.value] = item
+  } else {
+    item.source = 'manual'
+    next.push(item)
+  }
   await save(next)
   if (!error.value) startNew()
 }
@@ -138,6 +152,11 @@ onMounted(async () => {
       <div>
         <h2>静态路由</h2>
         <p>维护设备侧静态路由，保存即写入 UCI 并应用。目标网段使用 CIDR（如 10.10.0.0/16）。</p>
+        <p class="legend">
+          <span class="dot platform"></span>平台下发
+          <span class="dot manual"></span>本地编辑
+          <span class="legend-note">（平台下发的路由由控制端同步，本地编辑不会改变其来源）</span>
+        </p>
       </div>
       <button class="primary" @click="startNew">+ 新增</button>
     </header>
@@ -148,21 +167,22 @@ onMounted(async () => {
     <section class="card">
       <table>
         <thead>
-          <tr><th>目标网段</th><th>下一跳</th><th>出接口</th><th>Metric</th><th>注释</th><th class="ops">操作</th></tr>
+          <tr><th>目标网段</th><th>下一跳</th><th>出接口</th><th>Metric</th><th>来源</th><th>注释</th><th class="ops">操作</th></tr>
         </thead>
         <tbody>
-          <tr v-for="(r, i) in rows" :key="i" :class="{ editing: editing === i }">
+          <tr v-for="(r, i) in rows" :key="i" :class="['src-' + r.source, { editing: editing === i }]">
             <td class="mono">{{ r.destination || '-' }}</td>
             <td class="mono">{{ r.gateway || '-' }}</td>
             <td>{{ r.iface || '默认' }}</td>
             <td>{{ r.metric }}</td>
+            <td><span class="src-badge" :class="r.source">{{ r.source === 'platform' ? '平台下发' : '本地编辑' }}</span></td>
             <td class="comment">{{ r.comment || '-' }}</td>
             <td class="ops">
               <button class="link" :disabled="saving" @click="startEdit(i)">编辑</button>
               <button class="link danger" :disabled="saving" @click="remove(i)">删除</button>
             </td>
           </tr>
-          <tr v-if="!rows.length"><td colspan="6" class="empty">暂无静态路由，点击右上角「新增」添加。</td></tr>
+          <tr v-if="!rows.length"><td colspan="7" class="empty">暂无静态路由，点击右上角「新增」添加。</td></tr>
         </tbody>
       </table>
     </section>
@@ -224,4 +244,14 @@ input, select { border: 1px solid var(--border, #e2e8f0); border-radius: 6px; pa
 .notice { padding: 8px 12px; border-radius: 6px; font-size: 13px; }
 .notice.ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; }
 .notice.err { background: #fef2f2; border: 1px solid #fecaca; color: #dc2626; }
+.legend { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 12px; color: #64748b; }
+.legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.legend .dot.platform { background: #2563eb; }
+.legend .dot.manual { background: #16a34a; }
+.legend-note { color: #94a3b8; margin-left: 6px; }
+.src-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+.src-badge.platform { background: #dbeafe; color: #1d4ed8; }
+.src-badge.manual { background: #dcfce7; color: #15803d; }
+tbody tr.src-platform { border-left: 3px solid #2563eb; }
+tbody tr.src-manual { border-left: 3px solid #16a34a; }
 </style>
