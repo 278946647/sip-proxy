@@ -267,6 +267,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.GET("/network/interfaces", s.getInterfaces)
 		v1.GET("/network/traffic/history", s.getTrafficHistory)
 		v1.GET("/network/traffic/interfaces", s.getTrafficInterfaces)
+		v1.GET("/metrics/system-history", s.getSystemMetricsHistory)
 		v1.GET("/network/bridge", s.getBridge)
 		v1.PUT("/network/bridge", s.putBridge)
 		v1.POST("/network/bridge", s.putBridge)
@@ -500,6 +501,37 @@ func (s *Server) getTrafficHistory(c *gin.Context) {
 			"peak_in_bps":  peakIn * 8 / 60,
 			"peak_out_bps": peakOut * 8 / 60,
 		},
+	})
+}
+
+// getSystemMetricsHistory 返回 CPU/内存/磁盘的历史趋势（分钟级采样，最长 7 天）。
+func (s *Server) getSystemMetricsHistory(c *gin.Context) {
+	hours := 24
+	if raw := strings.TrimSpace(c.Query("hours")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 && v <= 168 {
+			hours = v
+		}
+	}
+	since := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
+	samples, err := s.store.ListSystemMetrics(since)
+	if err != nil {
+		s.fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rows := make([]map[string]any, 0, len(samples))
+	for _, m := range samples {
+		rows = append(rows, map[string]any{
+			"ts":           time.Unix(m.TS, 0).UTC().Format(time.RFC3339),
+			"cpu_percent":  m.CPUPercent,
+			"mem_percent":  m.MemPercent,
+			"disk_percent": m.DiskPercent,
+		})
+	}
+	s.ok(c, map[string]any{
+		"hours":            hours,
+		"interval_seconds": 60,
+		"retention_hours":  168,
+		"samples":          rows,
 	})
 }
 

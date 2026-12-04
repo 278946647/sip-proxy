@@ -112,6 +112,12 @@ CREATE TABLE IF NOT EXISTS traffic_samples (
     bytes_out INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_iface_ts ON traffic_samples(iface, ts);
+CREATE TABLE IF NOT EXISTS system_metrics (
+    ts INTEGER PRIMARY KEY,
+    cpu_percent REAL NOT NULL DEFAULT 0,
+    mem_percent REAL NOT NULL DEFAULT 0,
+    disk_percent REAL NOT NULL DEFAULT 0
+);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err

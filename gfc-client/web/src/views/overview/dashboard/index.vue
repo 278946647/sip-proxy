@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import LineChart from '@/components/common/LineChart.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import { overviewApi } from '@/api/overview'
@@ -24,13 +24,14 @@ const rangeOptions: Array<{ key: RangeKey; label: string; seconds: number }> = [
 const cpuRange = ref<RangeKey>('1m')
 const memRange = ref<RangeKey>('1m')
 
-// 采样缓存：每 5 秒采集一次，最多保留 24 小时（17280 个点）
+// 采样缓存：后端 SQLite 提供分钟级历史（最长 7 天），页面内每 5 秒补一个实时点
 const SAMPLE_INTERVAL = 5
-const MAX_SAMPLES = 86400 / SAMPLE_INTERVAL // 24h / 5s
+const MAX_SAMPLES = (7 * 86400) / SAMPLE_INTERVAL // 7d / 5s（上限，防止内存膨胀）
 const cpuHistory = ref<Array<{ t: number; v: number }>>([])
 const memHistory = ref<Array<{ t: number; v: number }>>([])
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let histTimer: ReturnType<typeof setInterval> | null = null
 
 // ---- 数据解析 ----
 const device = computed(() => asRecord(status.value.device))
@@ -100,6 +101,46 @@ function cropHistory(history: Array<{ t: number; v: number }>, rangeSec: number)
 const cpuChartData = computed(() => cropHistory(cpuHistory.value, rangeOptions.find(r => r.key === cpuRange.value)!.seconds))
 const memChartData = computed(() => cropHistory(memHistory.value, rangeOptions.find(r => r.key === memRange.value)!.seconds))
 
+// ---- 历史数据（后端 SQLite，分钟级，最长 7 天）----
+function neededHours(): number {
+  const a = cpuRange.value === '24h' ? 24 : 1
+  const b = memRange.value === '24h' ? 24 : 1
+  return Math.max(a, b)
+}
+
+// 后端分钟点 + 页面实时 5s 点合并；同秒时实时点优先
+function mergeHistory(target: Ref<Array<{ t: number; v: number }>>, incoming: Array<{ t: number; v: number }>) {
+  const map = new Map<number, number>()
+  for (const p of incoming) map.set(p.t, p.v)
+  for (const p of target.value) map.set(p.t, p.v)
+  const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400
+  target.value = [...map.entries()]
+    .map(([t, v]) => ({ t, v }))
+    .filter(p => p.t >= cutoff)
+    .sort((a, b) => a.t - b.t)
+}
+
+async function loadHistory() {
+  try {
+    const res = await overviewApi.systemMetricsHistory(neededHours())
+    if (!res.ok) return
+    const samples = asArray((res.data as Record<string, unknown>)?.samples)
+    const cpu: Array<{ t: number; v: number }> = []
+    const mem: Array<{ t: number; v: number }> = []
+    for (const s of samples) {
+      const rec = asRecord(s)
+      const t = Math.floor(new Date(textValue(rec.ts)).getTime() / 1000)
+      if (!isFinite(t)) continue
+      cpu.push({ t, v: Number(rec.cpu_percent ?? 0) })
+      mem.push({ t, v: Number(rec.mem_percent ?? 0) })
+    }
+    mergeHistory(cpuHistory, cpu)
+    mergeHistory(memHistory, mem)
+  } catch {
+    // 历史加载失败不影响实时展示
+  }
+}
+
 // ---- 服务 & 告警 ----
 const serviceRows = computed(() => Object.entries(health.value).map(([name, value]) => ({ name, ...asRecord(value) })))
 const alertRows = computed(() => asArray(alerts.value.alerts).map(asRecord))
@@ -134,16 +175,19 @@ async function load() {
 
 onMounted(() => {
   load()
+  loadHistory()
   pollTimer = setInterval(load, 5000)
+  histTimer = setInterval(loadHistory, 60000)
 })
 
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
+  if (histTimer) clearInterval(histTimer)
 })
 
-// 时间范围变化时触发刷新（确保裁剪正确）
+// 时间范围变化时拉取对应窗口的历史数据
 watch([cpuRange, memRange], () => {
-  // no-op, computed 自动响应
+  loadHistory()
 })
 </script>
 

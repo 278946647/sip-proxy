@@ -50,6 +50,9 @@ func (r *Runner) Run() {
 	rec := traffic.NewRecorder(r.store)
 	go rec.Run(r.engine)
 
+	// 系统指标（CPU/内存/磁盘）历史采集，供 Dashboard 趋势图
+	go metrics.NewSystemRecorder(r.store).Run()
+
 	if ok, msg := r.engine.ReapplyLocal(true); !ok {
 		fmt.Printf("bootstrap dataplane failed: %s\n", msg)
 	} else {
