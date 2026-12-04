@@ -6,6 +6,7 @@ export const networkApi = {
   routingTable: () => get<Record<string, unknown>>('/network/routing-table'),
   uci: () => get<Record<string, unknown>>('/network/uci'),
   updateIface: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/interface', payload),
+  updateDevice: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/device', payload),
   confirmIface: (token: string) => post<Record<string, unknown>>('/network/interface/confirm', { token }),
   rollbackIface: () => post<Record<string, unknown>>('/network/interface/rollback', {}),
   bridge: () => get<Record<string, unknown>>('/network/bridge'),

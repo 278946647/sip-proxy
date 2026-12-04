@@ -63,13 +63,23 @@ func ListNetworkUCI() map[string]any {
 	devices := []any{}
 	for _, n := range order {
 		s := sections[n]
-		m := map[string]any{"name": n, "type": s.typ}
+		// section 保留 UCI 段标识（device 段可能是匿名 @device[0]）；
+		// name 优先取段内 option name（如 br-lan），接口段没有该 option 时回退为段名。
+		m := map[string]any{"section": n, "type": s.typ}
 		for k, v := range s.options {
 			if len(v) == 1 {
 				m[k] = v[0]
 			} else {
 				m[k] = v
 			}
+		}
+		if _, ok := m["name"]; !ok {
+			m["name"] = n
+		}
+		// 密码不回传明文，仅标记是否已设置。
+		if pw, ok := m["pppoe_password"]; ok && text(pw) != "" {
+			m["pppoe_password"] = "********"
+			m["has_pppoe_password"] = true
 		}
 		switch s.typ {
 		case "interface":

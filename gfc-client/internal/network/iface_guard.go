@@ -20,10 +20,12 @@ import (
 // ifaceGuard 串行化 Apply/Confirm/Rollback 与轮询回滚，避免 pending 文件竞争。
 var ifaceGuardMu sync.Mutex
 
-// pendingIface 是待确认接口变更的落盘标记。进程重启后 StartIfaceGuard 仍能据此回滚。
+// pendingIface 是待确认配置变更的落盘标记。进程重启后 StartIfaceGuard 仍能据此回滚。
 type pendingIface struct {
 	Token      string `json:"token"`
 	SnapshotID string `json:"snapshot_id"`
+	Kind       string `json:"kind,omitempty"`   // iface（默认）/ device
+	Target     string `json:"target,omitempty"` // device 段的 UCI 标识，如 @device[0]
 	Name       string `json:"name"`
 	Summary    string `json:"summary"`
 	ExpiresAt  string `json:"expires_at"` // RFC3339 UTC
@@ -180,6 +182,20 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 	if v, ok := body["peerdns"]; ok && v != nil {
 		set("peerdns", fmt.Sprint(v))
 	}
+	// DNS：显式传 dns 数组时整体替换（空数组=清空），避免残留旧服务器。
+	if _, ok := body["dns"]; ok {
+		_, _ = uci("-q", "delete", section+".dns")
+		for _, d := range stringList(body["dns"]) {
+			if d = strings.TrimSpace(d); d != "" {
+				_, _ = uci("add_list", section+".dns="+d)
+			}
+		}
+	}
+	set("pppoe_username", text(body["pppoe_username"]))
+	// 密码留空表示不修改，避免每次编辑都把已存密码覆盖成空。
+	if pw := strings.TrimSpace(text(body["pppoe_password"])); pw != "" {
+		_, _ = uci("set", section+".pppoe_password="+pw)
+	}
 	if _, err := uci("commit", "network"); err != nil {
 		_, _ = m.restoreSnapshot(snapID)
 		return nil, fmt.Errorf("uci commit 失败: %w", err)
@@ -189,6 +205,7 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 	p := &pendingIface{
 		Token:      newIfaceToken(),
 		SnapshotID: snapID,
+		Kind:       "iface",
 		Name:       name,
 		Summary:    fmt.Sprintf("%s proto=%s ip=%s gw=%s", name, proto, text(body["ipaddr"]), text(body["gateway"])),
 		ExpiresAt:  time.Now().UTC().Add(time.Duration(timeout) * time.Second).Format(time.RFC3339),
@@ -208,6 +225,106 @@ func (m *Manager) reloadIfaceAfterCommit(name string) {
 	out, err := exec.Command("ifup", name).CombinedOutput()
 	if err != nil {
 		log.Printf("iface-guard: ifup %s 失败 (%v): %s；回退到 network restart", name, err, strings.TrimSpace(string(out)))
+		if _, err := initd("network", "restart"); err != nil {
+			log.Printf("iface-guard: network restart 失败: %v", err)
+		}
+	}
+}
+
+// ApplyDevice 在防回滚守护下修改 UCI 设备段（当前仅支持网桥 bridge 的 ports）。
+// 复用与 ApplyIface 相同的快照 / 待确认 / 超时回滚机制，二者互斥（同时只允许一个待确认变更）。
+func (m *Manager) ApplyDevice(body map[string]any) (map[string]any, error) {
+	ifaceGuardMu.Lock()
+	defer ifaceGuardMu.Unlock()
+
+	if !platform.IsOpenWrt() {
+		return nil, fmt.Errorf("device apply is only supported on ImmortalWrt/OpenWrt")
+	}
+	name := strings.TrimSpace(text(body["name"]))
+	if name == "" {
+		return nil, fmt.Errorf("缺少设备名 name")
+	}
+	ports := stringList(body["ports"])
+	if len(ports) == 0 {
+		return nil, fmt.Errorf("网桥至少需要保留一个端口")
+	}
+
+	// 按设备名定位 UCI 段（网桥通常是匿名段 @device[N]）。
+	section := ""
+	isBridge := false
+	for _, it := range objectList(ListNetworkUCI()["devices"]) {
+		if text(it["name"]) == name {
+			section = "network." + text(it["section"])
+			isBridge = strings.EqualFold(text(it["type"]), "bridge")
+			break
+		}
+	}
+	if section == "" {
+		return nil, fmt.Errorf("设备 %s 不存在", name)
+	}
+	if !isBridge {
+		return nil, fmt.Errorf("%s 不是网桥设备，不支持端口编辑", name)
+	}
+
+	if existing, _ := loadIfacePending(m.cfg); existing != nil {
+		if pendingExpired(existing, time.Now().UTC()) {
+			_, _ = m.rollbackIfaceLocked("timeout")
+		} else {
+			return nil, fmt.Errorf("已有未确认的网络变更（%s），请先确认或等待回滚", existing.Name)
+		}
+	}
+
+	snapID, err := m.snapshotOpenWrtNetwork()
+	if err != nil {
+		return nil, fmt.Errorf("备份网络配置失败: %w", err)
+	}
+
+	joined := strings.Join(ports, " ")
+	if _, err := uci("set", section+".ports="+joined); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, fmt.Errorf("写入网桥端口失败: %w", err)
+	}
+	if _, err := uci("commit", "network"); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, fmt.Errorf("uci commit 失败: %w", err)
+	}
+
+	timeout := clampSec(intValue(body["confirm_timeout_sec"], 90), 30, 300)
+	p := &pendingIface{
+		Token:      newIfaceToken(),
+		SnapshotID: snapID,
+		Kind:       "device",
+		Target:     section,
+		Name:       name,
+		Summary:    fmt.Sprintf("%s 端口成员 = %s", name, joined),
+		ExpiresAt:  time.Now().UTC().Add(time.Duration(timeout) * time.Second).Format(time.RFC3339),
+	}
+	if err := saveIfacePending(m.cfg, p); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, err
+	}
+
+	go m.reloadDeviceAfterCommit(name)
+	return m.pendingView(p), nil
+}
+
+// reloadDeviceAfterCommit 重新拉起持有该网桥的逻辑接口（br-lan → lan），失败则整体重启网络。
+func (m *Manager) reloadDeviceAfterCommit(name string) {
+	time.Sleep(400 * time.Millisecond)
+	logical := ""
+	out, err := uci("get", "network.lan.device")
+	if err == nil && strings.TrimSpace(out) == name {
+		logical = "lan"
+	}
+	if logical == "" {
+		// 找不到对应逻辑接口时保守处理：只重启网络，避免误动无关接口。
+		if _, err := initd("network", "restart"); err != nil {
+			log.Printf("iface-guard: network restart 失败: %v", err)
+		}
+		return
+	}
+	if out, err := exec.Command("ifup", logical).CombinedOutput(); err != nil {
+		log.Printf("iface-guard: ifup %s(device %s) 失败 (%v): %s；回退到 network restart", logical, name, err, strings.TrimSpace(string(out)))
 		if _, err := initd("network", "restart"); err != nil {
 			log.Printf("iface-guard: network restart 失败: %v", err)
 		}

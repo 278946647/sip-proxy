@@ -20,6 +20,9 @@ const form = ref({
   gateway: '',
   metric: null as number | null,
   mtu: null as number | null,
+  dns: '',
+  pppoeUsername: '',
+  pppoePassword: '',
 })
 
 interface IfaceRow {
@@ -109,6 +112,16 @@ async function load() {
   }
 }
 
+function dnsText(v: unknown): string {
+  if (Array.isArray(v)) return v.map(String).filter(Boolean).join(', ')
+  const s = textValue(v)
+  return s === '-' ? '' : s
+}
+
+function dnsList(s: string): string[] {
+  return s.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean)
+}
+
 function startEdit(name: string) {
   const raw = rawIfaces.value.find((r) => textValue(r.name) === name)
   if (!raw) return
@@ -121,6 +134,9 @@ function startEdit(name: string) {
     gateway: textValue(raw.gateway),
     metric: raw.metric == null ? null : Number(raw.metric),
     mtu: raw.mtu == null ? null : Number(raw.mtu),
+    dns: dnsText(raw.dns),
+    pppoeUsername: textValue(raw.pppoe_username) === '-' ? '' : textValue(raw.pppoe_username),
+    pppoePassword: '',
   }
   message.value = ''
   error.value = ''
@@ -139,10 +155,16 @@ async function submit() {
     ipaddr: form.value.ipaddr,
     netmask: form.value.netmask,
     gateway: form.value.gateway,
+    dns: dnsList(form.value.dns),
     confirm_timeout_sec: 90,
   }
   if (form.value.metric != null) payload.metric = form.value.metric
   if (form.value.mtu != null) payload.mtu = form.value.mtu
+  if (form.value.proto === 'pppoe' || form.value.pppoeUsername) {
+    payload.pppoe_username = form.value.pppoeUsername
+    // 留空表示保持原密码不变
+    if (form.value.pppoePassword) payload.pppoe_password = form.value.pppoePassword
+  }
   saving.value = true
   message.value = ''
   error.value = ''
@@ -288,6 +310,17 @@ onUnmounted(() => {
         <label>MTU
           <input v-model.number="form.mtu" type="number" min="576" max="9000" :disabled="saving" />
         </label>
+        <label>DNS 服务器
+          <input v-model="form.dns" placeholder="多个用逗号分隔，如 223.5.5.5, 1.1.1.1" :disabled="saving" />
+        </label>
+        <template v-if="form.proto === 'pppoe'">
+          <label>PPPoE 用户名
+            <input v-model="form.pppoeUsername" autocomplete="off" :disabled="saving" />
+          </label>
+          <label>PPPoE 密码
+            <input v-model="form.pppoePassword" type="password" autocomplete="new-password" placeholder="留空表示不修改" :disabled="saving" />
+          </label>
+        </template>
       </div>
       <div class="actions">
         <button class="primary" :disabled="saving" @click="submit">{{ saving ? '应用中...' : '保存并应用' }}</button>

@@ -287,6 +287,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.PUT("/network/interface", s.putIface)
 		v1.POST("/network/interface/confirm", s.confirmIface)
 		v1.POST("/network/interface/rollback", s.rollbackIface)
+		v1.PUT("/network/device", s.putDevice)
 		v1.GET("/vpn/services", s.getVpnServices)
 		v1.GET("/network/vlan", s.getVLAN)
 		v1.PUT("/network/vlan", s.putVLAN)
@@ -969,6 +970,21 @@ func (s *Server) confirmIface(c *gin.Context) {
 
 func (s *Server) rollbackIface(c *gin.Context) {
 	result, err := s.network.RollbackIface()
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, result)
+}
+
+// putDevice 修改 UCI 设备段（网桥端口），复用接口守护的确认/回滚流程。
+func (s *Server) putDevice(c *gin.Context) {
+	var body map[string]any
+	if err := c.BindJSON(&body); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	result, err := s.network.ApplyDevice(body)
 	if err != nil {
 		s.fail(c, 500, err.Error())
 		return
