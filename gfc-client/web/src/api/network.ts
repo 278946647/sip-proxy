@@ -13,6 +13,7 @@ export const networkApi = {
   updateDhcp: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/dhcp', payload),
   routes: () => get<Record<string, unknown>>('/network/routes'),
   updateRoutes: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/routes', payload),
+  routeDevices: () => get<Record<string, unknown>>('/network/route-devices'),
   vlan: () => get<Record<string, unknown>>('/network/vlan'),
   updateVlan: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/vlan', payload),
   trafficHistory: (hours = 24, iface = 'gfctun') =>

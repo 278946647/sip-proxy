@@ -402,7 +402,31 @@ func (m *Manager) ApplyRoutes(body map[string]any) (map[string]any, error) {
 	for k, v := range body {
 		cfg[k] = v
 	}
+	normalizeRoutes(cfg)
 	return m.saveNetworkConfig("network-routes.json", cfg, true)
+}
+
+// normalizeRoutes 将前端传入的 destination（CIDR，如 10.10.0.0/16）拆成
+// UCI route 段所需的 target / netmask（点分掩码），并保留 destination 供 UI 展示。
+// comment 等附加字段原样透传，写入 JSON 后可在下次加载时恢复。
+func normalizeRoutes(cfg map[string]any) {
+	for _, r := range objectList(cfg["routes"]) {
+		dest := strings.TrimSpace(text(r["destination"]))
+		if dest == "" {
+			continue
+		}
+		if i := strings.IndexByte(dest, '/'); i >= 0 {
+			target := dest[:i]
+			if prefix, err := strconv.Atoi(dest[i+1:]); err == nil {
+				r["target"] = target
+				r["netmask"] = prefixToNetmask(prefix)
+			} else {
+				r["target"] = target
+			}
+		} else {
+			r["target"] = dest
+		}
+	}
 }
 
 func (m *Manager) ApplyVLAN(body map[string]any) (map[string]any, error) {
