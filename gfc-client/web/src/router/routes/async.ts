@@ -16,7 +16,7 @@ const NetworkDeviceEditPage = () => import('@/views/network/devices/edit.vue')
 const NetworkWanPage = () => import('@/views/network/wan/index.vue')
 const NetworkLanPage = () => import('@/views/network/lan/index.vue')
 const NetworkDhcpPage = () => import('@/views/network/dhcp/index.vue')
-const NetworkDnsUpstreamPage = () => import('@/views/network/dns-upstream/index.vue')
+const DnsServicePage = () => import('@/views/network/dns-service/index.vue')
 const NetworkRoutesPage = () => import('@/views/network/routes/index.vue')
 const NetworkVlanPage = () => import('@/views/network/vlan/index.vue')
 const NetworkInterfacesPage = () => import('@/views/network/interfaces/index.vue')
@@ -84,7 +84,8 @@ export const asyncRoutes: AppRouteRecord[] = [
       { path: 'wan', name: 'NetworkWan', component: NetworkWanPage, meta: { title: 'WAN 配置', auths: ['network:wan:read'], hidden: true } },
       { path: 'lan', name: 'NetworkLan', component: NetworkLanPage, meta: { title: 'LAN / 桥接', auths: ['network:lan:read'], hidden: true } },
       { path: 'dhcp', name: 'NetworkDhcp', component: NetworkDhcpPage, meta: { title: 'DHCP 服务', auths: ['network:dhcp:read'], hidden: true, activeMenu: '/network/interfaces-uci' } },
-      { path: 'dns-upstream', name: 'NetworkDnsUpstream', component: NetworkDnsUpstreamPage, meta: { title: 'DNS 上游', auths: ['network:dns:read'] } },
+      { path: 'dns-service', name: 'NetworkDnsService', component: DnsServicePage, meta: { title: 'DNS 服务', auths: ['network:dns:read'] } },
+      { path: 'dns-upstream', redirect: '/network/dns-service', meta: { title: 'DNS 上游', hidden: true } },
       { path: 'routes', name: 'NetworkRoutes', component: NetworkRoutesPage, meta: { title: '静态路由', auths: ['network:routes:read'] } },
       { path: 'vlan', name: 'NetworkVlan', component: NetworkVlanPage, meta: { title: 'VLAN', auths: ['network:vlan:read'] } },
       { path: 'interfaces', name: 'NetworkInterfaces', component: NetworkInterfacesPage, meta: { title: '接口管理', auths: ['network:interfaces:read'], hidden: true } },
@@ -111,8 +112,8 @@ export const asyncRoutes: AppRouteRecord[] = [
       { path: 'summary', name: 'PolicySummary', component: PolicySummaryPage, meta: { title: '策略总览', auths: ['policy:read'] } },
       { path: 'objects', name: 'PolicyObjects', component: PolicyObjectsPage, meta: { title: '对象管理', auths: ['policy:objects:read'] } },
       { path: 'preview', name: 'PolicyPreview', component: PolicyPreviewPage, meta: { title: '策略预览', auths: ['policy:preview:read'] } },
-      { path: 'dns-split', name: 'PolicyDnsSplit', component: PolicyDnsListsPage, meta: { title: 'DNS 分流', auths: ['policy:dns:read'] } },
-      { path: 'domain-lists', name: 'PolicyDomainLists', component: PolicyDnsListsPage, meta: { title: '域名列表', auths: ['policy:dns:read'] } },
+      { path: 'dns-split', name: 'PolicyDnsSplit', component: PolicyDnsListsPage, meta: { title: 'DNS 分流', auths: ['policy:dns:read'], hidden: true, activeMenu: '/network/dns-service' } },
+      { path: 'domain-lists', name: 'PolicyDomainLists', component: PolicyDnsListsPage, meta: { title: '域名列表', auths: ['policy:dns:read'], hidden: true, activeMenu: '/network/dns-service' } },
       { path: 'geosite', name: 'PolicyGeosite', component: PolicyRuleSetsPage, meta: { title: 'GeoSite 规则', auths: ['policy:rules:read'] } },
       { path: 'geoip', name: 'PolicyGeoip', component: PolicyRuleSetsPage, meta: { title: 'GeoIP 规则', auths: ['policy:rules:read'] } },
       { path: 'proxy-groups', name: 'PolicyProxyGroups', component: PolicyProxyGroupsPage, meta: { title: '代理策略组', auths: ['policy:group:read'] } },
