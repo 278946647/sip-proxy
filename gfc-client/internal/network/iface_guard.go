@@ -243,9 +243,20 @@ func (m *Manager) reloadIfaceAfterCommit(name string) {
 	out, err := exec.Command("ifup", name).CombinedOutput()
 	if err != nil {
 		log.Printf("iface-guard: ifup %s 失败 (%v): %s；回退到 network restart", name, err, strings.TrimSpace(string(out)))
-		if _, err := initd("network", "restart"); err != nil {
-			log.Printf("iface-guard: network restart 失败: %v", err)
-		}
+		m.reloadNetworkAndRouting()
+	}
+}
+
+// reloadNetworkAndRouting 重启 OpenWrt 网络后，紧接着重跑 gfc-routing 重新下发数据面。
+// 原因：裸 `network restart` 会清掉 gfc-routing 运行态下发的策略路由 ip rule / nft mark /
+// 隧道路由（这些不在 UCI 里，network restart 后不会重建），导致透明代理断开、业务中断，
+// 且不会自动恢复。因此凡是触发 network restart 的地方都必须同时重跑 gfc-routing。
+func (m *Manager) reloadNetworkAndRouting() {
+	if _, err := initd("network", "restart"); err != nil {
+		log.Printf("iface-guard: network restart 失败: %v", err)
+	}
+	if _, err := initd("gfc-routing", "restart"); err != nil {
+		log.Printf("iface-guard: gfc-routing restart 失败: %v", err)
 	}
 }
 
@@ -451,9 +462,7 @@ func (m *Manager) DeleteIface(body map[string]any) (map[string]any, error) {
 	}
 	go func() {
 		time.Sleep(400 * time.Millisecond)
-		if _, err := initd("network", "restart"); err != nil {
-			log.Printf("iface-guard: network restart 失败: %v", err)
-		}
+		m.reloadNetworkAndRouting()
 	}()
 	return m.pendingView(p), nil
 }
@@ -569,9 +578,7 @@ func (m *Manager) ApplyGatewayNet(body map[string]any) (map[string]any, error) {
 	// 延后重载，避免网络闪断导致 HTTP 响应发不回去。
 	go func() {
 		time.Sleep(400 * time.Millisecond)
-		if _, err := initd("network", "restart"); err != nil {
-			log.Printf("iface-guard: network restart 失败: %v", err)
-		}
+		m.reloadNetworkAndRouting()
 	}()
 	return m.pendingView(p), nil
 }
@@ -599,17 +606,13 @@ func (m *Manager) reloadDeviceAfterCommit(name string) {
 		logical = "lan"
 	}
 	if logical == "" {
-		// 找不到对应逻辑接口时保守处理：只重启网络，避免误动无关接口。
-		if _, err := initd("network", "restart"); err != nil {
-			log.Printf("iface-guard: network restart 失败: %v", err)
-		}
+		// 找不到对应逻辑接口时保守处理：整体重启网络并重跑数据面，避免误动无关接口。
+		m.reloadNetworkAndRouting()
 		return
 	}
 	if out, err := exec.Command("ifup", logical).CombinedOutput(); err != nil {
 		log.Printf("iface-guard: ifup %s(device %s) 失败 (%v): %s；回退到 network restart", logical, name, err, strings.TrimSpace(string(out)))
-		if _, err := initd("network", "restart"); err != nil {
-			log.Printf("iface-guard: network restart 失败: %v", err)
-		}
+		m.reloadNetworkAndRouting()
 	}
 }
 
@@ -675,6 +678,16 @@ func (m *Manager) restoreSnapshot(id string) (map[string]any, error) {
 		return nil, err
 	}
 	out, err := initd("network", "restart")
+	// network restart 会清掉 gfc-routing 下发的策略路由，必须紧接着重跑，
+	// 否则回滚后透明代理仍处于断开状态。
+	if err == nil {
+		if r, e := initd("gfc-routing", "restart"); e != nil {
+			log.Printf("iface-guard: gfc-routing restart 失败: %v", e)
+			err = e
+		} else {
+			out += "\n" + r
+		}
+	}
 	return map[string]any{"reload": strings.TrimSpace(out), "backup": id}, err
 }
 
