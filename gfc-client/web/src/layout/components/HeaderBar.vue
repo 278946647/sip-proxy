@@ -6,6 +6,7 @@ import { get } from '@/api/http'
 import { toastSuccess, toastError } from '@/utils/toast'
 
 const props = defineProps<{ title: string }>()
+const emit = defineEmits<{ (e: 'toggle-mobile-nav'): void }>()
 const route = useRoute()
 const router = useRouter()
 
@@ -77,6 +78,7 @@ onBeforeUnmount(() => {
 <template>
   <header class="header">
     <div class="left">
+      <button class="nav-toggle" @click="emit('toggle-mobile-nav')" aria-label="打开菜单">☰</button>
       <!-- 面包屑 -->
       <nav class="breadcrumb" v-if="breadcrumbs.length > 1">
         <template v-for="(item, i) in breadcrumbs" :key="item.path">
@@ -314,6 +316,27 @@ onBeforeUnmount(() => {
   from {
     opacity: 0;
     transform: translateY(-4px);
+  }
+}
+
+.nav-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border);
+  background: #fff;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--text);
+}
+
+@media (max-width: 1023px) {
+  .nav-toggle {
+    display: inline-flex;
   }
 }
 </style>

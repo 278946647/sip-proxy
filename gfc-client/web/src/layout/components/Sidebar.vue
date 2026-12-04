@@ -3,7 +3,8 @@ import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { MenuItem } from '@/router/types'
 
-const props = defineProps<{ menus: MenuItem[] }>()
+const props = defineProps<{ menus: MenuItem[]; mobileOpen?: boolean }>()
+const emit = defineEmits<{ (e: 'close'): void }>()
 const route = useRoute()
 const collapsed = ref(false)
 // 手风琴：同一时间只展开一个组（key = group path, value = true/false）
@@ -37,7 +38,7 @@ watch(
 </script>
 
 <template>
-  <aside class="sidebar" :class="{ collapsed }">
+  <aside class="sidebar" :class="{ collapsed, 'nav-open': mobileOpen }">
     <div class="brand">
       <span v-if="!collapsed">GFC Client</span>
       <span v-else>GFC</span>
@@ -59,6 +60,7 @@ watch(
             :key="`${group.path}-${item.path}`"
             class="nav-link nav-child"
             :to="`${group.path}/${item.path}`"
+            @click="emit('close')"
           >
             {{ item.title }}
           </router-link>
@@ -163,5 +165,28 @@ watch(
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
+}
+
+/* 窄屏：侧边栏变为抽屉式覆盖层 */
+@media (max-width: 1023px) {
+  .sidebar,
+  .sidebar.collapsed {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 232px;
+    z-index: 50;
+    transform: translateX(-100%);
+    transition: transform .2s ease;
+    box-shadow: 2px 0 12px rgba(0, 0, 0, .35);
+  }
+  .sidebar.nav-open,
+  .sidebar.collapsed.nav-open {
+    transform: translateX(0);
+  }
+  .collapse-btn {
+    display: none;
+  }
 }
 </style>
