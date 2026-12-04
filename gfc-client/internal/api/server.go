@@ -83,6 +83,7 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	s.proxyMode.SetDataplaneApply(s.applyProxyModeDataplane)
 	s.proxyMode.SetUCIWANMode(netMgr.UCIWANMode)
 	s.proxyMode.Resume()
+	s.network.StartIfaceGuard()
 	s.trans = transparent.NewSupervisor(cfg)
 	s.trans.Notify(proxymode.NormalizeMode(cfg.ProxyMode))
 	policyrouting.StartDNSSnoop(cfg, s.policyRoutingEnv)
@@ -283,6 +284,9 @@ func (s *Server) Router() *gin.Engine {
 		v1.GET("/network/route-devices", s.getRouteDevices)
 		v1.GET("/network/routing-table", s.getRoutingTable)
 		v1.GET("/network/uci", s.getNetworkUCI)
+		v1.PUT("/network/interface", s.putIface)
+		v1.POST("/network/interface/confirm", s.confirmIface)
+		v1.POST("/network/interface/rollback", s.rollbackIface)
 		v1.GET("/network/vlan", s.getVLAN)
 		v1.PUT("/network/vlan", s.putVLAN)
 		v1.POST("/network/vlan", s.putVLAN)
@@ -924,9 +928,51 @@ func (s *Server) getRoutingTable(c *gin.Context) {
 	s.ok(c, network.ListRoutingTable())
 }
 
-// getNetworkUCI 返回 UCI network 配置中的 interface / device 段（只读，供网络接口/设备页展示）。
+// getNetworkUCI 返回 UCI network 配置中的 interface / device 段（只读，供网络接口/设备页展示），
+// 并合并当前待确认的接口变更（pending_iface），供前端渲染确认横幅。
 func (s *Server) getNetworkUCI(c *gin.Context) {
-	s.ok(c, network.ListNetworkUCI())
+	res := network.ListNetworkUCI()
+	if pv, ok := s.network.IfacePendingView(); ok {
+		res["pending_iface"] = pv
+	}
+	s.ok(c, res)
+}
+
+// putIface 在防回滚守护下修改一个 UCI 逻辑接口（static/dhcp/pppoe/dhcpv6）。
+func (s *Server) putIface(c *gin.Context) {
+	var body map[string]any
+	if err := c.BindJSON(&body); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	result, err := s.network.ApplyIface(body)
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, result)
+}
+
+func (s *Server) confirmIface(c *gin.Context) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	_ = c.BindJSON(&body)
+	result, err := s.network.ConfirmIface(body.Token)
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, result)
+}
+
+func (s *Server) rollbackIface(c *gin.Context) {
+	result, err := s.network.RollbackIface()
+	if err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, result)
 }
 
 func (s *Server) getVLAN(c *gin.Context) {

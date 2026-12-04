@@ -59,8 +59,8 @@ func ListNetworkUCI() map[string]any {
 		sec.options[key] = append(sec.options[key], val)
 	}
 
-	interfaces := []map[string]any{}
-	devices := []map[string]any{}
+	interfaces := []any{}
+	devices := []any{}
 	for _, n := range order {
 		s := sections[n]
 		m := map[string]any{"name": n, "type": s.typ}

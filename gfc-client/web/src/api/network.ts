@@ -1,10 +1,13 @@
-import { get, put } from './http'
+import { get, post, put } from './http'
 
 export const networkApi = {
   summary: () => get<Record<string, unknown>>('/network'),
   interfaces: () => get<Record<string, unknown>>('/network/interfaces'),
   routingTable: () => get<Record<string, unknown>>('/network/routing-table'),
   uci: () => get<Record<string, unknown>>('/network/uci'),
+  updateIface: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/interface', payload),
+  confirmIface: (token: string) => post<Record<string, unknown>>('/network/interface/confirm', { token }),
+  rollbackIface: () => post<Record<string, unknown>>('/network/interface/rollback', {}),
   bridge: () => get<Record<string, unknown>>('/network/bridge'),
   updateBridge: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/bridge', payload),
   wan: () => get<Record<string, unknown>>('/network/wan'),
