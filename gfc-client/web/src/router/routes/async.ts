@@ -18,6 +18,7 @@ const NetworkRoutesPage = () => import('@/views/network/routes/index.vue')
 const NetworkVlanPage = () => import('@/views/network/vlan/index.vue')
 const NetworkInterfacesPage = () => import('@/views/network/interfaces/index.vue')
 const NetworkTrafficPage = () => import('@/views/network/traffic/index.vue')
+const VpnServicesPage = () => import('@/views/vpn/index.vue')
 const PolicySummaryPage = () => import('@/views/policy/summary/index.vue')
 const PolicyDnsListsPage = () => import('@/views/policy/dns-lists/index.vue')
 const PolicyProxyGroupsPage = () => import('@/views/policy/proxy-groups/index.vue')
@@ -81,11 +82,21 @@ export const asyncRoutes: AppRouteRecord[] = [
     ],
   },
   {
+    path: '/vpn',
+    name: 'Vpn',
+    component: Layout,
+    redirect: '/vpn/services',
+    meta: { title: '虚拟专网', icon: 'vpn', rank: 3 },
+    children: [
+      { path: 'services', name: 'VpnServices', component: VpnServicesPage, meta: { title: 'VPN 服务', auths: ['vpn:read'] } },
+    ],
+  },
+  {
     path: '/policy',
     name: 'Policy',
     component: Layout,
     redirect: '/policy/summary',
-    meta: { title: '策略', icon: 'policy', rank: 3 },
+    meta: { title: '策略', icon: 'policy', rank: 4 },
     children: [
       { path: 'summary', name: 'PolicySummary', component: PolicySummaryPage, meta: { title: '策略总览', auths: ['policy:read'] } },
       { path: 'objects', name: 'PolicyObjects', component: PolicyObjectsPage, meta: { title: '对象管理', auths: ['policy:objects:read'] } },
@@ -105,7 +116,7 @@ export const asyncRoutes: AppRouteRecord[] = [
     name: 'Connectivity',
     component: Layout,
     redirect: '/connectivity/activation',
-    meta: { title: '线路', icon: 'connectivity', rank: 4 },
+    meta: { title: '线路', icon: 'connectivity', rank: 5 },
     children: [
       { path: 'summary', name: 'ConnectivitySummary', component: ConnectivityActivationPage, meta: { title: '线路总览', auths: ['connectivity:read'] } },
       { path: 'platform', name: 'ConnectivityPlatform', component: ConnectivityActivationPage, meta: { title: '控制平台注册', auths: ['connectivity:platform:read'] } },
@@ -123,7 +134,7 @@ export const asyncRoutes: AppRouteRecord[] = [
     name: 'Maintenance',
     component: Layout,
     redirect: '/maintenance/services',
-    meta: { title: '运维', icon: 'maintenance', rank: 5 },
+    meta: { title: '运维', icon: 'maintenance', rank: 6 },
     children: [
       { path: 'monitor', name: 'MaintenanceMonitor', component: DashboardPage, meta: { title: '监控总览', auths: ['maintenance:read'] } },
       { path: 'metrics', name: 'MaintenanceMetrics', component: DashboardPage, meta: { title: '系统指标', auths: ['maintenance:metrics:read'] } },

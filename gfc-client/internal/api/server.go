@@ -287,6 +287,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.PUT("/network/interface", s.putIface)
 		v1.POST("/network/interface/confirm", s.confirmIface)
 		v1.POST("/network/interface/rollback", s.rollbackIface)
+		v1.GET("/vpn/services", s.getVpnServices)
 		v1.GET("/network/vlan", s.getVLAN)
 		v1.PUT("/network/vlan", s.putVLAN)
 		v1.POST("/network/vlan", s.putVLAN)
@@ -973,6 +974,12 @@ func (s *Server) rollbackIface(c *gin.Context) {
 		return
 	}
 	s.ok(c, result)
+}
+
+// getVpnServices 返回盒子上虚拟专网相关服务（awg0 / sing-box / openvpn）的只读运行态，
+// 供「虚拟专网」骨架页展示；不做任何写操作。
+func (s *Server) getVpnServices(c *gin.Context) {
+	s.ok(c, map[string]any{"services": s.network.ListVpnServices()})
 }
 
 func (s *Server) getVLAN(c *gin.Context) {

@@ -11,6 +11,7 @@ const ADMIN_PERMISSIONS = [
   'network:routes:read',
   'network:vlan:read',
   'network:interfaces:read',
+  'vpn:read',
   'policy:read',
   'policy:dns:read',
   'policy:rules:read',
