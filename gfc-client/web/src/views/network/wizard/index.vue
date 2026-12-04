@@ -61,19 +61,30 @@ const wanUci = computed(() => uciIfaces.value.find(r => textValue(r.name) === 'w
 const lanUci = computed(() => uciIfaces.value.find(r => textValue(r.name) === 'lan'))
 const lanIface = computed(() => textValue(settings.value.lan_iface, 'br-lan'))
 
-// 物理网卡：仅以太网口，排除虚拟口与已加入 LAN 桥的端口
-const physicalIfaces = computed<string[]>(() => {
-  const skip = new Set(['br-lan', 'gfctun', 'gfc-ce', 'gfc-dns', 'br-trans', 'lo'])
-  for (const n of asArray(settings.value.lan_bridge_ports)) skip.add(String(n))
+// 已加入 LAN 桥的端口：透明/旁路不能再拿去做 isp/cpe（后端 ValidatePorts 会拒绝）
+const lanBridgePorts = computed(() => new Set(asArray(settings.value.lan_bridge_ports).map(n => String(n))))
+
+// 所有物理以太网卡及其当前归属。全部列出来，让用户看清为什么某个口不能选。
+type PortInfo = { name: string; owner: string; selectable: boolean }
+const portOwners = computed<PortInfo[]>(() => {
+  const wanDev = textValue(wanUci.value?.device, '')
+  const reserved = new Set(['br-lan', 'gfctun', 'gfc-ce', 'gfc-dns', 'br-trans', 'lo'])
   return asArray(live.value.interfaces).map(asRecord)
-    .filter((r) => {
+    .map((r) => {
       const name = textValue(r.name) || textValue(r.interface)
       const t = (textValue(r.type) || '').toLowerCase()
       const isEther = t === 'ether' || t === 'ethernet' || /^(eth|usb)\d/i.test(name)
-      return name && isEther && !skip.has(name)
+      let owner = '空闲'
+      if (lanBridgePorts.value.has(name)) owner = `已加入 LAN 桥 ${lanIface.value}`
+      else if (name && name === wanDev) owner = '当前 WAN 设备'
+      return { name, owner, selectable: Boolean(name) && isEther && !reserved.has(name) && !lanBridgePorts.value.has(name) }
     })
-    .map(r => textValue(r.name) || textValue(r.interface))
+    .filter(p => p.name && (p.selectable || p.owner !== '空闲' || /^(eth|usb)\d/i.test(p.name)))
+    .sort((a, b) => a.name.localeCompare(b.name))
 })
+
+// 兼容旧引用：可选物理口列表
+const physicalIfaces = computed<string[]>(() => portOwners.value.filter(p => p.selectable).map(p => p.name))
 
 let loadSeq = 0
 async function load() {
@@ -400,21 +411,25 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
           </template>
 
           <template v-else-if="selectedMode === 'transparent'">
+            <div class="port-inv">
+              <span class="inv-title">检测到的物理口：</span>
+              <span v-for="p in portOwners" :key="'inv-'+p.name" class="inv-chip" :class="{ off: !p.selectable }">{{ p.name }} · {{ p.owner }}</span>
+            </div>
             <div class="form-grid">
               <label>接外（上联）物理网卡
                 <select v-model="form.isp_port">
                   <option value="">（选择物理网卡）</option>
-                  <option v-for="n in physicalIfaces" :key="'isp-' + n" :value="n">{{ n }}</option>
+                  <option v-for="p in portOwners" :key="'isp-' + p.name" :value="p.name" :disabled="!p.selectable">{{ p.name }} — {{ p.owner }}</option>
                 </select>
               </label>
               <label>接内（客户）物理网卡
                 <select v-model="form.cpe_port">
                   <option value="">（选择物理网卡）</option>
-                  <option v-for="n in physicalIfaces" :key="'cpe-' + n" :value="n">{{ n }}</option>
+                  <option v-for="p in portOwners" :key="'cpe-' + p.name" :value="p.name" :disabled="!p.selectable">{{ p.name }} — {{ p.owner }}</option>
                 </select>
               </label>
             </div>
-            <p class="hint">仅列出物理网卡；两端口编入 br-trans，管理 LAN（{{ lanIface }}）永不进桥。</p>
+            <p class="hint">列出全部物理以太网卡；灰色项已被占用（如已加入 LAN 桥 {{ lanIface }}），不能编入透明桥 br-trans，后端会拒绝。如需使用请先到「网络设备」把该端口移出 {{ lanIface }}。管理 LAN 永不进桥。</p>
             <div class="form-grid">
               <label>备用管理 IP（可空）<input v-model="form.spare_ip" /></label>
               <label>前缀长度<input v-model="form.spare_prefix" /></label>
@@ -512,6 +527,10 @@ label.full { grid-column: 1 / -1; }
 input, select, textarea { border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 9px; background: #fff; font-size: 13px; }
 textarea { resize: vertical; font-family: inherit; }
 .hint { font-size: 12px; color: #b45309; margin: 0; }
+.port-inv { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; }
+.inv-title { font-size: 12px; color: #475569; font-weight: 600; }
+.inv-chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #dbeafe; color: #1e40af; }
+.inv-chip.off { background: #f1f5f9; color: #94a3b8; }
 .finish-step ul { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.9; }
 .finish-step p { margin: 0; font-size: 13px; color: #475569; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid #e2e8f0; padding-top: 12px; }

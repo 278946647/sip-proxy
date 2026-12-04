@@ -4,16 +4,21 @@ import { networkApi } from '@/api/network'
 import { asArray, asRecord, textValue } from '@/utils/data'
 
 interface RouteRow {
+  idx: number
   destination: string
   gateway: string
   iface: string
   metric: number
   comment: string
   source: 'platform' | 'manual'
+  enabled: boolean
 }
 
 function srcOf(v: unknown): 'platform' | 'manual' {
   return textValue(v) === 'platform' ? 'platform' : 'manual'
+}
+function enabledOf(v: unknown): boolean {
+  return v !== false && String(v ?? '').toLowerCase() !== 'false'
 }
 
 const loading = ref(false)
@@ -22,22 +27,42 @@ const message = ref('')
 const error = ref('')
 const routes = ref<Record<string, unknown>>({})
 const uci = ref<Record<string, unknown>>({})
-const editing = ref(-1)
-const form = ref({ destination: '', gateway: '', iface: '', metric: 100, comment: '' })
+
+const search = ref('')
+const family = ref<'4' | '6'>('4')
+const selected = ref<number | null>(null) // original index in routes.value.routes
+
+// 表单：新增 / 编辑 / 克隆
+const showForm = ref(false)
+const formMode = ref<'new' | 'edit'>('new')
+const form = ref({ destination: '', gateway: '', iface: '', metric: 100, comment: '', enabled: true })
 
 const rows = computed<RouteRow[]>(() =>
-  asArray(routes.value.routes).map((it) => {
+  asArray(routes.value.routes).map((it, idx) => {
     const r = asRecord(it)
     return {
+      idx,
       destination: textValue(r.destination) || textValue(r.target),
       gateway: textValue(r.gateway),
       iface: textValue(r.interface),
       metric: Number(r.metric) || 0,
       comment: textValue(r.comment),
       source: srcOf(r.source),
+      enabled: enabledOf(r.enabled),
     }
   }),
 )
+
+const filtered = computed<RouteRow[]>(() => {
+  const kw = search.value.trim().toLowerCase()
+  return rows.value.filter((r) => {
+    const isV6 = r.destination.includes(':')
+    if (family.value === '6' && !isV6) return false
+    if (family.value === '4' && isV6) return false
+    if (!kw) return true
+    return (r.destination + r.gateway + r.iface + r.comment).toLowerCase().includes(kw)
+  })
+})
 
 function snapshot(): Array<Record<string, unknown>> {
   return asArray(routes.value.routes).map((it) => {
@@ -49,6 +74,7 @@ function snapshot(): Array<Record<string, unknown>> {
       metric: Number(r.metric) || 100,
       comment: textValue(r.comment),
       source: srcOf(r.source),
+      enabled: enabledOf(r.enabled),
     }
   })
 }
@@ -58,7 +84,10 @@ async function load() {
   error.value = ''
   try {
     const res = await networkApi.routes()
-    if (res.ok) routes.value = res.data
+    if (res.ok) {
+      routes.value = res.data
+      selected.value = null
+    }
   } catch (err) {
     error.value = String(err)
   } finally {
@@ -82,20 +111,34 @@ async function save(next: Array<Record<string, unknown>>) {
 }
 
 function startNew() {
-  editing.value = -1
-  form.value = { destination: '', gateway: '', iface: '', metric: 100, comment: '' }
+  formMode.value = 'new'
+  form.value = { destination: '', gateway: '', iface: '', metric: 100, comment: '', enabled: true }
+  showForm.value = true
 }
 
-function startEdit(i: number) {
-  editing.value = i
-  form.value = { ...rows.value[i] }
+function startEdit() {
+  if (selected.value === null) return
+  const r = rows.value[selected.value]
+  if (!r) return
+  formMode.value = 'edit'
+  form.value = { destination: r.destination, gateway: r.gateway, iface: r.iface, metric: r.metric, comment: r.comment, enabled: r.enabled }
+  showForm.value = true
 }
 
-function cancel() {
-  startNew()
+function startClone() {
+  if (selected.value === null) return
+  const r = rows.value[selected.value]
+  if (!r) return
+  formMode.value = 'new'
+  form.value = { destination: r.destination, gateway: r.gateway, iface: r.iface, metric: r.metric, comment: (r.comment ? r.comment + ' ' : '') + '(克隆)', enabled: true }
+  showForm.value = true
 }
 
-async function submit() {
+function cancelForm() {
+  showForm.value = false
+}
+
+async function submitForm() {
   if (!form.value.destination.trim() || !form.value.gateway.trim()) {
     error.value = '请填写目标网段和下一跳'
     return
@@ -107,25 +150,41 @@ async function submit() {
     interface: form.value.iface,
     metric: Number(form.value.metric) || 100,
     comment: form.value.comment.trim(),
+    enabled: form.value.enabled,
   }
-  if (editing.value >= 0) {
-    // 编辑时保留原来源（平台下发的不因本地编辑而变成 manual）
-    const prev = next[editing.value]
+  if (formMode.value === 'edit' && selected.value !== null) {
+    const prev = next[selected.value]
     item.source = prev && (prev as any).source === 'platform' ? 'platform' : 'manual'
-    next[editing.value] = item
+    next[selected.value] = item
   } else {
     item.source = 'manual'
     next.push(item)
   }
   await save(next)
-  if (!error.value) startNew()
+  if (!error.value) showForm.value = false
 }
 
-async function remove(i: number) {
+async function removeSelected() {
+  if (selected.value === null) return
+  const r = rows.value[selected.value]
+  if (!r) return
+  if (!window.confirm(`确认删除路由 ${r.destination || r.gateway} ？`)) return
   const next = snapshot()
-  next.splice(i, 1)
+  next.splice(selected.value, 1)
+  selected.value = null
   await save(next)
-  if (editing.value === i) startNew()
+}
+
+async function toggleEnabled(idx: number) {
+  const next = snapshot()
+  const cur = next[idx] as Record<string, unknown> | undefined
+  if (!cur) return
+  cur.enabled = !enabledOf(cur.enabled)
+  await save(next)
+}
+
+function toggleRow(idx: number) {
+  selected.value = selected.value === idx ? null : idx
 }
 
 const ifaceOptions = computed(() =>
@@ -152,51 +211,82 @@ onMounted(async () => {
       <div>
         <h2>静态路由</h2>
         <p>维护设备侧静态路由，保存即写入 UCI 并应用。目标网段使用 CIDR（如 10.10.0.0/16）。</p>
-        <p class="legend">
-          <span class="dot platform"></span>平台下发
-          <span class="dot manual"></span>本地编辑
-          <span class="legend-note">（平台下发的路由由控制端同步，本地编辑不会改变其来源）</span>
-        </p>
       </div>
-      <button class="primary" @click="startNew">+ 新增</button>
     </header>
 
     <div v-if="message" class="notice ok">{{ message }}</div>
     <div v-if="error" class="notice err">{{ error }}</div>
 
     <section class="card">
+      <div class="toolbar">
+        <div class="tb-left">
+          <button class="primary" @click="startNew">＋ 新建</button>
+          <button class="ghost" :disabled="selected === null || saving" @click="startEdit">编辑</button>
+          <button class="ghost" :disabled="selected === null || saving" @click="startClone">克隆</button>
+          <button class="ghost danger" :disabled="selected === null || saving" @click="removeSelected">删除</button>
+          <span class="legend">
+            <span class="dot platform"></span>平台下发
+            <span class="dot manual"></span>本地编辑
+          </span>
+        </div>
+        <div class="tb-right">
+          <div class="seg">
+            <button :class="{ on: family === '4' }" @click="family = '4'">IPv4</button>
+            <button :class="{ on: family === '6' }" @click="family = '6'">IPv6</button>
+          </div>
+          <input v-model="search" class="search" placeholder="搜索 目标 / 网关 / 接口 / 注释" />
+        </div>
+      </div>
+
       <table>
         <thead>
-          <tr><th>目标网段</th><th>下一跳</th><th>出接口</th><th>Metric</th><th>来源</th><th>注释</th><th class="ops">操作</th></tr>
+          <tr>
+            <th class="col-chk"></th>
+            <th>目标地址</th>
+            <th>网关 IP</th>
+            <th>接口</th>
+            <th class="col-metric">Metric</th>
+            <th class="col-status">状态</th>
+            <th>来源</th>
+            <th>注释</th>
+          </tr>
         </thead>
         <tbody>
-          <tr v-for="(r, i) in rows" :key="i" :class="['src-' + r.source, { editing: editing === i }]">
+          <tr
+            v-for="r in filtered"
+            :key="r.idx"
+            :class="['src-' + r.source, { sel: selected === r.idx, off: !r.enabled }]"
+            @click="toggleRow(r.idx)"
+          >
+            <td class="col-chk" @click.stop><input type="checkbox" :checked="selected === r.idx" @change="toggleRow(r.idx)" /></td>
             <td class="mono">{{ r.destination || '-' }}</td>
             <td class="mono">{{ r.gateway || '-' }}</td>
-            <td>{{ r.iface || '默认' }}</td>
-            <td>{{ r.metric }}</td>
+            <td>{{ r.iface || '默认(wan)' }}</td>
+            <td class="col-metric">{{ r.metric }}</td>
+            <td class="col-status" @click.stop>
+              <label class="switch">
+                <input type="checkbox" :checked="r.enabled" :disabled="saving" @change="toggleEnabled(r.idx)" />
+                <span>{{ r.enabled ? '已启用' : '已停用' }}</span>
+              </label>
+            </td>
             <td><span class="src-badge" :class="r.source">{{ r.source === 'platform' ? '平台下发' : '本地编辑' }}</span></td>
             <td class="comment">{{ r.comment || '-' }}</td>
-            <td class="ops">
-              <button class="link" :disabled="saving" @click="startEdit(i)">编辑</button>
-              <button class="link danger" :disabled="saving" @click="remove(i)">删除</button>
-            </td>
           </tr>
-          <tr v-if="!rows.length"><td colspan="7" class="empty">暂无静态路由，点击右上角「新增」添加。</td></tr>
+          <tr v-if="!filtered.length"><td colspan="8" class="empty">{{ search || family === '6' ? '没有匹配的路由' : '暂无静态路由，点击「新建」添加。' }}</td></tr>
         </tbody>
       </table>
     </section>
 
-    <section class="card form">
-      <h3>{{ editing >= 0 ? '编辑静态路由' : '新增静态路由' }}</h3>
+    <section v-if="showForm" class="card form">
+      <h3>{{ formMode === 'edit' ? '编辑静态路由' : '新建静态路由' }}</h3>
       <div class="grid">
         <label>目标网段 <span class="req">*</span>
           <input v-model="form.destination" placeholder="10.10.0.0/16" :disabled="saving" />
         </label>
-        <label>下一跳 <span class="req">*</span>
+        <label>网关 IP <span class="req">*</span>
           <input v-model="form.gateway" placeholder="192.168.68.254" :disabled="saving" />
         </label>
-        <label>出接口
+        <label>接口
           <select v-model="form.iface" :disabled="saving">
             <option value="">默认（wan）</option>
             <option v-for="o in ifaceOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
@@ -205,13 +295,16 @@ onMounted(async () => {
         <label>Metric
           <input v-model.number="form.metric" type="number" min="0" max="4294967295" :disabled="saving" />
         </label>
+        <label class="switch-row">状态
+          <label class="switch"><input v-model="form.enabled" type="checkbox" :disabled="saving" /><span>{{ form.enabled ? '启用' : '停用' }}</span></label>
+        </label>
         <label class="full">注释
           <input v-model="form.comment" placeholder="可选，说明用途" :disabled="saving" />
         </label>
       </div>
       <div class="actions">
-        <button class="primary" :disabled="saving" @click="submit">{{ saving ? '保存中...' : '保存' }}</button>
-        <button class="ghost" :disabled="saving" @click="cancel">取消</button>
+        <button class="primary" :disabled="saving" @click="submitForm">{{ saving ? '保存中...' : '保存' }}</button>
+        <button class="ghost" :disabled="saving" @click="cancelForm">取消</button>
       </div>
     </section>
   </section>
@@ -219,24 +312,48 @@ onMounted(async () => {
 
 <style scoped>
 .page { display: grid; gap: 12px; }
+.page-head h2 { margin: 0 0 4px; font-size: 18px; }
+.page-head p { margin: 0; color: #64748b; font-size: 13px; }
 button { border: 0; border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
 button.primary { color: #fff; background: var(--brand, #2563eb); }
 button.ghost { background: #f1f5f9; color: #334155; }
-button.link { background: transparent; color: var(--brand, #2563eb); padding: 2px 6px; }
-button.link.danger { color: var(--danger, #dc2626); }
+button.ghost.danger { color: var(--danger, #dc2626); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 .card { background: var(--panel, #fff); border: 1px solid var(--border, #e2e8f0); border-radius: 8px; overflow: auto; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border, #e2e8f0); background: #f8fafc; }
+.tb-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tb-right { display: flex; align-items: center; gap: 10px; }
+.legend { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; color: #64748b; }
+.legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.legend .dot.platform { background: #2563eb; }
+.legend .dot.manual { background: #16a34a; }
+.seg { display: inline-flex; border: 1px solid var(--border, #cbd5e1); border-radius: 6px; overflow: hidden; }
+.seg button { background: #fff; color: #475569; border-radius: 0; padding: 6px 12px; }
+.seg button.on { background: var(--brand, #2563eb); color: #fff; }
+.search { border: 1px solid var(--border, #cbd5e1); border-radius: 6px; padding: 6px 9px; font-size: 13px; min-width: 220px; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 9px 12px; border-bottom: 1px solid var(--border, #e2e8f0); text-align: left; font-size: 13px; }
-th { color: var(--muted, #64748b); font-weight: 600; background: #f8fafc; }
-tr.editing { background: #eff6ff; }
+th { color: var(--muted, #64748b); font-weight: 600; background: #f8fafc; white-space: nowrap; }
+tbody tr { cursor: pointer; }
+tbody tr.sel { background: #eff6ff; }
+tbody tr.off { opacity: .55; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .comment { color: #475569; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ops { text-align: right; white-space: nowrap; }
-.empty { text-align: center; color: var(--muted, #64748b); padding: 24px; }
+.col-chk { width: 36px; text-align: center; }
+.col-metric { width: 80px; text-align: center; }
+.col-status { width: 110px; }
+.empty { text-align: center; color: var(--muted, #64748b); padding: 24px; cursor: default; }
+.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #475569; cursor: pointer; }
+.switch input { cursor: pointer; }
+.src-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+.src-badge.platform { background: #dbeafe; color: #1d4ed8; }
+.src-badge.manual { background: #dcfce7; color: #15803d; }
+tbody tr.src-platform { border-left: 3px solid #2563eb; }
+tbody tr.src-manual { border-left: 3px solid #16a34a; }
 .form h3 { margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--border, #e2e8f0); font-size: 14px; background: #f8fafc; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; padding: 14px; }
 .grid .full { grid-column: 1 / -1; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 label { display: grid; gap: 5px; color: #334155; font-size: 13px; }
 .req { color: var(--danger, #dc2626); }
 input, select { border: 1px solid var(--border, #e2e8f0); border-radius: 6px; padding: 7px 9px; background: #fff; font-size: 13px; }
@@ -244,14 +361,4 @@ input, select { border: 1px solid var(--border, #e2e8f0); border-radius: 6px; pa
 .notice { padding: 8px 12px; border-radius: 6px; font-size: 13px; }
 .notice.ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; }
 .notice.err { background: #fef2f2; border: 1px solid #fecaca; color: #dc2626; }
-.legend { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 12px; color: #64748b; }
-.legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
-.legend .dot.platform { background: #2563eb; }
-.legend .dot.manual { background: #16a34a; }
-.legend-note { color: #94a3b8; margin-left: 6px; }
-.src-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
-.src-badge.platform { background: #dbeafe; color: #1d4ed8; }
-.src-badge.manual { background: #dcfce7; color: #15803d; }
-tbody tr.src-platform { border-left: 3px solid #2563eb; }
-tbody tr.src-manual { border-left: 3px solid #16a34a; }
 </style>

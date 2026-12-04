@@ -88,6 +88,7 @@ func (m *Manager) LoadDHCP() map[string]any {
 func (m *Manager) LoadRoutes() map[string]any {
 	cfg := m.loadConfig("network-routes.json", map[string]any{"routes": []any{}})
 	defaultRouteSources(cfg) // 读取时为缺失 source 的旧数据回填 manual（不写盘）
+	defaultRouteEnabled(cfg) // 缺失 enabled 的旧数据回填 true（不写盘）
 	return cfg
 }
 
@@ -444,6 +445,15 @@ func defaultRouteSources(cfg map[string]any) {
 	}
 }
 
+// defaultRouteEnabled 为缺失 enabled 的路由补默认值 true（旧数据没有该字段）。
+func defaultRouteEnabled(cfg map[string]any) {
+	for _, r := range objectList(cfg["routes"]) {
+		if _, ok := r["enabled"]; !ok {
+			r["enabled"] = true
+		}
+	}
+}
+
 // normalizeRoutes 将前端传入的 destination（CIDR，如 10.10.0.0/16）拆成
 // UCI route 段所需的 target / netmask（点分掩码），并保留 destination 供 UI 展示。
 // comment 等附加字段原样透传，写入 JSON 后可在下次加载时恢复。
@@ -593,6 +603,13 @@ func (m *Manager) applyOpenWrt() (map[string]any, error) {
 		}
 		reload = append(reload, svc+": restarted")
 	}
+	// network restart 会清掉 gfc-routing 运行态下发的策略路由 ip rule / nft mark /
+	// 隧道路由（不在 UCI 里），必须紧接着重跑，否则保存路由/DHCP/VLAN 后透明代理断开、业务中断。
+	if out, err := initd("gfc-routing", "restart"); err != nil {
+		reload = append(reload, "gfc-routing: "+strings.TrimSpace(out))
+	} else {
+		reload = append(reload, "gfc-routing: restarted")
+	}
 	if err := disableOpenWrtFW4(); err == nil {
 		reload = append(reload, "firewall: stopped+disabled (GFC nft)")
 	}
@@ -706,8 +723,13 @@ func (m *Manager) applyOpenWrtRoutes(cfg map[string]any) error {
 	for i := 0; i < 32; i++ {
 		_, _ = uci("delete", fmt.Sprintf("network.gfc_route_%d", i))
 	}
-	for i, raw := range objectList(cfg["routes"]) {
-		name := fmt.Sprintf("network.gfc_route_%d", i)
+	j := 0
+	for _, raw := range objectList(cfg["routes"]) {
+		// enabled=false 的路由仅保存、不下发到 UCI（前端可临时停用）
+		if strings.EqualFold(strings.TrimSpace(text(raw["enabled"])), "false") {
+			continue
+		}
+		name := fmt.Sprintf("network.gfc_route_%d", j)
 		_, _ = uci("set", name+"=route")
 		_, _ = uci("set", name+".interface="+defaultText(raw["interface"], "wan"))
 		for key, uciKey := range map[string]string{"target": "target", "netmask": "netmask", "gateway": "gateway", "metric": "metric"} {
@@ -715,6 +737,7 @@ func (m *Manager) applyOpenWrtRoutes(cfg map[string]any) error {
 				_, _ = uci("set", name+"."+uciKey+"="+val)
 			}
 		}
+		j++
 	}
 	return nil
 }

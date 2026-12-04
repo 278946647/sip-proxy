@@ -8,6 +8,7 @@ const AlertsPage = () => import('@/views/overview/alerts/index.vue')
 const HealthPage = () => import('@/views/overview/health/index.vue')
 const NetworkWizardPage = () => import('@/views/network/wizard/index.vue')
 const NetworkSummaryPage = () => import('@/views/network/summary/index.vue')
+const NetworkRoutingTablePage = () => import('@/views/network/routing-table/index.vue')
 const NetworkUciInterfacesPage = () => import('@/views/network/interfaces-uci/index.vue')
 const NetworkIfaceEditPage = () => import('@/views/network/interfaces-uci/edit.vue')
 const NetworkDevicesPage = () => import('@/views/network/devices/index.vue')
@@ -17,7 +18,6 @@ const NetworkLanPage = () => import('@/views/network/lan/index.vue')
 const NetworkDhcpPage = () => import('@/views/network/dhcp/index.vue')
 const NetworkDnsUpstreamPage = () => import('@/views/network/dns-upstream/index.vue')
 const NetworkRoutesPage = () => import('@/views/network/routes/index.vue')
-const NetworkRoutingTablePage = () => import('@/views/network/routing-table/index.vue')
 const NetworkVlanPage = () => import('@/views/network/vlan/index.vue')
 const NetworkInterfacesPage = () => import('@/views/network/interfaces/index.vue')
 const NetworkTrafficPage = () => import('@/views/network/traffic/index.vue')
@@ -59,6 +59,8 @@ export const asyncRoutes: AppRouteRecord[] = [
     children: [
       { path: 'dashboard', name: 'OverviewDashboard', component: DashboardPage, meta: { title: 'Dashboard', auths: ['overview:read'] } },
       { path: 'device', name: 'OverviewDevice', component: DevicePage, meta: { title: '设备状态', auths: ['overview:read'] } },
+      { path: 'network-summary', name: 'OverviewNetworkSummary', component: NetworkSummaryPage, meta: { title: '网络总览', auths: ['network:read'] } },
+      { path: 'routing-table', name: 'OverviewRoutingTable', component: NetworkRoutingTablePage, meta: { title: '路由表预览', auths: ['network:read'] } },
       { path: 'alerts', name: 'OverviewAlerts', component: AlertsPage, meta: { title: '告警中心', auths: ['overview:read'] } },
       { path: 'health', name: 'OverviewHealth', component: HealthPage, meta: { title: '健康度', auths: ['overview:read'] } },
     ],
@@ -67,11 +69,12 @@ export const asyncRoutes: AppRouteRecord[] = [
     path: '/network',
     name: 'Network',
     component: Layout,
-    redirect: '/network/summary',
+    redirect: '/network/wizard',
     meta: { title: '网络', icon: 'network', rank: 2 },
     children: [
       { path: 'wizard', name: 'NetworkWizard', component: NetworkWizardPage, meta: { title: '设备模式', auths: ['network:read'] } },
-      { path: 'summary', name: 'NetworkSummary', component: NetworkSummaryPage, meta: { title: '网络总览', auths: ['network:read'] } },
+      { path: 'summary', redirect: '/overview/network-summary', meta: { title: '网络总览', hidden: true } },
+      { path: 'routing-table', redirect: '/overview/routing-table', meta: { title: '路由表预览', hidden: true } },
       { path: 'interfaces-uci', name: 'NetworkUciInterfaces', component: NetworkUciInterfacesPage, meta: { title: '网络接口', auths: ['network:read'] } },
       { path: 'interfaces-uci/create', name: 'NetworkIfaceCreate', component: NetworkIfaceEditPage, meta: { title: '添加新接口', auths: ['network:read'], hidden: true, activeMenu: '/network/interfaces-uci' } },
       { path: 'interfaces-uci/:name', name: 'NetworkIfaceDetail', component: NetworkIfaceEditPage, meta: { title: '接口配置', auths: ['network:read'], hidden: true, activeMenu: '/network/interfaces-uci' } },
@@ -80,9 +83,8 @@ export const asyncRoutes: AppRouteRecord[] = [
       { path: 'devices/:name', name: 'NetworkDeviceDetail', component: NetworkDeviceEditPage, meta: { title: '设备参数设置', auths: ['network:read'], hidden: true, activeMenu: '/network/devices' } },
       { path: 'wan', name: 'NetworkWan', component: NetworkWanPage, meta: { title: 'WAN 配置', auths: ['network:wan:read'], hidden: true } },
       { path: 'lan', name: 'NetworkLan', component: NetworkLanPage, meta: { title: 'LAN / 桥接', auths: ['network:lan:read'], hidden: true } },
-      { path: 'dhcp', name: 'NetworkDhcp', component: NetworkDhcpPage, meta: { title: 'DHCP 服务', auths: ['network:dhcp:read'] } },
+      { path: 'dhcp', name: 'NetworkDhcp', component: NetworkDhcpPage, meta: { title: 'DHCP 服务', auths: ['network:dhcp:read'], hidden: true, activeMenu: '/network/interfaces-uci' } },
       { path: 'dns-upstream', name: 'NetworkDnsUpstream', component: NetworkDnsUpstreamPage, meta: { title: 'DNS 上游', auths: ['network:dns:read'] } },
-      { path: 'routing-table', name: 'NetworkRoutingTable', component: NetworkRoutingTablePage, meta: { title: '路由表预览', auths: ['network:read'] } },
       { path: 'routes', name: 'NetworkRoutes', component: NetworkRoutesPage, meta: { title: '静态路由', auths: ['network:routes:read'] } },
       { path: 'vlan', name: 'NetworkVlan', component: NetworkVlanPage, meta: { title: 'VLAN', auths: ['network:vlan:read'] } },
       { path: 'interfaces', name: 'NetworkInterfaces', component: NetworkInterfacesPage, meta: { title: '接口管理', auths: ['network:interfaces:read'], hidden: true } },
