@@ -281,6 +281,13 @@ func (s *Server) Router() *gin.Engine {
 		v1.GET("/network/dhcp/iface", s.getIfaceDHCP)
 		v1.PUT("/network/dhcp/iface", s.putIfaceDHCP)
 		v1.POST("/network/dhcp/iface", s.putIfaceDHCP)
+		v1.GET("/network/zones", s.getZones)
+		v1.PUT("/network/zones", s.putZones)
+		v1.POST("/network/zones", s.putZones)
+		v1.GET("/network/firewall/policies", s.getFWPolicies)
+		v1.PUT("/network/firewall/policies", s.putFWPolicies)
+		v1.POST("/network/firewall/policies", s.putFWPolicies)
+		v1.GET("/network/firewall/preview", s.getFWPreview)
 		v1.GET("/network/routes", s.getRoutes)
 		v1.PUT("/network/routes", s.putRoutes)
 		v1.POST("/network/routes", s.putRoutes)
@@ -921,6 +928,59 @@ func (s *Server) putIfaceDHCP(c *gin.Context) {
 		return
 	}
 	s.ok(c, result)
+}
+
+func (s *Server) getZones(c *gin.Context) {
+	doc := s.network.LoadZones()
+	s.ok(c, map[string]any{"wan": doc.WAN, "lan": doc.LAN, "zones": doc.Zones})
+}
+
+func (s *Server) putZones(c *gin.Context) {
+	var doc network.ZonesDoc
+	if err := c.BindJSON(&doc); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	if err := s.network.SaveZones(doc); err != nil {
+		s.fail(c, 500, err.Error())
+		return
+	}
+	reload, err := s.network.ReloadZones()
+	result := map[string]any{"zones": s.network.LoadZones().Zones, "reload": reload}
+	if err != nil {
+		result["error"] = err.Error()
+	}
+	s.ok(c, result)
+}
+
+func (s *Server) getFWPolicies(c *gin.Context) {
+	doc := s.network.LoadFW()
+	s.ok(c, map[string]any{
+		"policies": doc.Policies,
+		"zones":    s.network.LoadZones().Zones,
+		"counters": s.network.FWCounters(),
+	})
+}
+
+func (s *Server) putFWPolicies(c *gin.Context) {
+	var doc network.FWDoc
+	if err := c.BindJSON(&doc); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	result, err := s.network.SaveFW(doc)
+	if err != nil {
+		if result == nil {
+			result = map[string]any{}
+		}
+		result["error"] = err.Error()
+	}
+	s.ok(c, result)
+}
+
+func (s *Server) getFWPreview(c *gin.Context) {
+	text, _, enabled := s.network.RenderFirewall(s.network.LoadZones().Zones)
+	s.ok(c, map[string]any{"text": text, "enabled_count": enabled})
 }
 
 func (s *Server) putDHCP(c *gin.Context) {

@@ -13,6 +13,15 @@ const deleting = ref('')
 const { uci, pending, hasPending, pendingLeft, guardBusy, message, error, loadUci, confirm, rollback } = useNetworkGuard()
 
 const rawIfaces = computed(() => asArray(uci.value.interfaces).map(asRecord))
+const zones = ref<Record<string, unknown>>({})
+const zoneMap = computed(() => {
+  const m = new Map<string, Record<string, unknown>>()
+  for (const z of asArray(zones.value.zones)) {
+    const r = asRecord(z)
+    m.set(textValue(r.name), r)
+  }
+  return m
+})
 
 const liveMap = computed(() => {
   const m = new Map<string, Record<string, unknown>>()
@@ -35,7 +44,10 @@ interface IfaceRow {
   addrs: string[]
   mac: string
   mtu: string
+  role: string
 }
+
+const roleLabel: Record<string, string> = { wan: 'WAN', lan: 'LAN', mgmt: '管理', other: '其他' }
 
 const rows = computed<IfaceRow[]>(() => rawIfaces.value.map((r) => {
   const device = textValue(r.device) || textValue(r.ifname)
@@ -52,6 +64,7 @@ const rows = computed<IfaceRow[]>(() => rawIfaces.value.map((r) => {
     addrs: asArray(lv.addresses).map(String).filter(Boolean),
     mac: textValue(lv.mac) || textValue(lv.hwaddr),
     mtu: textValue(lv.mtu),
+    role: textValue(zoneMap.value.get(textValue(r.name))?.role, ''),
   }
 }))
 
@@ -68,9 +81,10 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   try {
-    const [, liveRes] = await Promise.all([loadUci(), networkApi.interfaces()])
+    const [, liveRes, zoneRes] = await Promise.all([loadUci(), networkApi.interfaces(), networkApi.zones()])
     if (seq !== loadSeq) return
     if (liveRes.ok) live.value = liveRes.data
+    if (zoneRes.ok) zones.value = zoneRes.data
   } catch (err) {
     if (seq === loadSeq) error.value = String(err)
   } finally {
@@ -138,6 +152,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
         <thead>
           <tr>
             <th>接口</th>
+            <th>角色</th>
             <th>协议</th>
             <th>绑定设备</th>
             <th>IPv4 地址</th>
@@ -154,6 +169,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
               <td class="mono name">
                 <strong>{{ r.name }}</strong>
               </td>
+              <td><span v-if="r.role" class="role" :class="r.role">{{ roleLabel[r.role] || r.role }}</span><span v-else class="muted">-</span></td>
               <td><span class="proto">{{ protoLabel[r.proto] || r.proto || '-' }}</span></td>
               <td class="mono">{{ r.device || '-' }}</td>
               <td class="mono">{{ r.ipaddr || '-' }}<span v-if="r.netmask"> / {{ r.netmask }}</span></td>
@@ -177,7 +193,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
               </td>
             </tr>
           </template>
-          <tr v-if="!rows.length"><td colspan="9" class="empty">暂无接口数据</td></tr>
+          <tr v-if="!rows.length"><td colspan="10" class="empty">暂无接口数据</td></tr>
         </tbody>
       </table>
     </section>
@@ -201,6 +217,11 @@ th { color: #64748b; font-weight: 600; background: #f8fafc; white-space: nowrap;
 .name { white-space: nowrap; }
 .name strong { font-size: 14px; }
 .proto { font-size: 12px; color: #475569; background: #f1f5f9; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.role { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.role.wan { background: #fef3c7; color: #b45309; }
+.role.lan { background: #dbeafe; color: #1d4ed8; }
+.role.mgmt { background: #f3e8ff; color: #7c3aed; }
+.role.other { background: #f1f5f9; color: #64748b; }
 .addrs { max-width: 200px; }
 .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
 .state i { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }

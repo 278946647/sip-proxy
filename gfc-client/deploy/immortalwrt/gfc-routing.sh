@@ -70,6 +70,9 @@ DNS_PORT="${GFC_DNSMASQ_PORT:-53}"
 LAN_IFACE="${GFC_LAN_IFACE:-$(uci -q get network.lan.device 2>/dev/null || true)}"
 LAN_ADDR="${GFC_LAN_ADDRESS:-$(uci -q get network.lan.ipaddr 2>/dev/null || true)}"
 LAN_MASK="$(uci -q get network.lan.netmask 2>/dev/null || echo 255.255.255.0)"
+# 多 LAN：gfc-api 从 UCI 推导并写出的 zone 列表（单 LAN 时等价于旧行为）
+ZONES_ENV="${GFC_ETC:-/gfc-client/data}/network-zones.env"
+[ -f "$ZONES_ENV" ] && . "$ZONES_ENV"
 CN_AUDIT="${GFC_ETC}/nftables-cn-ip.set"
 CN_LOAD="${GFC_ETC}/nftables-cn-ip-load.nft"
 BYPASS_AUDIT="${GFC_ETC}/nftables-bypass-ip.set"
@@ -260,6 +263,15 @@ list_iface_ipv4_csv() {
 }
 
 LAN_CIDR="${GFC_LAN_CIDR:-$(network_cidr "$LAN_ADDR" "$(mask_prefix "$LAN_MASK")")}"
+LAN_IFACES="${GFC_LAN_IFACES:-$LAN_IFACE}"
+LAN_CIDRS="${GFC_LAN_CIDRS:-$LAN_CIDR}"
+# 生成 nft 集合字面量（单值也合法：iifname { "br-lan" }）
+LAN_SET=""
+for _d in $LAN_IFACES; do LAN_SET="${LAN_SET:+$LAN_SET, }\"$_d\""; done
+LAN_SET="{ $LAN_SET }"
+LAN_CIDR_SET=""
+for _c in $LAN_CIDRS; do LAN_CIDR_SET="${LAN_CIDR_SET:+$LAN_CIDR_SET, }$_c"; done
+LAN_CIDR_SET="{ $LAN_CIDR_SET }"
 CN_LIST="${GFC_CN_IP_LIST:-$GFC_ROOT/share/easymosdns/rules/china_ip_list.txt}"
 [ -f "$CN_LIST" ] || CN_LIST="$GFC_ETC/rules/china_ip_list.txt"
 [ -f "$CN_LIST" ] || CN_LIST="$GFC_ROOT/share/easymosdns/rules/china_ip_list.txt"
@@ -390,7 +402,7 @@ apply_wan_nat() {
 	proxy_mode="$(load_proxy_mode)"
 	masq_match="    oifname \"$WAN_IFACE\" masquerade"
 	if [ "$proxy_mode" = "bypass" ]; then
-		masq_match="    oifname \"$WAN_IFACE\" ip saddr $LAN_CIDR masquerade"
+		masq_match="    oifname \"$WAN_IFACE\" ip saddr $LAN_CIDR_SET masquerade"
 	elif [ "$proxy_mode" = "transparent" ]; then
 		isp="$(load_trans_isp)"
 		hitch="$(load_hitch_ip)"
@@ -412,7 +424,7 @@ apply_wan_nat() {
     oifname \"br-trans\" meta nfproto ipv4 ip saddr != $hitch snat ip to $hitch"
 			fi
 		fi
-		[ -n "$masq_match" ] || masq_match="    ip saddr $LAN_CIDR accept"
+		[ -n "$masq_match" ] || masq_match="    ip saddr $LAN_CIDR_SET accept"
 	fi
 	if [ "$(load_transport)" = "awg" ]; then
 		awg_inner="$(load_awg_inner_ip)"
@@ -438,7 +450,7 @@ EOF
 table inet nat {
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
-    ip saddr $LAN_CIDR accept
+    ip saddr $LAN_CIDR_SET accept
   }
 }
 EOF
@@ -495,13 +507,13 @@ apply_dns_hijack() {
 	trans_rules=""
 	if [ "$hijack" = "on" ]; then
 		lan_rules="
-    iifname \"$LAN_IFACE\" udp dport 53 redirect to :$DNS_PORT
-    iifname \"$LAN_IFACE\" tcp dport 53 redirect to :$DNS_PORT"
+    iifname $LAN_SET udp dport 53 redirect to :$DNS_PORT
+    iifname $LAN_SET tcp dport 53 redirect to :$DNS_PORT"
 	elif [ "$proxy_mode" = "bypass" ]; then
 		# Bypass+off: keep LAN mini-gateway hijack; drop WAN customer steal.
 		lan_rules="
-    iifname \"$LAN_IFACE\" udp dport 53 redirect to :$DNS_PORT
-    iifname \"$LAN_IFACE\" tcp dport 53 redirect to :$DNS_PORT"
+    iifname $LAN_SET udp dport 53 redirect to :$DNS_PORT
+    iifname $LAN_SET tcp dport 53 redirect to :$DNS_PORT"
 	fi
 	if [ "$proxy_mode" = "bypass" ] && [ "$hijack" = "on" ]; then
 		if [ -n "$hosts" ]; then
@@ -1029,7 +1041,7 @@ ensure_trans_steal_inet() {
 		nft -f - <<EOF
 add rule inet gfc prerouting_mangle_ct iifname "$iif" ct mark set $MARK accept
 add rule inet gfc prerouting_mangle_route iifname "$iif" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
-add rule inet gfc prerouting_mangle_route iifname "$iif" ip daddr $LAN_CIDR return
+add rule inet gfc prerouting_mangle_route iifname "$iif" ip daddr $LAN_CIDR_SET return
 add rule inet gfc prerouting_mangle_route iifname "$iif" udp dport { 53, 67, 68, 123 } return
 add rule inet gfc prerouting_mangle_route iifname "$iif" ip daddr @bypass_ip return
 add rule inet gfc prerouting_mangle_route iifname "$iif" ip daddr @ext_const ct mark $MARK meta mark set ct mark return
@@ -1858,7 +1870,7 @@ apply_policy_table_architecture() {
 	forward_customer=""
 	customer_set=""
 	if [ "$routing_mode" != "global" ]; then
-		cn_preroute_rule="    iifname \"$LAN_IFACE\" ip daddr @TO_CN return"
+		cn_preroute_rule="    iifname $LAN_SET ip daddr @TO_CN return"
 		cn_output_rule="    ip daddr @TO_CN meta mark set 0x00000000 ct mark set 0x00000000 return"
 	fi
 	if [ "$proxy_mode" = "bypass" ]; then
@@ -1915,7 +1927,7 @@ ${cn_wan_rule}
 			fi
 			route_wan="$route_wan
     iifname \"$iif\" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
-    iifname \"$iif\" ip daddr $LAN_CIDR return
+    iifname \"$iif\" ip daddr $LAN_CIDR_SET return
     iifname \"$iif\" udp dport { 53, 67, 68, 123 } return
     iifname \"$iif\" ip daddr @bypass_ip return
     iifname \"$iif\" ip daddr @ext_const ct mark $MARK meta mark set ct mark return"
@@ -1972,30 +1984,30 @@ $customer_set
   chain prerouting_mangle_ct {
     type filter hook prerouting priority mangle; policy accept;
 $ct_head
-    iifname "$LAN_IFACE" ct mark set $MARK accept
+    iifname $LAN_SET ct mark set $MARK accept
 $ct_wan
   }
 
   chain prerouting_mangle_route {
     type filter hook prerouting priority filter; policy accept;
 $route_head
-    iifname "$LAN_IFACE" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
-    iifname "$LAN_IFACE" ip daddr $LAN_CIDR return
-    iifname "$LAN_IFACE" udp dport { 53, 67, 68, 123 } return
-    iifname "$LAN_IFACE" ip daddr @bypass_ip return
+    iifname $LAN_SET ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+    iifname $LAN_SET ip daddr $LAN_CIDR_SET return
+    iifname $LAN_SET udp dport { 53, 67, 68, 123 } return
+    iifname $LAN_SET ip daddr @bypass_ip return
     # --- GFC_USER_OVERLAY_BEGIN (after bypass_ip / before system default) ---
     jump prerouting_user_overlay
     # --- GFC_USER_OVERLAY_END ---
-    iifname "$LAN_IFACE" ip daddr @ext_const ct mark $MARK meta mark set ct mark return
+    iifname $LAN_SET ip daddr @ext_const ct mark $MARK meta mark set ct mark return
 ${cn_preroute_rule}
-    iifname "$LAN_IFACE" ct mark $MARK meta mark set ct mark
+    iifname $LAN_SET ct mark $MARK meta mark set ct mark
 $route_wan
   }
 
   chain gfc_forward {
     type filter hook forward priority filter; policy accept;
     ct state established,related accept
-    ct state new ip saddr $LAN_CIDR ct mark set meta mark
+    ct state new ip saddr $LAN_CIDR_SET ct mark set meta mark
 $forward_customer
     accept
   }
@@ -2061,7 +2073,7 @@ table inet gfc_client_mangle {
     meta mark set ct mark
     meta mark $MARK accept
     ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
-    ip daddr $LAN_CIDR return
+    ip daddr $LAN_CIDR_SET return
     udp dport { 53, 67, 68, 123 } return
     ip daddr @bypass_ip return
     ip daddr @ext_const jump mark_proxy
@@ -2073,7 +2085,7 @@ table inet gfc_client_mangle {
 
   chain redirect_tcp {
     ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
-    ip daddr $LAN_CIDR return
+    ip daddr $LAN_CIDR_SET return
     ip daddr @bypass_ip return
     meta l4proto tcp ip daddr @ext redirect to :$REDIRECT_PORT
     meta l4proto tcp ip daddr @ext_const redirect to :$REDIRECT_PORT
@@ -2082,7 +2094,7 @@ table inet gfc_client_mangle {
 
   chain prerouting_mangle {
     type filter hook prerouting priority mangle; policy accept;
-    iifname "$LAN_IFACE" meta l4proto != tcp jump classify_non_tcp
+    iifname $LAN_SET meta l4proto != tcp jump classify_non_tcp
   }
 
   chain output_mangle {
@@ -2101,8 +2113,8 @@ $(awg_output_exclude_byst)
 
   chain prerouting_nat {
     type nat hook prerouting priority dstnat; policy accept;
-    iifname "$LAN_IFACE" meta l4proto tcp ip daddr != @cn_ip redirect to :$REDIRECT_PORT
-    iifname "$LAN_IFACE" meta l4proto tcp jump redirect_tcp
+    iifname $LAN_SET meta l4proto tcp ip daddr != @cn_ip redirect to :$REDIRECT_PORT
+    iifname $LAN_SET meta l4proto tcp jump redirect_tcp
   }
 
   chain output_nat {

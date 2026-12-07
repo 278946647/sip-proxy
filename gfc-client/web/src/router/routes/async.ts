@@ -28,6 +28,7 @@ const PolicyProxyGroupsPage = () => import('@/views/policy/proxy-groups/index.vu
 const PolicyRoutingPage = () => import('@/views/policy/routing/index.vue')
 const PolicyRuleSetsPage = () => import('@/views/policy/rule-sets/index.vue')
 const PolicyFirewallPage = () => import('@/views/policy/firewall/index.vue')
+const PolicyFirewallPoliciesPage = () => import('@/views/policy/firewall-policies/index.vue')
 const PolicyObjectsPage = () => import('@/views/policy/objects/index.vue')
 const PolicyPreviewPage = () => import('@/views/policy/preview/index.vue')
 const ConnectivityActivationPage = () => import('@/views/connectivity/activation/index.vue')
@@ -118,6 +119,7 @@ export const asyncRoutes: AppRouteRecord[] = [
       { path: 'geoip', name: 'PolicyGeoip', component: PolicyRuleSetsPage, meta: { title: 'GeoIP 规则', auths: ['policy:rules:read'] } },
       { path: 'proxy-groups', name: 'PolicyProxyGroups', component: PolicyProxyGroupsPage, meta: { title: '代理策略组', auths: ['policy:group:read'] } },
       { path: 'routing', name: 'PolicyRouting', component: PolicyRoutingPage, meta: { title: '代理模式', auths: ['policy:routing:read'] } },
+      { path: 'firewall-policies', name: 'PolicyFirewallPolicies', component: PolicyFirewallPoliciesPage, meta: { title: '防火墙策略', auths: ['policy:firewall:read'] } },
       { path: 'firewall', name: 'PolicyFirewall', component: PolicyFirewallPage, meta: { title: 'nftables', auths: ['policy:firewall:read'] } },
       { path: 'rule-sets', name: 'PolicyRuleSets', component: PolicyRuleSetsPage, meta: { title: '规则集管理', auths: ['policy:rules:read'] } },
     ],

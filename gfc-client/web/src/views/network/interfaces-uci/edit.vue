@@ -21,6 +21,8 @@ const { uci, pending, hasPending, pendingLeft, guardBusy, message, error, loadUc
 
 const form = ref({
   name: '',
+  role: 'lan',
+  ports: '',
   proto: 'dhcp',
   device: '',
   ipaddr: '',
@@ -66,6 +68,8 @@ function fillForm() {
   if (!raw) return
   form.value = {
     name: textValue(raw.name),
+    role: ifaceName.value.startsWith('lan') ? 'lan' : 'other',
+    ports: '',
     proto: textValue(raw.proto) || 'dhcp',
     device: textValue(raw.device, '') || textValue(raw.ifname, ''),
     ipaddr: textValue(raw.ipaddr, ''),
@@ -173,6 +177,10 @@ async function submit() {
       confirm_timeout_sec: 90,
     }
     if (isCreate.value) payload.create = true
+    payload.role = form.value.role
+    if (form.value.role === 'lan' && form.value.ports.trim()) {
+      payload.ports = form.value.ports.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean)
+    }
     if (form.value.metric != null) payload.metric = form.value.metric
     if (form.value.mtu != null) payload.mtu = form.value.mtu
     if (form.value.proto === 'pppoe' || form.value.pppoeUsername) {
@@ -199,6 +207,17 @@ async function submit() {
 
 onMounted(async () => {
   await load()
+  if (!isCreate.value) {
+    const res = await networkApi.zones()
+    if (res.ok) {
+      const z = asArray(res.data.zones).map(asRecord).find((x) => textValue(x.name) === ifaceName.value)
+      if (z) {
+        form.value.role = textValue(z.role, form.value.role)
+        form.value.ports = asArray(z.ports).map(String).join(', ')
+        if (textValue(z.role) === 'lan') form.value.role = 'lan'
+      }
+    }
+  }
   if (isLan.value && String(route.query.tab || '') === 'dhcp') switchTab('dhcp')
 })
 </script>
@@ -234,6 +253,16 @@ onMounted(async () => {
       <div class="grid">
         <label v-if="isCreate">接口名称
           <input v-model="form.name" placeholder="字母 / 数字 / 下划线，如 vpn0" :disabled="saving" />
+        </label>
+        <label>角色
+          <select v-model="form.role" :disabled="saving">
+            <option value="lan">LAN（内网，独立网桥/网段）</option>
+            <option value="wan">WAN（外网）</option>
+            <option value="other">其他</option>
+          </select>
+        </label>
+        <label v-if="form.role === 'lan'">网桥成员口（可选）
+          <input v-model="form.ports" placeholder="如 eth2, eth3（逗号分隔）" :disabled="saving" />
         </label>
         <label>协议
           <select v-model="form.proto" :disabled="saving">
@@ -277,6 +306,10 @@ onMounted(async () => {
           </label>
         </template>
       </div>
+      <p v-if="form.role === 'lan'" class="hint">
+        角色为 LAN 且绑定设备留空时，将自动创建独立网桥 <code>br-&lt;接口名&gt;</code> 并分配到新网段；
+        每个 LAN 必须是独立网桥，不能与其他 LAN 共用同一网桥（否则无法按接口区分策略与 DHCP）。
+      </p>
       <div class="actions">
         <button class="primary" :disabled="saving || hasPending" @click="submit">{{ saving ? '应用中...' : '保存并应用' }}</button>
         <button class="ghost" :disabled="saving" @click="router.push('/network/interfaces-uci')">取消</button>

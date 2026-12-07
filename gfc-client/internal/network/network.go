@@ -57,6 +57,7 @@ func (m *Manager) Status() map[string]any {
 		"dhcpConfig":  m.LoadDHCP(),
 		"routes":      m.LoadRoutes(),
 		"vlan":        m.LoadVLAN(),
+		"zones":       m.LoadZones().Zones,
 	}
 }
 

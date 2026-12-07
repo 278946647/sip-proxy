@@ -152,6 +152,11 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 		}
 	}
 
+	// 多 LAN：role=lan 且未指定设备时，自动规划独立网桥与网段（必须在校验 ipaddr 之前）。
+	if err := m.planLanIface(body); err != nil {
+		return nil, err
+	}
+
 	proto := strings.ToLower(strings.TrimSpace(text(body["proto"])))
 	allowed := map[string]bool{"dhcp": true, "static": true, "pppoe": true, "dhcpv6": true, "none": true, "": true}
 	if !allowed[proto] {
@@ -167,6 +172,12 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 	snapID, err := m.snapshotOpenWrtNetwork()
 	if err != nil {
 		return nil, fmt.Errorf("备份网络配置失败: %w", err)
+	}
+
+	// 新建/升级 LAN 的独立网桥设备（在快照之后写入，回滚可一并撤销）。
+	if err := m.ensureLanBridge(body); err != nil {
+		_, _ = m.restoreSnapshot(snapID)
+		return nil, err
 	}
 
 	section := "network." + name
@@ -241,9 +252,30 @@ func (m *Manager) ApplyIface(body map[string]any) (map[string]any, error) {
 func (m *Manager) reloadIfaceAfterCommit(name string) {
 	time.Sleep(400 * time.Millisecond)
 	out, err := exec.Command("ifup", name).CombinedOutput()
-	if err != nil {
-		log.Printf("iface-guard: ifup %s 失败 (%v): %s；回退到 network restart", name, err, strings.TrimSpace(string(out)))
+	// 新网桥设备不会被 ifup 单独创建，需要整体重载 netifd。
+	dev := ""
+	for _, r := range objectList(ListNetworkUCI()["interfaces"]) {
+		if text(r["name"]) == name {
+			dev = text(r["device"])
+			break
+		}
+	}
+	devMissing := dev != "" && exec.Command("ip", "link", "show", "dev", dev).Run() != nil
+	if err != nil || devMissing {
+		if err != nil {
+			log.Printf("iface-guard: ifup %s 失败 (%v): %s；回退到 network restart", name, err, strings.TrimSpace(string(out)))
+		} else {
+			log.Printf("iface-guard: 设备 %s 尚未创建，重载 network", dev)
+		}
 		m.reloadNetworkAndRouting()
+		return
+	}
+	// 增量生效：只需刷新 zone env 与防火墙策略，避免整网重启。
+	if e := m.writeZonesEnv(m.LoadZones().Zones); e != nil {
+		log.Printf("iface-guard: 写 zones env 失败: %v", e)
+	}
+	if _, e := m.ApplyFirewallPolicies(); e != nil {
+		log.Printf("iface-guard: 重新应用防火墙策略失败: %v", e)
 	}
 }
 
@@ -252,11 +284,18 @@ func (m *Manager) reloadIfaceAfterCommit(name string) {
 // 隧道路由（这些不在 UCI 里，network restart 后不会重建），导致透明代理断开、业务中断，
 // 且不会自动恢复。因此凡是触发 network restart 的地方都必须同时重跑 gfc-routing。
 func (m *Manager) reloadNetworkAndRouting() {
+	// 先把 UCI 现场推导出的 zone 列表写成 env，供 gfc-routing 生成多 LAN 集合。
+	if err := m.writeZonesEnv(m.LoadZones().Zones); err != nil {
+		log.Printf("iface-guard: 写 zones env 失败: %v", err)
+	}
 	if _, err := initd("network", "restart"); err != nil {
 		log.Printf("iface-guard: network restart 失败: %v", err)
 	}
 	if _, err := initd("gfc-routing", "restart"); err != nil {
 		log.Printf("iface-guard: gfc-routing restart 失败: %v", err)
+	}
+	if _, err := m.ApplyFirewallPolicies(); err != nil {
+		log.Printf("iface-guard: 重新应用防火墙策略失败: %v", err)
 	}
 }
 
@@ -694,6 +733,13 @@ func (m *Manager) restoreSnapshot(id string) (map[string]any, error) {
 // StartIfaceGuard 启动轮询：超时未确认的接口变更自动回滚。进程重启后仍生效。
 func (m *Manager) StartIfaceGuard() {
 	go func() {
+		// 开机后 nft 表不持久，重建一次统一防火墙策略（失败仅记录，不影响主流程）。
+		if err := m.writeZonesEnv(m.LoadZones().Zones); err != nil {
+			log.Printf("zones: 启动写 env 失败: %v", err)
+		}
+		if _, err := m.ApplyFirewallPolicies(); err != nil {
+			log.Printf("firewall: 启动应用策略失败: %v", err)
+		}
 		// 启动时先处理一次（覆盖进程重启期间到期的 pending）。
 		ifaceGuardMu.Lock()
 		if p, _ := loadIfacePending(m.cfg); p != nil && pendingExpired(p, time.Now().UTC()) {
