@@ -7,6 +7,7 @@ export const networkApi = {
   uci: () => get<Record<string, unknown>>('/network/uci'),
   updateIface: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/interface', payload),
   updateDevice: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/device', payload),
+  deleteDevice: (name: string) => post<Record<string, unknown>>('/network/device/delete', { name }),
   deleteIface: (name: string) => post<Record<string, unknown>>('/network/interface/delete', { name, confirm_timeout_sec: 90 }),
   applyGateway: (payload: Record<string, unknown>) => post<Record<string, unknown>>('/network/gateway/apply', payload),
   confirmIface: (token: string) => post<Record<string, unknown>>('/network/interface/confirm', { token }),

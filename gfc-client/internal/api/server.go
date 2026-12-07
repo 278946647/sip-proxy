@@ -298,6 +298,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/network/interface/confirm", s.confirmIface)
 		v1.POST("/network/interface/rollback", s.rollbackIface)
 		v1.PUT("/network/device", s.putDevice)
+		v1.POST("/network/device/delete", s.deleteDevice)
 		v1.POST("/network/interface/delete", s.deleteIface)
 		v1.POST("/network/gateway/apply", s.applyGatewayNet)
 		v1.GET("/vpn/services", s.getVpnServices)
@@ -1076,6 +1077,20 @@ func (s *Server) putDevice(c *gin.Context) {
 	result, err := s.network.ApplyDevice(body)
 	if err != nil {
 		s.fail(c, 500, err.Error())
+		return
+	}
+	s.ok(c, result)
+}
+
+func (s *Server) deleteDevice(c *gin.Context) {
+	var body map[string]any
+	if err := c.BindJSON(&body); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	result, err := s.network.DeleteDevice(fmt.Sprint(body["name"]))
+	if err != nil {
+		s.fail(c, 400, err.Error())
 		return
 	}
 	s.ok(c, result)

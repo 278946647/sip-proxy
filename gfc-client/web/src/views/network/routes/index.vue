@@ -27,6 +27,7 @@ const message = ref('')
 const error = ref('')
 const routes = ref<Record<string, unknown>>({})
 const uci = ref<Record<string, unknown>>({})
+const live = ref<Record<string, unknown>>({})
 
 const search = ref('')
 const family = ref<'4' | '6'>('4')
@@ -44,7 +45,7 @@ const rows = computed<RouteRow[]>(() =>
       idx,
       destination: textValue(r.destination) || textValue(r.target),
       gateway: textValue(r.gateway),
-      iface: textValue(r.interface),
+      iface: textValue(r.interface) || textValue(r.device),
       metric: Number(r.metric) || 0,
       comment: textValue(r.comment),
       source: srcOf(r.source),
@@ -71,6 +72,8 @@ function snapshot(): Array<Record<string, unknown>> {
       destination: textValue(r.destination) || textValue(r.target),
       gateway: textValue(r.gateway),
       interface: textValue(r.interface),
+      device: textValue(r.device),
+      kind: textValue(r.kind, ''),
       metric: Number(r.metric) || 100,
       comment: textValue(r.comment),
       source: srcOf(r.source),
@@ -139,15 +142,22 @@ function cancelForm() {
 }
 
 async function submitForm() {
-  if (!form.value.destination.trim() || !form.value.gateway.trim()) {
-    error.value = '请填写目标网段和下一跳'
+  if (!form.value.destination.trim()) {
+    error.value = '请填写目标网段'
+    return
+  }
+  if (!form.value.gateway.trim() && !form.value.iface) {
+    error.value = '请填写下一跳网关或选择出接口'
     return
   }
   const next = snapshot()
+  const isDev = !!form.value.iface && !uciIfaceNames.value.has(form.value.iface)
   const item: Record<string, unknown> = {
     destination: form.value.destination.trim(),
     gateway: form.value.gateway.trim(),
     interface: form.value.iface,
+    device: isDev ? form.value.iface : '',
+    kind: isDev ? 'dev' : '',
     metric: Number(form.value.metric) || 100,
     comment: form.value.comment.trim(),
     enabled: form.value.enabled,
@@ -187,21 +197,40 @@ function toggleRow(idx: number) {
   selected.value = selected.value === idx ? null : idx
 }
 
-const ifaceOptions = computed(() =>
+const uciIfaceNames = computed(() => new Set(
   asArray(uci.value.interfaces)
-    .map((it) => asRecord(it))
-    .filter((r) => textValue(r.name) && textValue(r.name) !== 'loopback')
-    .map((r) => {
-      const name = textValue(r.name)
-      const dev = textValue(r.device)
-      return { value: name, label: dev ? `${name}（${dev}）` : name }
-    }),
-)
+    .map((it) => textValue(asRecord(it).name))
+    .filter((n) => n && n !== 'loopback'),
+))
+
+const ifaceOptions = computed(() => {
+  const opts: Array<{ value: string; label: string }> = []
+  const seen = new Set<string>()
+  for (const it of asArray(uci.value.interfaces)) {
+    const r = asRecord(it)
+    const name = textValue(r.name)
+    if (!name || name === 'loopback') continue
+    seen.add(name)
+    const dev = textValue(r.device)
+    opts.push({ value: name, label: dev ? `${name}（${dev}）` : name })
+  }
+  // 虚拟隧道设备（awg0 / gfctun 等）不是 UCI 逻辑接口，但与 UCI 设备同列可选，按裸设备路由下发。
+  for (const it of asArray(live.value.interfaces)) {
+    const r = asRecord(it)
+    const name = textValue(r.name) || textValue(r.interface)
+    if (!name || name === 'lo' || seen.has(name)) continue
+    if (/^(ifb|veth|docker)/.test(name)) continue
+    seen.add(name)
+    opts.push({ value: name, label: `${name}（虚拟设备）` })
+  }
+  return opts
+})
 
 onMounted(async () => {
-  const [routesRes, uciRes] = await Promise.all([networkApi.routes(), networkApi.uci()])
+  const [routesRes, uciRes, liveRes] = await Promise.all([networkApi.routes(), networkApi.uci(), networkApi.interfaces()])
   if (routesRes.ok) routes.value = routesRes.data
   if (uciRes.ok) uci.value = uciRes.data
+  if (liveRes.ok) live.value = liveRes.data
 })
 </script>
 
@@ -210,7 +239,7 @@ onMounted(async () => {
     <header class="page-head">
       <div>
         <h2>静态路由</h2>
-        <p>维护设备侧静态路由，保存即写入 UCI 并应用。目标网段使用 CIDR（如 10.10.0.0/16）。</p>
+        <p>维护静态路由。目标网段使用 CIDR；接口下拉同时列出真实设备（含 awg0/gfctun 等隧道），选择虚拟设备时按裸设备路由下发。</p>
       </div>
     </header>
 
@@ -283,8 +312,8 @@ onMounted(async () => {
         <label>目标网段 <span class="req">*</span>
           <input v-model="form.destination" placeholder="10.10.0.0/16" :disabled="saving" />
         </label>
-        <label>网关 IP <span class="req">*</span>
-          <input v-model="form.gateway" placeholder="192.168.68.254" :disabled="saving" />
+        <label>网关 IP
+          <input v-model="form.gateway" placeholder="可留空（指向设备的直连路由）" :disabled="saving" />
         </label>
         <label>接口
           <select v-model="form.iface" :disabled="saving">

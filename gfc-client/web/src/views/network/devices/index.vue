@@ -97,6 +97,35 @@ const devices = computed(() => asArray(uci.value.devices).map((it) => {
   }
 }))
 
+// 被接口引用的设备不允许删除
+const usedDevices = computed(() => {
+  const s = new Set<string>()
+  for (const it of asArray(uci.value.interfaces)) {
+    const r = asRecord(it)
+    const d = textValue(r.device, '') || textValue(r.ifname, '')
+    if (d) s.add(d)
+  }
+  return s
+})
+
+const deleting = ref('')
+async function removeDevice(d: { name: string }) {
+  if (!d.name || usedDevices.value.has(d.name)) return
+  if (!window.confirm(`确认删除设备配置「${d.name}」？将同时移除 UCI 段与内核设备。`)) return
+  deleting.value = d.name
+  message.value = ''
+  error.value = ''
+  try {
+    const res = await networkApi.deleteDevice(d.name)
+    message.value = res.ok ? `设备 ${d.name} 已删除。` : (res.error?.message ?? '删除失败')
+    if (res.ok) await load()
+  } catch (err) {
+    error.value = String(err)
+  } finally {
+    deleting.value = ''
+  }
+}
+
 let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
@@ -160,6 +189,13 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
             <td class="mono small">{{ d.macaddr || '-' }}</td>
             <td class="ops">
               <button class="link" :disabled="guardBusy || hasPending" @click="router.push(`/network/devices/${encodeURIComponent(d.name)}`)">配置</button>
+              <button
+                v-if="d.name && !usedDevices.has(d.name)"
+                class="link danger"
+                :disabled="guardBusy || hasPending || deleting === d.name"
+                @click="removeDevice(d)"
+              >{{ deleting === d.name ? '删除中...' : '删除' }}</button>
+              <span v-else-if="usedDevices.has(d.name)" class="muted small" title="仍被接口引用，无法删除">使用中</span>
             </td>
           </tr>
           <tr v-if="!devices.length"><td colspan="6" class="muted">无设备配置段</td></tr>
@@ -217,6 +253,8 @@ th { color: #475569; font-weight: 600; background: #f8fafc; }
 .chip { display: inline-block; background: #f1f5f9; border-radius: 4px; padding: 2px 8px; margin-right: 6px; font-family: ui-monospace, monospace; font-size: 12px; }
 .link { background: none; border: none; color: #0069d6; cursor: pointer; padding: 0; font-size: 13px; }
 .link:disabled { color: #94a3b8; cursor: not-allowed; }
+.link.danger { color: #b91c1c; margin-left: 10px; }
+.ops { white-space: nowrap; }
 .state-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #cbd5e1; }
 .state-dot.up { background: #22c55e; } .state-dot.down { background: #ef4444; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #e2e8f0; color: #334155; }

@@ -294,6 +294,9 @@ func (m *Manager) reloadNetworkAndRouting() {
 	if _, err := initd("gfc-routing", "restart"); err != nil {
 		log.Printf("iface-guard: gfc-routing restart 失败: %v", err)
 	}
+	if msgs := m.ApplyDeviceRoutes(); len(msgs) > 0 {
+		log.Printf("iface-guard: 恢复设备路由: %v", msgs)
+	}
 	if _, err := m.ApplyFirewallPolicies(); err != nil {
 		log.Printf("iface-guard: 重新应用防火墙策略失败: %v", err)
 	}
@@ -731,6 +734,44 @@ func (m *Manager) restoreSnapshot(id string) (map[string]any, error) {
 }
 
 // StartIfaceGuard 启动轮询：超时未确认的接口变更自动回滚。进程重启后仍生效。
+// DeleteDevice 删除未被任何接口引用的 UCI 设备段（如新建的 br-lan2）。
+func (m *Manager) DeleteDevice(name string) (map[string]any, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "lo" {
+		return nil, fmt.Errorf("设备名无效")
+	}
+	cur := ListNetworkUCI()
+	for _, it := range objectList(cur["interfaces"]) {
+		dev := text(it["device"])
+		if dev == "" {
+			dev = text(it["ifname"])
+		}
+		if dev == name {
+			return nil, fmt.Errorf("设备 %s 仍被接口 %s 使用，请先删除或改绑该接口", name, text(it["name"]))
+		}
+	}
+	sec := ""
+	for _, d := range objectList(cur["devices"]) {
+		if text(d["name"]) == name {
+			sec = text(d["section"])
+			break
+		}
+	}
+	if sec == "" {
+		return nil, fmt.Errorf("未找到设备配置 %s", name)
+	}
+	if _, err := uci("delete", "network."+sec); err != nil {
+		return nil, fmt.Errorf("删除设备段失败: %v", err)
+	}
+	if _, err := uci("commit", "network"); err != nil {
+		return nil, fmt.Errorf("提交失败: %v", err)
+	}
+	// 设备未被接口引用，可安全移除内核网桥/虚拟设备。
+	_ = exec.Command("ip", "link", "del", name).Run()
+	m.reloadNetworkAndRouting()
+	return map[string]any{"deleted": name, "reload": []string{"network: restarted", "gfc-routing: restarted"}}, nil
+}
+
 func (m *Manager) StartIfaceGuard() {
 	go func() {
 		// 开机后 nft 表不持久，重建一次统一防火墙策略（失败仅记录，不影响主流程）。
@@ -739,6 +780,9 @@ func (m *Manager) StartIfaceGuard() {
 		}
 		if _, err := m.ApplyFirewallPolicies(); err != nil {
 			log.Printf("firewall: 启动应用策略失败: %v", err)
+		}
+		if msgs := m.ApplyDeviceRoutes(); len(msgs) > 0 {
+			log.Printf("routes: 启动恢复设备路由: %v", msgs)
 		}
 		// 启动时先处理一次（覆盖进程重启期间到期的 pending）。
 		ifaceGuardMu.Lock()

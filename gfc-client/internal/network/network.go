@@ -563,13 +563,100 @@ func (m *Manager) ApplyRoutes(body map[string]any) (map[string]any, error) {
 
 func validSource(s string) bool { return s == "platform" || s == "manual" }
 
+// ApplyDeviceRoutes 下发 kind=dev 的路由（如 awg0 / gfctun 等虚拟隧道设备）。
+// UCI route 的 interface 只接受逻辑接口，无法表达裸设备，因此这类路由用 ip route 直接维护。
+func (m *Manager) ApplyDeviceRoutes() []string {
+	cfg := m.LoadRoutes()
+	msgs := []string{}
+	statePath := filepath.Join(m.cfg.Paths.Etc, "network-device-routes.applied")
+	prev := []string{}
+	if raw, err := os.ReadFile(statePath); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.TrimSpace(line) != "" {
+				prev = append(prev, line)
+			}
+		}
+	}
+	applied := []string{}
+	inApplied := func(s string) bool {
+		for _, a := range applied {
+			if a == s {
+				return true
+			}
+		}
+		return false
+	}
+	for _, raw := range objectList(cfg["routes"]) {
+		if !strings.EqualFold(strings.TrimSpace(text(raw["kind"])), "dev") {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(text(raw["enabled"])), "false") {
+			continue
+		}
+		dev := strings.TrimSpace(text(raw["device"]))
+		if dev == "" {
+			dev = strings.TrimSpace(text(raw["interface"]))
+		}
+		dest := strings.TrimSpace(text(raw["destination"]))
+		if dest == "" {
+			dest = strings.TrimSpace(text(raw["target"]))
+		}
+		if dest == "" || dev == "" {
+			continue
+		}
+		cidr := dest
+		if !strings.Contains(cidr, "/") {
+			cidr = fmt.Sprintf("%s/%d", dest, netmaskPrefix(strings.TrimSpace(text(raw["netmask"])), 32))
+		}
+		gw := strings.TrimSpace(text(raw["gateway"]))
+		mt := strings.TrimSpace(text(raw["metric"]))
+		args := []string{"route", "replace", cidr}
+		if gw != "" {
+			args = append(args, "via", gw)
+		}
+		args = append(args, "dev", dev)
+		if mt != "" {
+			args = append(args, "metric", mt)
+		}
+		record := strings.Join([]string{cidr, gw, dev, mt}, "\t")
+		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			msgs = append(msgs, fmt.Sprintf("dev route %s 失败: %v (%s)", cidr, err, strings.TrimSpace(string(out))))
+		} else {
+			msgs = append(msgs, "dev route "+cidr+" dev "+dev)
+			applied = append(applied, record)
+		}
+	}
+	// 清理已从配置中删除的设备路由。
+	for _, old := range prev {
+		if inApplied(old) {
+			continue
+		}
+		parts := strings.Split(old, "\t")
+		if len(parts) < 3 || parts[0] == "" {
+			continue
+		}
+		args := []string{"route", "del", parts[0]}
+		if parts[1] != "" {
+			args = append(args, "via", parts[1])
+		}
+		args = append(args, "dev", parts[2])
+		if len(parts) > 3 && parts[3] != "" {
+			args = append(args, "metric", parts[3])
+		}
+		_ = exec.Command("ip", args...).Run()
+	}
+	_ = os.MkdirAll(m.cfg.Paths.Etc, 0o755)
+	_ = os.WriteFile(statePath, []byte(strings.Join(applied, "\n")), 0o644)
+	return msgs
+}
+
 // routeKey 用 出接口|目标 作为路由的稳定匹配键，用于在保存时继承已有来源。
 func routeKey(r map[string]any) string {
 	dest := strings.TrimSpace(text(r["destination"]))
 	if dest == "" {
 		dest = strings.TrimSpace(text(r["target"]))
 	}
-	return strings.TrimSpace(text(r["interface"])) + "|" + dest
+	return strings.TrimSpace(text(r["kind"])) + "|" + strings.TrimSpace(text(r["interface"])) + "|" + dest
 }
 
 // defaultRouteSources 为缺失/非法 source 的路由补默认值 manual。
@@ -746,6 +833,8 @@ func (m *Manager) applyOpenWrt() (map[string]any, error) {
 	} else {
 		reload = append(reload, "gfc-routing: restarted")
 	}
+	// network restart 会丢失裸设备路由（不在 UCI 中），重新下发 awg0/gfctun 路由。
+	reload = append(reload, m.ApplyDeviceRoutes()...)
 	if err := disableOpenWrtFW4(); err == nil {
 		reload = append(reload, "firewall: stopped+disabled (GFC nft)")
 	}
@@ -863,6 +952,10 @@ func (m *Manager) applyOpenWrtRoutes(cfg map[string]any) error {
 	for _, raw := range objectList(cfg["routes"]) {
 		// enabled=false 的路由仅保存、不下发到 UCI（前端可临时停用）
 		if strings.EqualFold(strings.TrimSpace(text(raw["enabled"])), "false") {
+			continue
+		}
+		// kind=dev 的路由指向裸设备（awg0/gfctun），由 ApplyDeviceRoutes 用 ip route 下发。
+		if strings.EqualFold(strings.TrimSpace(text(raw["kind"])), "dev") {
 			continue
 		}
 		name := fmt.Sprintf("network.gfc_route_%d", j)
