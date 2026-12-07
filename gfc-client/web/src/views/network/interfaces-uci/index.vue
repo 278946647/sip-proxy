@@ -72,10 +72,6 @@ const protoLabel: Record<string, string> = {
   dhcp: 'DHCP 客户端', static: '静态地址', pppoe: 'PPPoE', dhcpv6: 'DHCPv6 客户端', none: '无协议',
 }
 
-function openDhcp() {
-  router.push({ path: `/network/interfaces-uci/${encodeURIComponent('lan')}`, query: { tab: 'dhcp' } })
-}
-
 let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
@@ -128,7 +124,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
     <header class="page-head">
       <div>
         <h2>网络接口</h2>
-        <p>OpenWrt UCI 三层接口（L3）。点击「编辑」进入独立配置页；所有变更需确认连通性，超时自动回滚。LAN 接口可在此直接配置 DHCP 服务。</p>
+        <p>OpenWrt UCI 三层接口（L3）。点击「编辑」进入独立配置页；所有变更需确认连通性，超时自动回滚。LAN 接口的 DHCP 服务在编辑页「DHCP 服务器」页签中配置。</p>
       </div>
       <div class="head-actions">
         <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
@@ -182,7 +178,6 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
               <td class="mono small">{{ r.mac || '-' }}<br />MTU {{ r.mtu || '-' }}</td>
               <td class="ops">
                 <button v-if="r.name !== 'loopback'" class="link" :disabled="guardBusy || hasPending" @click="openEdit(r.name)">编辑</button>
-                <button v-if="r.name === 'lan'" class="link" @click="openDhcp">DHCP 服务</button>
                 <button
                   v-if="r.name !== 'loopback' && r.name !== 'lan'"
                   class="link danger"

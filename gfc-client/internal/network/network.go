@@ -407,12 +407,17 @@ func (m *Manager) LoadIfaceDHCP(name string) (map[string]any, error) {
 		return nil, fmt.Errorf("非法接口名: %s", name)
 	}
 	sec := "dhcp." + name
+	// 新建的 LAN（如 lan2）可能还没有 dhcp 段：返回默认值，保存时再创建。
+	exists := true
 	if _, err := uci("-q", "get", sec); err != nil {
-		return nil, fmt.Errorf("接口 %s 没有 DHCP 段", name)
+		exists = false
+	}
+	if _, err := uci("-q", "get", "network."+name); err != nil {
+		return nil, fmt.Errorf("接口 %s 不存在", name)
 	}
 	addr := uciGet("network."+name+".ipaddr", "")
 	if addr == "" {
-		addr = m.cfg.LanAddress
+		return nil, fmt.Errorf("接口 %s 没有静态 IP，无法作为 DHCP 服务器", name)
 	}
 	start := uciGetInt(sec+".start", 100)
 	limit := uciGetInt(sec+".limit", 150)
@@ -448,7 +453,7 @@ func (m *Manager) LoadIfaceDHCP(name string) (map[string]any, error) {
 	}
 	return map[string]any{
 		"name":      name,
-		"enabled":   uciGet(sec+".ignore", "0") != "1",
+		"enabled":   exists && uciGet(sec+".ignore", "0") != "1",
 		"gateway":   gw,
 		"start":     ipWithLastOctet(addr, start),
 		"end":       ipWithLastOctet(addr, end),

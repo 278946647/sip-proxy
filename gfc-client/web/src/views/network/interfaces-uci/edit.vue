@@ -10,8 +10,8 @@ const route = useRoute()
 const router = useRouter()
 const isCreate = computed(() => route.name === 'NetworkIfaceCreate')
 const ifaceName = computed(() => (isCreate.value ? '' : String(route.params.name || '')))
-// 仅 lan 接口提供 DHCP 服务配置（dnsmasq 的 dhcp.lan 段）
-const isLan = computed(() => !isCreate.value && ifaceName.value === 'lan')
+// 仅 LAN 角色接口提供 DHCP 服务配置（dnsmasq 的 dhcp.<iface> 段）
+const showDhcpTab = computed(() => !isCreate.value && form.value.role === 'lan')
 
 const saving = ref(false)
 const live = ref<Record<string, unknown>>({})
@@ -100,7 +100,7 @@ const dhcpForm = ref({
 })
 
 async function loadDhcp() {
-  if (!isLan.value) return
+  if (!showDhcpTab.value) return
   dhcpLoading.value = true
   dhcpErr.value = ''
   try {
@@ -218,7 +218,7 @@ onMounted(async () => {
       }
     }
   }
-  if (isLan.value && String(route.query.tab || '') === 'dhcp') switchTab('dhcp')
+  if (showDhcpTab.value && String(route.query.tab || '') === 'dhcp') switchTab('dhcp')
 })
 </script>
 
@@ -243,7 +243,7 @@ onMounted(async () => {
     <div v-if="message" class="notice ok">{{ message }}</div>
     <div v-if="error" class="notice err">{{ error }}</div>
 
-    <nav v-if="isLan" class="tabs">
+    <nav v-if="showDhcpTab" class="tabs">
       <button :class="{ on: activeTab === 'general' }" @click="switchTab('general')">常规设置</button>
       <button :class="{ on: activeTab === 'dhcp' }" @click="switchTab('dhcp')">DHCP 服务器</button>
     </nav>
