@@ -400,6 +400,136 @@ func (m *Manager) ApplyDHCP(body map[string]any) (map[string]any, error) {
 	return m.saveNetworkConfig("network-dhcp.json", cfg, true)
 }
 
+// LoadIfaceDHCP 读取某接口（如 lan）的 dnsmasq DHCP 段，直接取自 UCI 的 dhcp.<name>。
+func (m *Manager) LoadIfaceDHCP(name string) (map[string]any, error) {
+	if !validUciIdent(name) {
+		return nil, fmt.Errorf("非法接口名: %s", name)
+	}
+	sec := "dhcp." + name
+	if _, err := uci("-q", "get", sec); err != nil {
+		return nil, fmt.Errorf("接口 %s 没有 DHCP 段", name)
+	}
+	addr := uciGet("network."+name+".ipaddr", "")
+	if addr == "" {
+		addr = m.cfg.LanAddress
+	}
+	start := uciGetInt(sec+".start", 100)
+	limit := uciGetInt(sec+".limit", 150)
+	if limit <= 0 {
+		limit = 150
+	}
+	end := start + limit - 1
+	if end > 254 {
+		end = 254
+	}
+	dns, gw, domain := "", "", ""
+	if out, err := uci("-q", "get", sec+".dhcp_option"); err == nil {
+		for _, opt := range strings.Fields(out) {
+			parts := strings.SplitN(opt, ",", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			switch parts[0] {
+			case "6":
+				dns = parts[1]
+			case "3":
+				gw = parts[1]
+			case "15":
+				domain = parts[1]
+			}
+		}
+	}
+	if dns == "" {
+		dns = addr
+	}
+	if gw == "" {
+		gw = addr
+	}
+	return map[string]any{
+		"name":      name,
+		"enabled":   uciGet(sec+".ignore", "0") != "1",
+		"gateway":   gw,
+		"start":     ipWithLastOctet(addr, start),
+		"end":       ipWithLastOctet(addr, end),
+		"leaseTime": uciGet(sec+".leasetime", "12h"),
+		"dns":       dns,
+		"domain":    domain,
+		"section":   sec,
+	}, nil
+}
+
+// ApplyIfaceDHCP 写入某接口的 dnsmasq DHCP 段并仅重载 dnsmasq。
+// 故意不重启 network：裸 network restart 会清掉 gfc-routing 的策略路由，导致业务中断。
+func (m *Manager) ApplyIfaceDHCP(body map[string]any) (map[string]any, error) {
+	name := strings.TrimSpace(text(body["name"]))
+	if !validUciIdent(name) {
+		return nil, fmt.Errorf("非法接口名: %s", name)
+	}
+	if _, err := uci("-q", "get", "network."+name); err != nil {
+		return nil, fmt.Errorf("接口 %s 不存在", name)
+	}
+	sec := "dhcp." + name
+	_, _ = uci("set", sec+"=dhcp")
+	_, _ = uci("set", sec+".interface="+name)
+	if !boolValue(body["enabled"], true) {
+		_, _ = uci("set", sec+".ignore=1")
+	} else {
+		_, _ = uci("-q", "delete", sec+".ignore")
+		start, limit := dhcpRange(text(body["start"]), text(body["end"]))
+		_, _ = uci("set", sec+".start="+strconv.Itoa(start))
+		_, _ = uci("set", sec+".limit="+strconv.Itoa(limit))
+		if lease := strings.TrimSpace(text(body["leaseTime"])); lease != "" {
+			_, _ = uci("set", sec+".leasetime="+lease)
+		}
+		addr := uciGet("network."+name+".ipaddr", "")
+		gw := strings.TrimSpace(text(body["gateway"]))
+		if gw == "" {
+			gw = addr
+		}
+		dns := strings.TrimSpace(text(body["dns"]))
+		if dns == "" {
+			dns = addr
+		}
+		setDHCPOptions(sec, gw, dns, strings.TrimSpace(text(body["domain"])))
+	}
+	if out, err := uci("commit", "dhcp"); err != nil {
+		return nil, fmt.Errorf("提交 dhcp 配置失败: %s", out)
+	}
+	reload := []string{}
+	if out, err := initd("dnsmasq", "restart"); err != nil {
+		reload = append(reload, "dnsmasq: "+strings.TrimSpace(out))
+	} else {
+		reload = append(reload, "dnsmasq: restarted")
+	}
+	return map[string]any{"section": sec, "reload": reload}, nil
+}
+
+// setDHCPOptions 重写 dhcp_option，保留非 3/6/15 的自定义选项，再写入网关/DNS/域名。
+func setDHCPOptions(sec, gateway, dns, domain string) {
+	keep := make([]string, 0, 4)
+	if out, err := uci("-q", "get", sec+".dhcp_option"); err == nil && out != "" {
+		for _, opt := range strings.Fields(out) {
+			if strings.HasPrefix(opt, "3,") || strings.HasPrefix(opt, "6,") || strings.HasPrefix(opt, "15,") {
+				continue
+			}
+			keep = append(keep, opt)
+		}
+	}
+	_, _ = uci("-q", "delete", sec+".dhcp_option")
+	for _, opt := range keep {
+		_, _ = uci("add_list", sec+".dhcp_option="+opt)
+	}
+	if gateway != "" {
+		_, _ = uci("add_list", sec+".dhcp_option=3,"+gateway)
+	}
+	if dns != "" {
+		_, _ = uci("add_list", sec+".dhcp_option=6,"+dns)
+	}
+	if domain != "" {
+		_, _ = uci("add_list", sec+".dhcp_option=15,"+domain)
+	}
+}
+
 func (m *Manager) ApplyRoutes(body map[string]any) (map[string]any, error) {
 	cfg := m.LoadRoutes()
 	// 保留已有路由的来源：平台下发(platform)的路由不应被本地保存覆盖为 manual。

@@ -59,62 +59,8 @@ const protoLabel: Record<string, string> = {
   dhcp: 'DHCP 客户端', static: '静态地址', pppoe: 'PPPoE', dhcpv6: 'DHCPv6 客户端', none: '无协议',
 }
 
-// —— LAN 行内联的 DHCP 服务（合并原 网络→DHCP 服务 页）——
-const dhcpOpen = ref(false)
-const dhcpLoading = ref(false)
-const dhcpSaving = ref(false)
-const dhcpMsg = ref('')
-const dhcpErr = ref('')
-const dhcpForm = ref({
-  enabled: true,
-  gateway: '192.168.68.1',
-  start: '192.168.68.100',
-  end: '192.168.68.199',
-  leaseTime: '12h',
-  dns: '192.168.68.1',
-  domain: 'lan',
-})
-
-async function loadDhcp() {
-  dhcpLoading.value = true
-  dhcpErr.value = ''
-  try {
-    const res = await networkApi.dhcp()
-    if (res.ok) {
-      const d = res.data
-      dhcpForm.value.enabled = Boolean(d.enabled ?? dhcpForm.value.enabled)
-      dhcpForm.value.gateway = textValue(d.gateway, dhcpForm.value.gateway)
-      dhcpForm.value.start = textValue(d.start, dhcpForm.value.start)
-      dhcpForm.value.end = textValue(d.end, dhcpForm.value.end)
-      dhcpForm.value.leaseTime = textValue(d.leaseTime || d.lease_time, dhcpForm.value.leaseTime)
-      dhcpForm.value.dns = textValue(d.dns, dhcpForm.value.dns)
-      dhcpForm.value.domain = textValue(d.domain, dhcpForm.value.domain)
-    }
-  } catch (err) {
-    dhcpErr.value = String(err)
-  } finally {
-    dhcpLoading.value = false
-  }
-}
-
-async function saveDhcp() {
-  dhcpSaving.value = true
-  dhcpMsg.value = ''
-  dhcpErr.value = ''
-  try {
-    const res = await networkApi.updateDhcp({ ...dhcpForm.value, lease_time: dhcpForm.value.leaseTime })
-    dhcpMsg.value = res.ok ? 'DHCP 配置已保存并应用。' : (res.error?.message ?? '保存失败')
-    if (res.ok) await loadDhcp()
-  } catch (err) {
-    dhcpErr.value = String(err)
-  } finally {
-    dhcpSaving.value = false
-  }
-}
-
-function toggleDhcpOpen() {
-  dhcpOpen.value = !dhcpOpen.value
-  if (dhcpOpen.value) void loadDhcp()
+function openDhcp() {
+  router.push({ path: `/network/interfaces-uci/${encodeURIComponent('lan')}`, query: { tab: 'dhcp' } })
 }
 
 let loadSeq = 0
@@ -207,7 +153,6 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
             <tr>
               <td class="mono name">
                 <strong>{{ r.name }}</strong>
-                <button v-if="r.name === 'lan'" class="chev" :class="{ open: dhcpOpen }" @click="toggleDhcpOpen" :title="dhcpOpen ? '收起 DHCP' : '展开 DHCP 服务'">▾</button>
               </td>
               <td><span class="proto">{{ protoLabel[r.proto] || r.proto || '-' }}</span></td>
               <td class="mono">{{ r.device || '-' }}</td>
@@ -221,6 +166,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
               <td class="mono small">{{ r.mac || '-' }}<br />MTU {{ r.mtu || '-' }}</td>
               <td class="ops">
                 <button v-if="r.name !== 'loopback'" class="link" :disabled="guardBusy || hasPending" @click="openEdit(r.name)">编辑</button>
+                <button v-if="r.name === 'lan'" class="link" @click="openDhcp">DHCP 服务</button>
                 <button
                   v-if="r.name !== 'loopback' && r.name !== 'lan'"
                   class="link danger"
@@ -228,34 +174,6 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
                   @click="removeIface(r.name)"
                 >{{ deleting === r.name ? '删除中...' : '删除' }}</button>
                 <span v-if="r.name === 'loopback'" class="muted">系统</span>
-              </td>
-            </tr>
-            <tr v-if="r.name === 'lan' && dhcpOpen" class="dhcp-row">
-              <td colspan="9">
-                <div class="dhcp-panel">
-                  <div class="dhcp-head">
-                    <strong>DHCP 服务（LAN）</strong>
-                    <label class="switch">
-                      <input v-model="dhcpForm.enabled" type="checkbox" :disabled="dhcpSaving" />
-                      <span>{{ dhcpForm.enabled ? '已启用' : '已停用' }}</span>
-                    </label>
-                    <span class="muted">开启后为本接口下发地址池、网关、DNS 与租约；保存即写入 UCI 并应用。</span>
-                  </div>
-                  <div v-if="dhcpMsg" class="mini ok">{{ dhcpMsg }}</div>
-                  <div v-if="dhcpErr" class="mini err">{{ dhcpErr }}</div>
-                  <div class="form-grid" v-if="dhcpForm.enabled">
-                    <label>网关地址<input v-model="dhcpForm.gateway" :disabled="dhcpSaving" /></label>
-                    <label>地址池起始<input v-model="dhcpForm.start" :disabled="dhcpSaving" /></label>
-                    <label>地址池结束<input v-model="dhcpForm.end" :disabled="dhcpSaving" /></label>
-                    <label>DNS 服务器<input v-model="dhcpForm.dns" :disabled="dhcpSaving" /></label>
-                    <label>租约时间<input v-model="dhcpForm.leaseTime" placeholder="12h" :disabled="dhcpSaving" /></label>
-                    <label>本地域<input v-model="dhcpForm.domain" placeholder="lan" :disabled="dhcpSaving" /></label>
-                  </div>
-                  <div class="actions">
-                    <button class="primary" :disabled="dhcpSaving" @click="saveDhcp">{{ dhcpSaving ? '保存中...' : '保存 DHCP 配置' }}</button>
-                    <button class="ghost" :disabled="dhcpLoading" @click="loadDhcp">{{ dhcpLoading ? '刷新中...' : '重新读取' }}</button>
-                  </div>
-                </div>
               </td>
             </tr>
           </template>
@@ -282,8 +200,6 @@ th { color: #64748b; font-weight: 600; background: #f8fafc; white-space: nowrap;
 .small { font-size: 12px; color: #475569; }
 .name { white-space: nowrap; }
 .name strong { font-size: 14px; }
-.chev { background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 12px; margin-left: 4px; transition: transform .15s; }
-.chev.open { transform: rotate(180deg); }
 .proto { font-size: 12px; color: #475569; background: #f1f5f9; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
 .addrs { max-width: 200px; }
 .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
@@ -299,22 +215,4 @@ th { color: #64748b; font-weight: 600; background: #f8fafc; white-space: nowrap;
 .notice { border-radius: 8px; padding: 10px 12px; font-size: 13px; }
 .notice.ok { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
 .notice.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-
-/* DHCP 内联面板 */
-.dhcp-row td { background: #f8fafc; padding: 0; }
-.dhcp-panel { padding: 14px 16px; display: grid; gap: 10px; }
-.dhcp-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.dhcp-head strong { font-size: 14px; color: #334155; }
-.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #475569; cursor: pointer; }
-.switch input { cursor: pointer; }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
-.form-grid label { display: grid; gap: 5px; font-size: 12px; color: #475569; }
-.form-grid input { border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 9px; font-size: 13px; }
-.actions { display: flex; gap: 10px; }
-.actions .primary { background: #0069d6; color: #fff; border: none; border-radius: 6px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
-.actions .ghost { background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
-.actions button:disabled { opacity: .55; cursor: not-allowed; }
-.mini { padding: 6px 10px; border-radius: 6px; font-size: 12px; }
-.mini.ok { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
-.mini.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
 </style>

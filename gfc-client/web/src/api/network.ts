@@ -17,6 +17,8 @@ export const networkApi = {
   updateWan: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/wan', payload),
   dhcp: () => get<Record<string, unknown>>('/network/dhcp'),
   updateDhcp: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/dhcp', payload),
+  ifaceDhcp: (name: string) => get<Record<string, unknown>>(`/network/dhcp/iface?name=${encodeURIComponent(name)}`),
+  updateIfaceDhcp: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/dhcp/iface', payload),
   routes: () => get<Record<string, unknown>>('/network/routes'),
   updateRoutes: (payload: Record<string, unknown>) => put<Record<string, unknown>>('/network/routes', payload),
   routeDevices: () => get<Record<string, unknown>>('/network/route-devices'),

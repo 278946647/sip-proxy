@@ -10,10 +10,13 @@ const route = useRoute()
 const router = useRouter()
 const isCreate = computed(() => route.name === 'NetworkIfaceCreate')
 const ifaceName = computed(() => (isCreate.value ? '' : String(route.params.name || '')))
+// 仅 lan 接口提供 DHCP 服务配置（dnsmasq 的 dhcp.lan 段）
+const isLan = computed(() => !isCreate.value && ifaceName.value === 'lan')
 
 const saving = ref(false)
 const live = ref<Record<string, unknown>>({})
 const loaded = ref(false)
+const activeTab = ref<'general' | 'dhcp'>('general')
 const { uci, pending, hasPending, pendingLeft, guardBusy, message, error, loadUci, confirm, rollback } = useNetworkGuard()
 
 const form = ref({
@@ -77,6 +80,77 @@ function fillForm() {
   loaded.value = true
 }
 
+// —— LAN 的 DHCP 服务器（合并原 网络→DHCP 服务 页，直接写 dhcp.lan 段）——
+const dhcpLoading = ref(false)
+const dhcpSaving = ref(false)
+const dhcpMsg = ref('')
+const dhcpErr = ref('')
+const dhcpForm = ref({
+  enabled: true,
+  gateway: '',
+  start: '',
+  end: '',
+  leaseTime: '12h',
+  dns: '',
+  domain: '',
+})
+
+async function loadDhcp() {
+  if (!isLan.value) return
+  dhcpLoading.value = true
+  dhcpErr.value = ''
+  try {
+    const res = await networkApi.ifaceDhcp(ifaceName.value)
+    if (res.ok) {
+      const d = res.data
+      dhcpForm.value = {
+        enabled: d.enabled !== false,
+        gateway: textValue(d.gateway, ''),
+        start: textValue(d.start, ''),
+        end: textValue(d.end, ''),
+        leaseTime: textValue(d.leaseTime, '12h'),
+        dns: textValue(d.dns, ''),
+        domain: textValue(d.domain, ''),
+      }
+    } else {
+      dhcpErr.value = res.error?.message ?? '读取 DHCP 配置失败'
+    }
+  } catch (err) {
+    dhcpErr.value = String(err)
+  } finally {
+    dhcpLoading.value = false
+  }
+}
+
+async function saveDhcp() {
+  dhcpSaving.value = true
+  dhcpMsg.value = ''
+  dhcpErr.value = ''
+  try {
+    const res = await networkApi.updateIfaceDhcp({
+      name: ifaceName.value,
+      enabled: dhcpForm.value.enabled,
+      gateway: dhcpForm.value.gateway,
+      start: dhcpForm.value.start,
+      end: dhcpForm.value.end,
+      leaseTime: dhcpForm.value.leaseTime,
+      dns: dhcpForm.value.dns,
+      domain: dhcpForm.value.domain,
+    })
+    dhcpMsg.value = res.ok ? 'DHCP 配置已写入并重载 dnsmasq。' : (res.error?.message ?? '保存失败')
+    if (res.ok) await loadDhcp()
+  } catch (err) {
+    dhcpErr.value = String(err)
+  } finally {
+    dhcpSaving.value = false
+  }
+}
+
+function switchTab(t: 'general' | 'dhcp') {
+  activeTab.value = t
+  if (t === 'dhcp') void loadDhcp()
+}
+
 async function load() {
   const [, liveRes] = await Promise.all([loadUci(), networkApi.interfaces()])
   if (liveRes.ok) live.value = liveRes.data
@@ -123,7 +197,10 @@ async function submit() {
   }
 }
 
-onMounted(() => { void load() })
+onMounted(async () => {
+  await load()
+  if (isLan.value && String(route.query.tab || '') === 'dhcp') switchTab('dhcp')
+})
 </script>
 
 <template>
@@ -147,7 +224,12 @@ onMounted(() => { void load() })
     <div v-if="message" class="notice ok">{{ message }}</div>
     <div v-if="error" class="notice err">{{ error }}</div>
 
-    <section class="card form">
+    <nav v-if="isLan" class="tabs">
+      <button :class="{ on: activeTab === 'general' }" @click="switchTab('general')">常规设置</button>
+      <button :class="{ on: activeTab === 'dhcp' }" @click="switchTab('dhcp')">DHCP 服务器</button>
+    </nav>
+
+    <section v-if="activeTab === 'general'" class="card form">
       <h3>基本设置</h3>
       <div class="grid">
         <label v-if="isCreate">接口名称
@@ -200,6 +282,47 @@ onMounted(() => { void load() })
         <button class="ghost" :disabled="saving" @click="router.push('/network/interfaces-uci')">取消</button>
       </div>
     </section>
+
+    <section v-else class="card form">
+      <h3>DHCP 服务器（{{ ifaceName }}）</h3>
+      <p class="hint">为本接口下的客户端自动分配地址。关闭后仅保留静态租约；保存立即写入 UCI 并重载 dnsmasq（不重启网络）。</p>
+      <div v-if="dhcpMsg" class="notice ok">{{ dhcpMsg }}</div>
+      <div v-if="dhcpErr" class="notice err">{{ dhcpErr }}</div>
+
+      <label class="switch-row">
+        <span>启用 DHCP 服务器</span>
+        <span class="switch">
+          <input v-model="dhcpForm.enabled" type="checkbox" :disabled="dhcpSaving || dhcpLoading" />
+          <span>{{ dhcpForm.enabled ? '已启用' : '已停用' }}</span>
+        </span>
+      </label>
+
+      <div v-if="dhcpForm.enabled" class="grid">
+        <label>网关地址
+          <input v-model="dhcpForm.gateway" placeholder="如 192.168.68.1" :disabled="dhcpSaving" />
+        </label>
+        <label>地址池起始
+          <input v-model="dhcpForm.start" placeholder="如 192.168.68.100" :disabled="dhcpSaving" />
+        </label>
+        <label>地址池结束
+          <input v-model="dhcpForm.end" placeholder="如 192.168.68.249" :disabled="dhcpSaving" />
+        </label>
+        <label>DNS 服务器
+          <input v-model="dhcpForm.dns" placeholder="如 192.168.68.1" :disabled="dhcpSaving" />
+        </label>
+        <label>租约时间
+          <input v-model="dhcpForm.leaseTime" placeholder="12h" :disabled="dhcpSaving" />
+        </label>
+        <label>本地域
+          <input v-model="dhcpForm.domain" placeholder="可选，如 lan" :disabled="dhcpSaving" />
+        </label>
+      </div>
+
+      <div class="actions">
+        <button class="primary" :disabled="dhcpSaving || dhcpLoading" @click="saveDhcp">{{ dhcpSaving ? '保存中...' : '保存 DHCP 配置' }}</button>
+        <button class="ghost" :disabled="dhcpSaving || dhcpLoading" @click="loadDhcp">{{ dhcpLoading ? '读取中...' : '重新读取' }}</button>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -209,6 +332,9 @@ onMounted(() => { void load() })
 .page-head h2 { margin: 0 0 4px; font-size: 18px; }
 .page-head p { margin: 0; color: #64748b; font-size: 13px; }
 .page-head button { border: 1px solid #cbd5e1; background: #fff; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.tabs { display: flex; gap: 6px; border-bottom: 1px solid #e2e8f0; }
+.tabs button { border: none; background: transparent; padding: 9px 14px; cursor: pointer; color: #64748b; font-size: 13px; border-bottom: 2px solid transparent; }
+.tabs button.on { color: #0069d6; border-bottom-color: #0069d6; font-weight: 600; }
 .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; }
 .card h3 { margin: 0 0 12px; font-size: 15px; }
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
@@ -222,4 +348,8 @@ button:disabled { opacity: .6; cursor: not-allowed; }
 .notice { border-radius: 8px; padding: 10px 12px; font-size: 13px; }
 .notice.ok { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
 .notice.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.hint { margin: 0 0 14px; font-size: 12px; color: #64748b; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 14px; }
+.switch-row > span:first-child { font-weight: 600; color: #334155; }
+.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #475569; }
 </style>

@@ -278,6 +278,9 @@ func (s *Server) Router() *gin.Engine {
 		v1.GET("/network/dhcp", s.getDHCP)
 		v1.PUT("/network/dhcp", s.putDHCP)
 		v1.POST("/network/dhcp", s.putDHCP)
+		v1.GET("/network/dhcp/iface", s.getIfaceDHCP)
+		v1.PUT("/network/dhcp/iface", s.putIfaceDHCP)
+		v1.POST("/network/dhcp/iface", s.putIfaceDHCP)
 		v1.GET("/network/routes", s.getRoutes)
 		v1.PUT("/network/routes", s.putRoutes)
 		v1.POST("/network/routes", s.putRoutes)
@@ -894,6 +897,30 @@ func (s *Server) putWAN(c *gin.Context) {
 
 func (s *Server) getDHCP(c *gin.Context) {
 	s.ok(c, s.network.LoadDHCP())
+}
+
+func (s *Server) getIfaceDHCP(c *gin.Context) {
+	name := c.DefaultQuery("name", "lan")
+	result, err := s.network.LoadIfaceDHCP(name)
+	if err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	s.ok(c, result)
+}
+
+func (s *Server) putIfaceDHCP(c *gin.Context) {
+	var body map[string]any
+	if err := c.BindJSON(&body); err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	result, err := s.network.ApplyIfaceDHCP(body)
+	if err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	s.ok(c, result)
 }
 
 func (s *Server) putDHCP(c *gin.Context) {
