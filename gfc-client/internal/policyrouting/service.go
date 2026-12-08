@@ -80,6 +80,14 @@ func (s *Service) PutPolicies(policies []Policy) ([]Policy, error) {
 	return norm, nil
 }
 
+func (s *Service) GetSettings() Settings {
+	return s.store.LoadSettings()
+}
+
+func (s *Service) PutSettings(v Settings) error {
+	return s.store.SaveSettings(v)
+}
+
 func (s *Service) Apply(in ApplyInput) (ApplyResult, error) {
 	prevGroups, prevPolicies, err := s.store.LoadAll()
 	if err != nil {
@@ -108,6 +116,7 @@ func (s *Service) Apply(in ApplyInput) (ApplyResult, error) {
 		return ApplyResult{}, err
 	}
 	env := s.envFn()
+	env.DefaultAction = s.store.LoadSettings().DefaultAction
 	if err := s.ApplyDataplane(normGroups, normPolicies, env); err != nil {
 		writeOverlayMeta(s.overlayMetaPath(), false, err.Error())
 		return ApplyResult{
@@ -133,7 +142,10 @@ func (s *Service) Probe(req ProbeRequest) (ProbeResult, error) {
 	if err != nil {
 		return ProbeResult{}, err
 	}
+	// Probe only matches against local data; never trigger downloads here.
+	groups, _ = ExpandGeoIPMembers(s.cfg, groups, false)
 	env := s.envFn()
+	env.DefaultAction = s.store.LoadSettings().DefaultAction
 	domain := strings.TrimSpace(req.ProbeDomain)
 	if domain != "" && len(req.ResolvedIPs) == 0 {
 		if ips, err := ResolveDomainForProbe(domain); err == nil {
@@ -151,7 +163,7 @@ func (s *Service) Probe(req ProbeRequest) (ProbeResult, error) {
 		return ProbeResult{}, err
 	}
 	if domain != "" {
-		res.ResolveSource = ResolveViaUnbound
+		res.ResolveSource = resolveViaUnboundSource()
 	}
 	applied, note := readOverlayMeta(s.overlayMetaPath())
 	if applied {
@@ -166,6 +178,7 @@ func (s *Service) SystemRules() (SystemRules, error) {
 		return SystemRules{}, err
 	}
 	env := s.envFn()
+	env.DefaultAction = s.store.LoadSettings().DefaultAction
 	snap := CollectSnapshot()
 	markPath := fmt.Sprintf("%s → table %s → %s", env.Mark, env.Table, env.Tun)
 
@@ -184,12 +197,19 @@ func (s *Service) SystemRules() (SystemRules, error) {
 		},
 	}
 
+	defaultTail := SystemRule{ID: "sys_catch_all", Name: "其余 → 打标进代理", Action: ActionProxy, Layer: LayerSystem}
+	switch NormalizeDefaultAction(env.DefaultAction) {
+	case DefaultActionDirect:
+		defaultTail = SystemRule{ID: "user_default", Name: "默认直连（反向模式）", Action: ActionDirect, Layer: LayerSystem}
+	case DefaultActionProxy:
+		defaultTail = SystemRule{ID: "user_default", Name: "默认全部代理", Action: ActionProxy, Layer: LayerSystem}
+	}
 	defaults := []SystemRule{
 		{ID: "safety_bypass", Name: "bypass_ip 安全轨", Action: ActionDirect, Layer: LayerSafety},
 		{ID: "safety_rfc1918", Name: "RFC1918 / 本机", Action: ActionDirect, Layer: LayerSafety},
 		{ID: "sys_ext_const", Name: "ext_const → 代理", Action: ActionProxy, Layer: LayerSystem},
 		{ID: "sys_to_cn", Name: "TO_CN → 直连", Action: ActionDirect, Layer: LayerSystem},
-		{ID: "sys_catch_all", Name: "其余 → 打标进代理", Action: ActionProxy, Layer: LayerSystem},
+		defaultTail,
 	}
 	for i := range defaults {
 		for _, p := range policies {
@@ -213,9 +233,10 @@ func (s *Service) SystemRules() (SystemRules, error) {
 	applied, note := readOverlayMeta(s.overlayMetaPath())
 
 	return SystemRules{
-		ProxyMode:   env.ProxyMode,
-		RoutingMode: env.RoutingMode,
-		MarkPath:    markPath,
+		ProxyMode:     env.ProxyMode,
+		RoutingMode:   env.RoutingMode,
+		DefaultAction: NormalizeDefaultAction(env.DefaultAction),
+		MarkPath:      markPath,
 		SafetyRailHealth: map[string]any{
 			"bypass_ip_count": snap.BypassCount,
 			"mark_path_ok":    strings.Contains(snap.IPRules, "2022") || strings.Contains(snap.Table2022, env.Tun),

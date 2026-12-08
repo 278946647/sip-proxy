@@ -76,10 +76,16 @@ else
 	fail "unbound not running (/etc/init.d/gfc-unbound start)"
 fi
 
-if netstat -uln 2>/dev/null | grep -q ':53 '; then
-	ok "UDP :53 listening"
+if netstat -tulnp 2>/dev/null | grep 'dnsmasq' | grep -q ':53 '; then
+	ok "dnsmasq listening on :53"
 else
-	fail "nothing listening on UDP :53"
+	fail "dnsmasq not listening on :53"
+fi
+
+if netstat -tulnp 2>/dev/null | grep 'unbound' | grep -q '127.0.0.1:5353 '; then
+	ok "unbound listening on 127.0.0.1:5353"
+else
+	fail "unbound not listening on 127.0.0.1:5353"
 fi
 
 if command -v drill >/dev/null 2>&1; then
@@ -97,10 +103,16 @@ case " $DNS_OPT " in
 esac
 
 PORT="$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || true)"
-[ "$PORT" = "0" ] && ok "dnsmasq port=0" || fail "dnsmasq port=$PORT (expected 0)"
+[ "$PORT" = "53" ] && ok "dnsmasq port=53" || fail "dnsmasq port=$PORT (expected 53)"
+
+SERVER="$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
+[ "$SERVER" = "127.0.0.1#5353" ] && ok "dnsmasq upstream=127.0.0.1#5353" || fail "dnsmasq server=$SERVER (expected 127.0.0.1#5353)"
+
+CONFDIR="$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || true)"
+[ "$CONFDIR" = "/etc/dnsmasq.d" ] && ok "dnsmasq confdir=/etc/dnsmasq.d" || fail "dnsmasq confdir=$CONFDIR (expected /etc/dnsmasq.d)"
 
 REDIR="$(uci -q get dhcp.@dnsmasq[0].dns_redirect 2>/dev/null || true)"
-[ "$REDIR" = "0" ] && ok "dnsmasq dns_redirect=0" || fail "dnsmasq dns_redirect=$REDIR (expected 0; 1 + port=0 → redirect to :0)"
+[ "$REDIR" = "0" ] && ok "dnsmasq dns_redirect=0" || fail "dnsmasq dns_redirect=$REDIR (expected 0)"
 
 if nft list table inet dnsmasq >/dev/null 2>&1; then
 	hijack_dnsmasq="$(nft list table inet dnsmasq 2>/dev/null || true)"

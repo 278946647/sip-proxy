@@ -2,6 +2,8 @@
 import { onMounted, ref } from 'vue'
 import JsonBlock from '@/components/common/JsonBlock.vue'
 import { policyApi } from '@/api/policy'
+import { policyRoutingApi } from '@/api/policy-routing'
+import type { DefaultAction } from '@/api/types/policy-routing'
 import { textValue } from '@/utils/data'
 
 const loading = ref(false)
@@ -10,6 +12,66 @@ const message = ref('')
 const error = ref('')
 const payload = ref<Record<string, unknown>>({})
 const mode = ref('split')
+
+// ---- 默认方向（反向模式） ----
+const defaultAction = ref<DefaultAction>('system')
+const defSaving = ref(false)
+const defMessage = ref('')
+const defError = ref('')
+const DEFAULT_LABEL: Record<DefaultAction, string> = {
+  system: '跟随系统分流',
+  direct: '默认直连（反向模式）',
+  proxy: '默认全部代理',
+}
+
+function normDefaultAction(v: unknown): DefaultAction {
+  const s = textValue(v, 'system')
+  return s === 'direct' || s === 'proxy' ? s : 'system'
+}
+
+async function loadDefault() {
+  defError.value = ''
+  try {
+    const res = await policyRoutingApi.settings()
+    if (res.ok) defaultAction.value = normDefaultAction(res.data.default_action)
+    else defError.value = res.error?.message ?? '读取默认方向失败'
+  } catch (err) {
+    defError.value = String(err)
+  }
+}
+
+async function saveDefault() {
+  if (
+    defaultAction.value === 'direct' &&
+    !window.confirm('切换为默认直连后，未命中策略路由的流量将直连，可能改变现有全部上网行为。确认继续？')
+  ) {
+    return
+  }
+  defSaving.value = true
+  defMessage.value = ''
+  defError.value = ''
+  try {
+    const sres = await policyRoutingApi.saveSettings(defaultAction.value)
+    if (!sres.ok) {
+      defError.value = sres.error?.message ?? '保存默认方向失败'
+      return
+    }
+    const ares = await policyRoutingApi.apply()
+    if (!ares.ok) {
+      defError.value = `设置已保存，但应用失败：${ares.error?.message ?? '未知错误'}`
+      return
+    }
+    if (!ares.data.dataplane_applied) {
+      defError.value = `设置已保存，但数据面未生效：${ares.data.dataplane_note}`
+      return
+    }
+    defMessage.value = `默认方向已保存并应用（${DEFAULT_LABEL[defaultAction.value]}）：${ares.data.dataplane_note}`
+  } catch (err) {
+    defError.value = String(err)
+  } finally {
+    defSaving.value = false
+  }
+}
 
 async function load() {
   loading.value = true
@@ -54,7 +116,10 @@ async function save() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadDefault()
+})
 </script>
 
 <template>
@@ -74,10 +139,28 @@ onMounted(load)
       <p v-if="message" class="message">{{ message }}</p>
       <p v-if="error" class="error">{{ error }}</p>
     </div>
+    <div class="card">
+      <strong>默认方向（反向模式）</strong>
+      <p class="hint">决定「通过安全轨且未命中策略路由」的流量如何走。默认 system 保持现有 split/global 分流。</p>
+      <label>默认方向
+        <select v-model="defaultAction">
+          <option value="system">跟随系统分流（当前行为）</option>
+          <option value="direct">默认直连（反向模式）</option>
+          <option value="proxy">默认全部代理</option>
+        </select>
+      </label>
+      <p class="hint">
+        direct：仅命中 proxy 策略的流量走代理；proxy：未命中策略的流量全部打标进代理。
+      </p>
+      <p v-if="defaultAction === 'direct'" class="warn">注意：反向模式会改变未命中策略流量的默认走向，请确认业务影响。</p>
+      <button :disabled="defSaving" @click="saveDefault">{{ defSaving ? '保存中...' : '保存并应用默认方向' }}</button>
+      <p v-if="defMessage" class="message">{{ defMessage }}</p>
+      <p v-if="defError" class="error">{{ defError }}</p>
+    </div>
     <JsonBlock title="路由原始响应 /routing" :data="payload" />
   </section>
 </template>
 
 <style scoped>
-.page{display:grid;gap:14px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:520px}label{display:grid;gap:6px;color:var(--muted)}select{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.message{color:var(--ok)}.error{color:var(--danger)}
+.page{display:grid;gap:14px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:520px}label{display:grid;gap:6px;color:var(--muted)}select{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.message{color:var(--ok)}.error{color:var(--danger)}.hint{color:var(--muted);font-size:13px;margin:0}.warn{color:var(--danger);font-size:13px;margin:0}
 </style>

@@ -12,6 +12,21 @@
   --danger: #dc2626;
 }
 
+/* 深色模式（F22）：通过 <html data-theme="dark"> 切换 */
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0b1220;
+  --panel: #111c2e;
+  --text: #e5e7eb;
+  --muted: #94a3b8;
+  --border: #1f2c40;
+  --brand: #3b82f6;
+  --brand-soft: #1e3a5f;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -54,7 +69,7 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 7px 9px;
-  background: #fff;
+  background: var(--panel);
   color: var(--text);
 }
 
@@ -108,6 +123,30 @@ textarea {
 .page-head > div:first-child {
   min-width: 0;
   flex: 1;
+}
+
+/* 键盘可达性（F21）：统一 focus ring，且不影响鼠标点击观感 */
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* 尊重系统「减少动态效果」偏好（F21） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 

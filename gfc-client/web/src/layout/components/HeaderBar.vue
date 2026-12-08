@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { removeToken } from '@/utils/auth'
 import { get } from '@/api/http'
 import { toastSuccess, toastError } from '@/utils/toast'
+import { toggleTheme } from '@/utils/theme'
 
 const props = defineProps<{ title: string }>()
 const emit = defineEmits<{ (e: 'toggle-mobile-nav'): void }>()
@@ -37,6 +38,12 @@ async function checkHealth() {
 
 // ---- 用户菜单 ----
 const userMenuOpen = ref(false)
+const isDark = ref(document.documentElement.dataset.theme === 'dark')
+
+function onToggleTheme() {
+  const next = toggleTheme()
+  isDark.value = next === 'dark'
+}
 function toggleUserMenu() {
   userMenuOpen.value = !userMenuOpen.value
 }
@@ -102,6 +109,15 @@ onBeforeUnmount(() => {
       </div>
 
       <a :href="flashHref" target="_blank" rel="noreferrer" class="ext-link">外部激活页</a>
+
+      <button
+        class="theme-toggle"
+        :aria-label="isDark ? '切换到浅色模式' : '切换到深色模式'"
+        :title="isDark ? '切换到浅色模式' : '切换到深色模式'"
+        @click="onToggleTheme"
+      >
+        {{ isDark ? '☀' : '☾' }}
+      </button>
 
       <!-- 用户下拉菜单 -->
       <div class="user-menu-wrap">
@@ -230,11 +246,32 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   border: 1px solid var(--border);
-  background: #fff;
+  background: var(--panel);
+  color: var(--text);
   border-radius: 6px;
   padding: 5px 10px;
   cursor: pointer;
   font-size: 13px;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.theme-toggle:hover {
+  border-color: var(--brand);
+  color: var(--brand);
 }
 
 .user-btn:hover {
@@ -303,7 +340,7 @@ onBeforeUnmount(() => {
 }
 
 .dropdown-item.danger:hover {
-  background: #fef2f2;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
 .dropdown-divider {
@@ -326,7 +363,7 @@ onBeforeUnmount(() => {
   width: 34px;
   height: 34px;
   border: 1px solid var(--border);
-  background: #fff;
+  background: var(--panel);
   border-radius: 6px;
   cursor: pointer;
   font-size: 16px;

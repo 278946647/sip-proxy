@@ -213,7 +213,7 @@ elif [ -x /usr/bin/gfc-bootstrap ]; then
 	fi
 fi
 
-# unbound owns DNS :53; dnsmasq is DHCP-only and advertises LAN gateway as DNS.
+# dnsmasq owns DNS :53 and forwards to unbound 127.0.0.1:5353.
 if command -v uci >/dev/null 2>&1; then
 	cp /etc/config/dhcp "/etc/config/dhcp.bak.gfc.$(date +%s)" 2>/dev/null || true
 fi
@@ -237,7 +237,7 @@ service_restart() {
 
 service_restart gfc-api
 service_restart gfc-unbound || true
-# DHCP only; must run after UCI port=0 so it does not fight unbound for :53.
+# dnsmasq :53 starts only after unbound has moved to 127.0.0.1:5353.
 /etc/init.d/dnsmasq restart || true
 service_restart gfc-agent
 start_dataplane() {

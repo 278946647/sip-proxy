@@ -343,7 +343,7 @@ fi
 step "clear LuCI cache"
 rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
 
-# unbound owns DNS :53; dnsmasq is DHCP-only and advertises LAN gateway as DNS.
+# dnsmasq owns DNS :53 and forwards to unbound 127.0.0.1:5353.
 # Always invoke via sh (file may lack +x after tar extract).
 _dns_sh=""
 if [ -f /usr/lib/gfc-client/deploy/immortalwrt/configure-dnsmasq-dhcp.sh ]; then
@@ -351,7 +351,7 @@ if [ -f /usr/lib/gfc-client/deploy/immortalwrt/configure-dnsmasq-dhcp.sh ]; then
 elif [ -f "$GFC_ROOT/deploy/immortalwrt/configure-dnsmasq-dhcp.sh" ]; then
 	_dns_sh="$GFC_ROOT/deploy/immortalwrt/configure-dnsmasq-dhcp.sh"
 fi
-step "configure dnsmasq DHCP (port=0)"
+step "configure dnsmasq DNS + DHCP (:53 → unbound :5353)"
 if [ -n "$_dns_sh" ]; then
 	sh "$_dns_sh"
 fi

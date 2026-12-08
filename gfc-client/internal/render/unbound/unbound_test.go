@@ -24,6 +24,17 @@ func TestPatchOpenWrtPathsTrustAnchorAndChroot(t *testing.T) {
 	}
 }
 
+func TestPatchOpenWrtDNSListener(t *testing.T) {
+	text := "server:\n    interface: 0.0.0.0\n    port: 53\n"
+	out := patchOpenWrtDNSListener(text)
+	if !strings.Contains(out, "interface: 127.0.0.1") || !strings.Contains(out, "port: 5353") {
+		t.Fatalf("OpenWrt listener not patched:\n%s", out)
+	}
+	if strings.Contains(out, "interface: 0.0.0.0") || strings.Contains(out, "port: 53\n") {
+		t.Fatalf("old listener remains:\n%s", out)
+	}
+}
+
 func TestCopyIfMissing(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.conf")

@@ -914,7 +914,7 @@ func (m *Manager) applyOpenWrtDHCP(cfg map[string]any) error {
 	if lease := strings.TrimSpace(text(cfg["leaseTime"])); lease != "" {
 		_, _ = uci("set", "dhcp.lan.leasetime="+lease)
 	}
-	// Advertise LAN gateway as DNS (unbound on :53). dnsmasq itself is port=0.
+	// Advertise LAN gateway as DNS (dnsmasq :53 → unbound 127.0.0.1:5353).
 	lanAddr := strings.TrimSpace(text(cfg["address"]))
 	if lanAddr == "" {
 		lanAddr = uciGet("network.lan.ipaddr", "")
@@ -926,7 +926,7 @@ func (m *Manager) applyOpenWrtDHCP(cfg map[string]any) error {
 }
 
 // applyOpenWrtDHCPDNSOption sets DHCP option 6 to the LAN gateway IP.
-// With dnsmasq port=0, option 6 must be explicit or clients get no DNS.
+// Keep option 6 explicit so LAN clients always use the dnsmasq/unbound chain.
 func applyOpenWrtDHCPDNSOption(lanAddr string) {
 	keep := make([]string, 0, 4)
 	if out, err := uci("-q", "get", "dhcp.lan.dhcp_option"); err == nil && out != "" {

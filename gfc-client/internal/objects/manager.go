@@ -21,6 +21,12 @@ func NewManager(cfg *config.Config) *Manager {
 
 func (m *Manager) Store() *Store { return m.store }
 
+// IPRangeToCIDRs is the exported form of ipRangeToCIDRs, used by the
+// policyrouting legacy-import mirror to expand range addresses.
+func IPRangeToCIDRs(startIP, endIP string) []string {
+	return ipRangeToCIDRs(startIP, endIP)
+}
+
 // ---------- passthrough CRUD ----------
 
 func (m *Manager) ListAddresses() ([]Address, error)      { return m.store.ListAddresses() }

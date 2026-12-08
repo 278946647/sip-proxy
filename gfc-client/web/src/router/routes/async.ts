@@ -26,7 +26,9 @@ const PolicySummaryPage = () => import('@/views/policy/summary/index.vue')
 const PolicyDnsListsPage = () => import('@/views/policy/dns-lists/index.vue')
 const PolicyProxyGroupsPage = () => import('@/views/policy/proxy-groups/index.vue')
 const PolicyRoutingPage = () => import('@/views/policy/routing/index.vue')
+const PolicyPolicyRoutingPage = () => import('@/views/policy/policy-routing/index.vue')
 const PolicyRuleSetsPage = () => import('@/views/policy/rule-sets/index.vue')
+const PolicyDataSourcesPage = () => import('@/views/policy/data-sources/index.vue')
 const PolicyFirewallPage = () => import('@/views/policy/firewall/index.vue')
 const PolicyFirewallPoliciesPage = () => import('@/views/policy/firewall-policies/index.vue')
 const PolicyObjectsPage = () => import('@/views/policy/objects/index.vue')
@@ -111,17 +113,19 @@ export const asyncRoutes: AppRouteRecord[] = [
     meta: { title: '策略', icon: 'policy', rank: 4 },
     children: [
       { path: 'summary', name: 'PolicySummary', component: PolicySummaryPage, meta: { title: '策略总览', auths: ['policy:read'] } },
+      { path: 'policy-routing', name: 'PolicyPolicyRouting', component: PolicyPolicyRoutingPage, meta: { title: '策略路由', auths: ['policy:routing:read'] } },
       { path: 'objects', name: 'PolicyObjects', component: PolicyObjectsPage, meta: { title: '对象管理', auths: ['policy:objects:read'] } },
+      { path: 'data-sources', name: 'PolicyDataSources', component: PolicyDataSourcesPage, meta: { title: '数据源', auths: ['policy:rules:read'] } },
       { path: 'preview', name: 'PolicyPreview', component: PolicyPreviewPage, meta: { title: '策略预览', auths: ['policy:preview:read'] } },
       { path: 'dns-split', name: 'PolicyDnsSplit', component: PolicyDnsListsPage, meta: { title: 'DNS 分流', auths: ['policy:dns:read'], hidden: true, activeMenu: '/network/dns-service' } },
       { path: 'domain-lists', name: 'PolicyDomainLists', component: PolicyDnsListsPage, meta: { title: '域名列表', auths: ['policy:dns:read'], hidden: true, activeMenu: '/network/dns-service' } },
-      { path: 'geosite', name: 'PolicyGeosite', component: PolicyRuleSetsPage, meta: { title: 'GeoSite 规则', auths: ['policy:rules:read'] } },
-      { path: 'geoip', name: 'PolicyGeoip', component: PolicyRuleSetsPage, meta: { title: 'GeoIP 规则', auths: ['policy:rules:read'] } },
       { path: 'proxy-groups', name: 'PolicyProxyGroups', component: PolicyProxyGroupsPage, meta: { title: '代理策略组', auths: ['policy:group:read'] } },
       { path: 'routing', name: 'PolicyRouting', component: PolicyRoutingPage, meta: { title: '代理模式', auths: ['policy:routing:read'] } },
       { path: 'firewall-policies', name: 'PolicyFirewallPolicies', component: PolicyFirewallPoliciesPage, meta: { title: '防火墙策略', auths: ['policy:firewall:read'] } },
       { path: 'firewall', name: 'PolicyFirewall', component: PolicyFirewallPage, meta: { title: 'nftables', auths: ['policy:firewall:read'] } },
-      { path: 'rule-sets', name: 'PolicyRuleSets', component: PolicyRuleSetsPage, meta: { title: '规则集管理', auths: ['policy:rules:read'] } },
+      { path: 'geosite', name: 'PolicyGeosite', redirect: '/policy/data-sources', meta: { title: 'GeoSite 规则', auths: ['policy:rules:read'], hidden: true, activeMenu: '/policy/data-sources' } },
+      { path: 'geoip', name: 'PolicyGeoip', redirect: '/policy/data-sources', meta: { title: 'GeoIP 规则', auths: ['policy:rules:read'], hidden: true, activeMenu: '/policy/data-sources' } },
+      { path: 'rule-sets', name: 'PolicyRuleSets', redirect: '/policy/data-sources', meta: { title: '规则集管理', auths: ['policy:rules:read'], hidden: true, activeMenu: '/policy/data-sources' } },
     ],
   },
   {

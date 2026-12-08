@@ -73,7 +73,7 @@ if [ -f "$DEPLOY/configure-network-ports.sh" ]; then
 	sh "$DEPLOY/configure-network-ports.sh" || echo "WARN: configure-network-ports failed"
 fi
 
-# dnsmasq DHCP-only + force=1; advertise LAN gateway as DNS (option 6).
+# dnsmasq DNS :53 → unbound :5353 + DHCP; advertise LAN gateway as DNS (option 6).
 if [ -f "$DEPLOY/configure-dnsmasq-dhcp.sh" ]; then
 	sh "$DEPLOY/configure-dnsmasq-dhcp.sh" || echo "WARN: configure dnsmasq failed"
 fi

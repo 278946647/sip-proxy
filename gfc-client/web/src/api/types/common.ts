@@ -1,6 +1,15 @@
+export interface GroupInUseRef {
+  policy_id: string
+  policy_name: string
+  match_field: string
+}
+
 export interface ApiError {
   message: string
   code?: string
+  // Present when a delete is blocked because the target is still referenced
+  // by policies (policyrouting GroupInUseError).
+  references?: GroupInUseRef[]
 }
 
 export interface ApiResponse<T> {

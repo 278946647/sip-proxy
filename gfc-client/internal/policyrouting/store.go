@@ -36,6 +36,10 @@ func (s *Store) policiesPath() string {
 	return filepath.Join(s.dir(), PoliciesFile)
 }
 
+func (s *Store) settingsPath() string {
+	return filepath.Join(s.dir(), SettingsFile)
+}
+
 func (s *Store) Ensure() error {
 	return os.MkdirAll(s.dir(), 0o755)
 }
@@ -76,6 +80,35 @@ func (s *Store) SaveAll(groups []Group, policies []Policy) error {
 		return err
 	}
 	return writeJSON(s.policiesPath(), policiesFile{Policies: policies})
+}
+
+func (s *Store) LoadSettings() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadSettingsLocked()
+}
+
+func (s *Store) loadSettingsLocked() Settings {
+	data, err := os.ReadFile(s.settingsPath())
+	if err != nil {
+		return Settings{DefaultAction: DefaultActionSystem}
+	}
+	var v Settings
+	if json.Unmarshal(data, &v) != nil {
+		return Settings{DefaultAction: DefaultActionSystem}
+	}
+	v.DefaultAction = NormalizeDefaultAction(v.DefaultAction)
+	return v
+}
+
+func (s *Store) SaveSettings(v Settings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.Ensure(); err != nil {
+		return err
+	}
+	v.DefaultAction = NormalizeDefaultAction(v.DefaultAction)
+	return writeJSON(s.settingsPath(), v)
 }
 
 func (s *Store) loadGroupsLocked() ([]Group, error) {

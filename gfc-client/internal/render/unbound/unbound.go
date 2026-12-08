@@ -119,6 +119,7 @@ func (r *Renderer) Render(payload map[string]any) error {
 	text = patchIntlForwardZone(text, up.Intl)
 	if platform.IsOpenWrt() {
 		text = patchOpenWrtPaths(text)
+		text = patchOpenWrtDNSListener(text)
 	}
 	text = applyTransparentOutgoing(text, r.cfg)
 	if err := os.MkdirAll(filepath.Dir(r.cfg.Paths.UnboundConfig), 0o755); err != nil {
@@ -260,6 +261,11 @@ func patchIntlForwardZone(text, intlServer string) string {
 		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
+}
+
+func patchOpenWrtDNSListener(text string) string {
+	text = strings.Replace(text, "    interface: 0.0.0.0\n", "    interface: 127.0.0.1\n", 1)
+	return strings.Replace(text, "    port: 53\n", "    port: 5353\n", 1)
 }
 
 func patchOpenWrtPaths(text string) string {

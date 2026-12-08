@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -40,6 +41,24 @@ func (s *Server) failLuCI(c *gin.Context, msg string) {
 	c.JSON(http.StatusOK, gin.H{"ok": false, "error": gin.H{"message": msg}})
 }
 
+// failPolicyRouting maps a service error to the LuCI-friendly 200/ok:false
+// envelope. GroupInUseError carries a structured references list so the UI can
+// show which policies block the deletion.
+func (s *Server) failPolicyRouting(c *gin.Context, err error) {
+	var inUse *policyrouting.GroupInUseError
+	if errors.As(err, &inUse) {
+		c.JSON(http.StatusOK, gin.H{
+			"ok": false,
+			"error": gin.H{
+				"message":    inUse.Error(),
+				"references": inUse.Refs,
+			},
+		})
+		return
+	}
+	s.failLuCI(c, err.Error())
+}
+
 func (s *Server) getPolicyRoutingGroups(c *gin.Context) {
 	groups, err := s.policyRouting().GetGroups()
 	if err != nil {
@@ -59,7 +78,7 @@ func (s *Server) putPolicyRoutingGroups(c *gin.Context) {
 	}
 	groups, err := s.policyRouting().PutGroups(body.Groups)
 	if err != nil {
-		s.failLuCI(c, err.Error())
+		s.failPolicyRouting(c, err)
 		return
 	}
 	s.ok(c, gin.H{"groups": groups})
@@ -95,7 +114,7 @@ func (s *Server) postPolicyRoutingApply(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	res, err := s.policyRouting().Apply(body)
 	if err != nil {
-		s.failLuCI(c, err.Error())
+		s.failPolicyRouting(c, err)
 		return
 	}
 	s.ok(c, res)
@@ -124,6 +143,26 @@ func (s *Server) getPolicyRoutingSystemRules(c *gin.Context) {
 	s.ok(c, res)
 }
 
+// getPolicyRoutingSettings returns the persisted default direction.
+func (s *Server) getPolicyRoutingSettings(c *gin.Context) {
+	s.ok(c, s.policyRouting().GetSettings())
+}
+
+// putPolicyRoutingSettings persists the default direction. The caller must run
+// POST /policy-routing/apply afterwards to push the tail rule to nft.
+func (s *Server) putPolicyRoutingSettings(c *gin.Context) {
+	var body policyrouting.Settings
+	if err := c.BindJSON(&body); err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	if err := s.policyRouting().PutSettings(body); err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	s.ok(c, s.policyRouting().GetSettings())
+}
+
 func (s *Server) getPolicyRoutingEffective(c *gin.Context) {
 	res, err := s.policyRouting().Effective()
 	if err != nil {
@@ -135,4 +174,43 @@ func (s *Server) getPolicyRoutingEffective(c *gin.Context) {
 
 func (s *Server) getPolicyRoutingDomainMap(c *gin.Context) {
 	s.ok(c, s.policyRouting().DomainMapView())
+}
+
+// getPolicyRoutingGeoIP lists cached per-country CIDR sources.
+func (s *Server) getPolicyRoutingGeoIP(c *gin.Context) {
+	base := policyrouting.GeoIPDir(s.cfg)
+	s.ok(c, gin.H{"countries": policyrouting.GeoIPIndex(s.cfg), "dir": base})
+}
+
+// postPolicyRoutingGeoIPSync downloads/refreshes country CIDR lists. An empty
+// countries list syncs every country referenced by a geoip group.
+func (s *Server) postPolicyRoutingGeoIPSync(c *gin.Context) {
+	var body struct {
+		Countries []string `json:"countries"`
+	}
+	_ = c.ShouldBindJSON(&body)
+
+	countries := body.Countries
+	if len(countries) == 0 {
+		groups, err := s.policyRouting().GetGroups()
+		if err != nil {
+			s.failLuCI(c, err.Error())
+			return
+		}
+		for _, g := range groups {
+			if g.Kind == policyrouting.KindGeoIP {
+				countries = append(countries, g.Members...)
+			}
+		}
+		if len(countries) == 0 {
+			s.failLuCI(c, "没有可同步的国家：请先在组中创建 geoip 组，或显式指定 countries")
+			return
+		}
+	}
+	updated, errs := policyrouting.SyncCountries(s.cfg, countries)
+	s.ok(c, gin.H{
+		"updated":   updated,
+		"errors":    errs,
+		"countries": policyrouting.GeoIPIndex(s.cfg),
+	})
 }

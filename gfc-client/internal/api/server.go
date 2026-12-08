@@ -108,6 +108,15 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	// sing-box RenderActive third arg (nil-safe).
 	s.engine.SetObjects(s.objs)
 
+	// P3: mirror legacy objects.json into policyrouting groups at startup so
+	// the unified object model is populated. objects.json is left untouched
+	// (sing-box still consumes it until P6). Failure is non-fatal.
+	if n, err := policyrouting.ImportLegacyObjects(policyrouting.NewStore(cfg), s.objs); err != nil {
+		log.Printf("policyrouting: legacy import failed: %v", err)
+	} else if n > 0 {
+		log.Printf("policyrouting: imported %d legacy object groups", n)
+	}
+
 	return s
 }
 
@@ -249,8 +258,13 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/policy-routing/apply", s.postPolicyRoutingApply)
 		v1.POST("/policy-routing/probe", s.postPolicyRoutingProbe)
 		v1.GET("/policy-routing/system-rules", s.getPolicyRoutingSystemRules)
+		v1.GET("/policy-routing/settings", s.getPolicyRoutingSettings)
+		v1.PUT("/policy-routing/settings", s.putPolicyRoutingSettings)
+		v1.POST("/policy-routing/settings", s.putPolicyRoutingSettings)
 		v1.GET("/policy-routing/effective", s.getPolicyRoutingEffective)
 		v1.GET("/policy-routing/domain-map", s.getPolicyRoutingDomainMap)
+		v1.GET("/policy-routing/geoip", s.getPolicyRoutingGeoIP)
+		v1.POST("/policy-routing/geoip/sync", s.postPolicyRoutingGeoIPSync)
 
 		v1.GET("/rules", s.listRules)
 		v1.POST("/rules/update", s.updateRules)

@@ -1,12 +1,28 @@
 package policyrouting
 
+import (
+	"fmt"
+	"strings"
+)
+
 const (
 	KindSrcCIDR = "src_cidr"
 	KindDstCIDR = "dst_cidr"
 	KindDomain  = "domain"
+	// KindGeoIP is a destination group whose Members are ISO 3166-1 alpha-2
+	// country codes (e.g. "jp"). At apply time each code is expanded into
+	// merged IPv4 CIDRs from the local geoip text cache and written to the
+	// usr_dst_* nft set, so it behaves exactly like a dst_cidr group.
+	KindGeoIP = "geoip"
 
 	ActionDirect = "direct"
 	ActionProxy  = "proxy"
+
+	// DefaultAction* control what happens to traffic that passes the safety
+	// rails and matches no user policy. Persisted in settings.json.
+	DefaultActionSystem = "system" // keep gfc-routing.sh system default (split/global)
+	DefaultActionDirect = "direct" // reverse mode: default direct, only proxy policies tunnel
+	DefaultActionProxy  = "proxy"  // default proxy everything not matched by a policy
 
 	StatusActive   = "active"
 	StatusShadowed = "shadowed"
@@ -19,6 +35,7 @@ const (
 	DirName       = "policy-routing"
 	GroupsFile    = "groups.json"
 	PoliciesFile  = "policies.json"
+	SettingsFile  = "settings.json"
 	SetPrefixSrc  = "usr_src_"
 	SetPrefixDst  = "usr_dst_"
 	SetPrefixDom  = "usr_dom_"
@@ -35,6 +52,11 @@ type Group struct {
 	Members     []string `json:"members"`
 	Description string   `json:"description,omitempty"`
 	RefCount    int      `json:"ref_count"`
+	// Source marks where the group came from: "" / "manual" (user-created) or
+	// "legacy_import" (mirrored from objects.json at startup). Empty is treated
+	// as manual. Import logic only ever writes groups with Source=legacy_import.
+	Source   string `json:"source,omitempty"`
+	LegacyID string `json:"legacy_id,omitempty"`
 }
 
 type Policy struct {
@@ -62,9 +84,29 @@ type policiesFile struct {
 	Policies []Policy `json:"policies"`
 }
 
+// Settings holds the persisted default direction applied at the tail of the
+// user overlay chains. It is independent of split/global routing mode.
+type Settings struct {
+	DefaultAction string `json:"default_action"`
+}
+
+// NormalizeDefaultAction maps arbitrary input to a supported value, defaulting
+// to "system" so existing installs keep their current behaviour.
+func NormalizeDefaultAction(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DefaultActionDirect:
+		return DefaultActionDirect
+	case DefaultActionProxy:
+		return DefaultActionProxy
+	default:
+		return DefaultActionSystem
+	}
+}
+
 type Env struct {
 	ProxyMode         string
 	RoutingMode       string
+	DefaultAction     string
 	LANCIDR           string
 	CustomerHosts     []string
 	TransparentDual   bool
@@ -163,6 +205,7 @@ type SetView struct {
 type SystemRules struct {
 	ProxyMode         string          `json:"proxy_mode"`
 	RoutingMode       string          `json:"routing_mode"`
+	DefaultAction     string          `json:"default_action"`
 	MarkPath          string          `json:"mark_path"`
 	SafetyRailHealth  map[string]any  `json:"safety_rail_health"`
 	Sets              map[string]SetView `json:"sets"`
@@ -185,4 +228,29 @@ type Effective struct {
 	DataplaneApplied bool      `json:"dataplane_applied"`
 	DataplaneNote    string    `json:"dataplane_note"`
 	DomainMap        DomainMap `json:"domain_map"`
+}
+
+// GroupInUseRef describes a single policy that references a group, and which
+// match field the group occupies.
+type GroupInUseRef struct {
+	PolicyID   string `json:"policy_id"`
+	PolicyName string `json:"policy_name"`
+	MatchField string `json:"match_field"` // src | dst | domain
+}
+
+// GroupInUseError is returned when an attempt is made to delete (or orphan) a
+// group that is still referenced by one or more policies. The API layer maps
+// it to a structured response so the UI can list the blocking policies.
+type GroupInUseError struct {
+	GroupID   string
+	GroupName string
+	Refs      []GroupInUseRef
+}
+
+func (e *GroupInUseError) Error() string {
+	names := make([]string, 0, len(e.Refs))
+	for _, r := range e.Refs {
+		names = append(names, r.PolicyName)
+	}
+	return fmt.Sprintf("组 %q 仍被策略 %v 引用，不能删除", e.GroupName, names)
 }

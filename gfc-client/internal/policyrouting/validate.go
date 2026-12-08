@@ -23,9 +23,9 @@ func NormalizeAndValidateGroups(groups []Group) ([]Group, error) {
 		}
 		seenName[strings.ToLower(g.Name)] = struct{}{}
 		switch g.Kind {
-		case KindSrcCIDR, KindDstCIDR, KindDomain:
+		case KindSrcCIDR, KindDstCIDR, KindDomain, KindGeoIP:
 		default:
-			return nil, fmt.Errorf("组 %q 类型无效: %s（允许 src_cidr|dst_cidr|domain）", g.Name, g.Kind)
+			return nil, fmt.Errorf("组 %q 类型无效: %s（允许 src_cidr|dst_cidr|domain|geoip）", g.Name, g.Kind)
 		}
 		members, err := normalizeMembers(g.Kind, g.Members)
 		if err != nil {
@@ -105,8 +105,8 @@ func NormalizeAndValidatePolicies(policies []Policy, groups []Group, existing []
 			if !ok {
 				return nil, fmt.Errorf("策略 %q 目的组不存在: %s", p.Name, p.MatchDstGroupID)
 			}
-			if g.Kind != KindDstCIDR {
-				return nil, fmt.Errorf("策略 %q 目的组必须是 dst_cidr", p.Name)
+			if g.Kind != KindDstCIDR && g.Kind != KindGeoIP {
+				return nil, fmt.Errorf("策略 %q 目的组必须是 dst_cidr 或 geoip", p.Name)
 			}
 		}
 		if hasDom {
@@ -321,11 +321,31 @@ func ensureGroupsNotOrphanDeleted(prev, next []Group, policies []Policy) error {
 		if _, ok := nextIDs[g.ID]; ok {
 			continue
 		}
+		var refs []GroupInUseRef
 		for _, p := range policies {
-			if p.MatchSrcGroupID == g.ID || p.MatchDstGroupID == g.ID || p.MatchDomainGroupID == g.ID {
-				return fmt.Errorf("组 %q 仍被策略 %q 引用，不能删除", g.Name, p.Name)
+			if p.MatchSrcGroupID == g.ID {
+				refs = append(refs, GroupInUseRef{PolicyID: p.ID, PolicyName: p.Name, MatchField: "src"})
 			}
+			if p.MatchDstGroupID == g.ID {
+				refs = append(refs, GroupInUseRef{PolicyID: p.ID, PolicyName: p.Name, MatchField: "dst"})
+			}
+			if p.MatchDomainGroupID == g.ID {
+				refs = append(refs, GroupInUseRef{PolicyID: p.ID, PolicyName: p.Name, MatchField: "domain"})
+			}
+		}
+		if len(refs) > 0 {
+			return &GroupInUseError{GroupID: g.ID, GroupName: g.Name, Refs: refs}
 		}
 	}
 	return nil
+}
+
+// groupReferencedByPolicy reports whether any policy references the given group.
+func groupReferencedByPolicy(groupID string, policies []Policy) bool {
+	for _, p := range policies {
+		if p.MatchSrcGroupID == groupID || p.MatchDstGroupID == groupID || p.MatchDomainGroupID == groupID {
+			return true
+		}
+	}
+	return false
 }

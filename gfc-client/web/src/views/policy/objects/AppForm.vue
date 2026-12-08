@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { objectsApi } from '@/api/objects'
 import type { AppEntry, AppKind } from '@/api/types/objects'
 import { errorMessage } from '@/utils/errors'
+import { dedupe, isCIDR, isFQDN, splitTokens } from '@/utils/validate'
 import AppModal from '@/components/common/AppModal.vue'
 import AppButton from '@/components/common/AppButton.vue'
 import AppField from '@/components/common/AppField.vue'
@@ -10,11 +11,13 @@ import AppField from '@/components/common/AppField.vue'
 const props = defineProps<{
   open: boolean
   model?: AppEntry | null
+  existing?: AppEntry[]
 }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
 
 const busy = ref(false)
 const error = ref('')
+const fieldErrors = reactive<Record<string, string>>({})
 
 const form = reactive({
   name: '',
@@ -30,6 +33,7 @@ watch(
   (open) => {
     if (!open) return
     error.value = ''
+    Object.keys(fieldErrors).forEach((k) => delete fieldErrors[k])
     const m = props.model
     form.name = m?.name ?? ''
     form.desc = m?.desc ?? ''
@@ -40,33 +44,49 @@ watch(
   },
 )
 
-function lines(value: string): string[] {
-  return value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+// 批量粘贴解析（C11）：切分 → 去重 → 区分合法/非法
+const rawDomains = computed(() => splitTokens(form.domains))
+const rawSubnets = computed(() => splitTokens(form.subnets))
+const validDomains = computed(() => dedupe(rawDomains.value.filter((t) => isFQDN(t))))
+const validSubnets = computed(() => dedupe(rawSubnets.value.filter((t) => isCIDR(t))))
+const invalidDomains = computed(() => dedupe(rawDomains.value.filter((t) => !isFQDN(t))))
+const invalidSubnets = computed(() => dedupe(rawSubnets.value.filter((t) => !isCIDR(t))))
+const dupDomains = computed(() => rawDomains.value.length - dedupe(rawDomains.value).length)
+const dupSubnets = computed(() => rawSubnets.value.length - dedupe(rawSubnets.value).length)
+
+function validate(): boolean {
+  Object.keys(fieldErrors).forEach((k) => delete fieldErrors[k])
+  const name = form.name.trim()
+  if (!name) fieldErrors.name = '名称必填'
+  else {
+    const dup = (props.existing ?? []).find(
+      (a) => a.name.toLowerCase() === name.toLowerCase() && a.id !== props.model?.id,
+    )
+    if (dup) fieldErrors.name = `名称「${name}」已存在`
+  }
+  if (!validDomains.value.length && !validSubnets.value.length) {
+    fieldErrors.domains = '域名与网段至少填写一项有效值'
+  }
+  if (invalidDomains.value.length) {
+    fieldErrors.domains = `存在 ${invalidDomains.value.length} 条非法域名，请先修正或删除`
+  }
+  if (invalidSubnets.value.length) {
+    fieldErrors.subnets = `存在 ${invalidSubnets.value.length} 条非法网段，请先修正或删除`
+  }
+  return Object.keys(fieldErrors).length === 0
 }
 
 async function submit() {
   error.value = ''
-  if (!form.name.trim()) {
-    error.value = '名称必填'
-    return
-  }
-  const domains = lines(form.domains)
-  const subnets = lines(form.subnets)
-  if (!domains.length && !subnets.length) {
-    error.value = '域名与网段至少填写一项'
-    return
-  }
+  if (!validate()) return
   busy.value = true
   const payload: Partial<AppEntry> = {
     name: form.name.trim(),
     desc: form.desc.trim(),
     kind: form.kind,
     category: form.category.trim(),
-    domains,
-    subnets,
+    domains: validDomains.value,
+    subnets: validSubnets.value,
   }
   try {
     if (props.model?.id) {
@@ -88,11 +108,11 @@ async function submit() {
   <AppModal
     :open="open"
     :title="model?.id ? '编辑应用条目' : '新建应用条目'"
-    :width="520"
+    :width="560"
     @close="emit('close')"
   >
-    <form class="app-form" @submit.prevent="submit">
-      <AppField label="名称" required>
+    <form class="app-form" novalidate @submit.prevent="submit">
+      <AppField label="名称" required :error="fieldErrors.name">
         <input v-model="form.name" maxlength="64" placeholder="例如 Netflix" />
       </AppField>
 
@@ -107,12 +127,32 @@ async function submit() {
         <input v-model="form.category" placeholder="video / social / gaming" />
       </AppField>
 
-      <AppField label="域名（每行一个）">
+      <AppField
+        label="域名（支持批量粘贴：换行 / 逗号 / 空格分隔）"
+        :error="fieldErrors.domains"
+        :hint="`有效 ${validDomains.length} 条${dupDomains ? `，已去重 ${dupDomains} 条` : ''}`"
+      >
         <textarea v-model="form.domains" rows="4" placeholder="netflix.com&#10;nflxvideo.net" />
+        <div v-if="invalidDomains.length" class="invalid-block">
+          <span class="invalid-title">非法域名（不影响保存，但会被忽略前请先修正）：</span>
+          <div class="chips">
+            <span v-for="d in invalidDomains" :key="d" class="chip invalid">{{ d }}</span>
+          </div>
+        </div>
       </AppField>
 
-      <AppField label="网段（每行一个 CIDR）">
+      <AppField
+        label="网段（每行一个 CIDR，支持批量粘贴）"
+        :error="fieldErrors.subnets"
+        :hint="`有效 ${validSubnets.length} 条${dupSubnets ? `，已去重 ${dupSubnets} 条` : ''}`"
+      >
         <textarea v-model="form.subnets" rows="3" placeholder="203.0.113.0/24" />
+        <div v-if="invalidSubnets.length" class="invalid-block">
+          <span class="invalid-title">非法网段：</span>
+          <div class="chips">
+            <span v-for="s in invalidSubnets" :key="s" class="chip invalid">{{ s }}</span>
+          </div>
+        </div>
       </AppField>
 
       <AppField label="备注（可选）">
@@ -128,3 +168,37 @@ async function submit() {
     </form>
   </AppModal>
 </template>
+
+<style scoped>
+.invalid-block {
+  margin-top: 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.invalid-title {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.chip.invalid {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+  text-decoration: line-through;
+}
+</style>

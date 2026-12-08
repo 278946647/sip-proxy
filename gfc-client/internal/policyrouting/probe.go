@@ -273,6 +273,18 @@ func policyMatches(p Policy, src string, dstIP net.IP, domain string, resolved [
 }
 
 func systemDefault(dstIP net.IP, snap Snapshot, env Env) ProbeHop {
+	switch NormalizeDefaultAction(env.DefaultAction) {
+	case DefaultActionDirect:
+		return ProbeHop{
+			Layer: LayerSystem, ID: "user_default", Name: "默认直连（反向模式）", Action: ActionDirect, Matched: true,
+			Reason: "默认方向=直连（反向模式）：未命中用户策略 → 直连，不进入系统 catch-all",
+		}
+	case DefaultActionProxy:
+		return ProbeHop{
+			Layer: LayerSystem, ID: "user_default", Name: "默认全部代理", Action: ActionProxy, Matched: true,
+			Reason: "默认方向=全部代理：未命中用户策略 → 打标进代理",
+		}
+	}
 	if dstIP != nil && ipInList(dstIP, snap.ExtConst) {
 		return ProbeHop{
 			Layer: LayerSystem, ID: "ext_const", Name: "ext_const", Action: ActionProxy, Matched: true,

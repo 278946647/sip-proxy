@@ -11,15 +11,24 @@ import (
 	"time"
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
+	"github.com/278946647/sip-proxy/gfc-client/internal/platform"
 )
 
 const (
-	OverlayNFTFile  = "user-overlay.nft"
-	OverlayBakFile  = "user-overlay.nft.bak"
-	OverlaySHFile   = "user-overlay.sh"
-	OverlayMetaFile = "overlay-meta.json"
-	DataplaneOK     = "nft usr_* overlay 已应用；精确域名经 unbound:53，通配经 UDP/53 嗅探写入 usr_dom_*；proxy 复用 0x2023→2022→gfctun。"
+	OverlayNFTFile     = "user-overlay.nft"
+	OverlayBakFile     = "user-overlay.nft.bak"
+	OverlaySHFile      = "user-overlay.sh"
+	OverlayMetaFile    = "overlay-meta.json"
+	DataplaneOK        = "nft usr_* overlay 已应用；精确域名经 unbound:53，通配经 UDP/53 嗅探写入 usr_dom_*；proxy 复用 0x2023→2022→gfctun。"
+	DataplaneOKOpenWrt = "nft usr_* overlay 已应用；域名经 dnsmasq:53→unbound:5353 按 DNS TTL 写入 usr_dom_*，apply 种子与 UDP/53 嗅探过渡兜底；proxy 复用 0x2023→2022→gfctun。"
 )
+
+func dataplaneOK() string {
+	if platform.IsOpenWrt() {
+		return DataplaneOKOpenWrt
+	}
+	return DataplaneOK
+}
 
 func (s *Service) overlayPath() string {
 	return filepath.Join(s.cfg.Paths.Etc, DirName, OverlayNFTFile)
@@ -57,6 +66,11 @@ func (s *Service) ApplyDataplane(groups []Group, policies []Policy, env Env) err
 	}
 	mark = normalizeMark(mark)
 
+	// GeoIP groups carry country codes; expand them into merged CIDRs before
+	// touching nft. Missing caches are downloaded best-effort; failures only
+	// warn (empty set) and never abort the apply.
+	expanded, geoipWarn := ExpandGeoIPMembers(s.cfg, groups, true)
+	groups = expanded
 	gm := groupMap(groups)
 	needed := collectNeededGroups(policies, gm)
 
@@ -101,6 +115,11 @@ func (s *Service) ApplyDataplane(groups []Group, policies []Policy, env Env) err
 		return err
 	}
 	domainMapFileMu.Unlock()
+	if platform.IsOpenWrt() {
+		if err := syncDnsmasqNFTSet(needed); err != nil {
+			return err
+		}
+	}
 	NotifySnoopReload()
 
 	script, err := buildOverlayChainNFT(groups, policies, env, lan, wan, mark)
@@ -133,9 +152,12 @@ func (s *Service) ApplyDataplane(groups []Group, policies []Policy, env Env) err
 		}
 		return fmt.Errorf("nft apply 失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
-	note := DataplaneOK
+	note := dataplaneOK()
 	if domainWarn > 0 {
-		note = fmt.Sprintf("%s；警告：%d 个域名经 unbound 未解析到 A 记录（usr_dom 可能不完整）", DataplaneOK, domainWarn)
+		note = fmt.Sprintf("%s；警告：%d 个域名经 unbound 未解析到 A 记录（usr_dom 可能不完整）", note, domainWarn)
+	}
+	if len(geoipWarn) > 0 {
+		note = fmt.Sprintf("%s；警告：%s", note, strings.Join(geoipWarn, "；"))
 	}
 	writeOverlayMeta(s.overlayMetaPath(), true, note)
 	return nil
@@ -180,8 +202,8 @@ func buildReloadShell(groups []Group, resolved map[string][]string, nftPath stri
 		}
 		b.WriteString(fmt.Sprintf("nft list set inet gfc %s >/dev/null 2>&1 || nft -f - <<'SET'\n%s\nSET\n", name, create))
 		b.WriteString(fmt.Sprintf("nft flush set inet gfc %s\n", name))
-		if len(elems) > 0 {
-			b.WriteString(fmt.Sprintf("nft -f - <<'ELEM'\nadd element inet gfc %s { %s }\nELEM\n", name, strings.Join(elems, ", ")))
+		for _, chunk := range chunkStrings(elems, setElementBatch) {
+			b.WriteString(fmt.Sprintf("nft -f - <<'ELEM'\nadd element inet gfc %s { %s }\nELEM\n", name, strings.Join(chunk, ", ")))
 		}
 	}
 	b.WriteString(fmt.Sprintf("nft -f %q\n", nftPath))
@@ -212,13 +234,38 @@ func syncUserSet(g Group, elems []string) error {
 	if len(elems) == 0 {
 		return nil
 	}
-	line := fmt.Sprintf("add element inet gfc %s { %s }\n", name, strings.Join(elems, ", "))
-	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(line)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("add element %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+	// GeoIP sets can hold tens of thousands of CIDRs; add them in batches so a
+	// single nft command line stays bounded.
+	for _, chunk := range chunkStrings(elems, setElementBatch) {
+		line := fmt.Sprintf("add element inet gfc %s { %s }\n", name, strings.Join(chunk, ", "))
+		cmd := exec.Command("nft", "-f", "-")
+		cmd.Stdin = strings.NewReader(line)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("add element %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+		}
 	}
 	return nil
+}
+
+// setElementBatch bounds how many set elements go into one nft invocation.
+const setElementBatch = 4000
+
+func chunkStrings(in []string, size int) [][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	if size < 1 {
+		size = len(in)
+	}
+	out := make([][]string, 0, (len(in)+size-1)/size)
+	for start := 0; start < len(in); start += size {
+		end := start + size
+		if end > len(in) {
+			end = len(in)
+		}
+		out = append(out, in[start:end])
+	}
+	return out
 }
 
 func flushUserOverlayChains() error {
@@ -295,7 +342,7 @@ func setNameFor(g Group) string {
 	switch g.Kind {
 	case KindSrcCIDR:
 		return SetPrefixSrc + id
-	case KindDstCIDR:
+	case KindDstCIDR, KindGeoIP:
 		return SetPrefixDst + id
 	case KindDomain:
 		return SetPrefixDom + id
@@ -356,6 +403,19 @@ func buildOverlayChainNFT(groups []Group, policies []Policy, env Env, lan, wan, 
 			))
 		}
 		b.WriteString(fmt.Sprintf("add rule inet gfc output_user_overlay %s %s comment %q\n", match, action, comment+" out"))
+	}
+
+	// Tail default rule: affects only traffic that passed the safety rails and
+	// matched no user policy. "system" leaves gfc-routing.sh defaults untouched.
+	switch NormalizeDefaultAction(env.DefaultAction) {
+	case DefaultActionDirect:
+		comment := sanitizeComment("user default direct (reverse mode)")
+		b.WriteString(fmt.Sprintf("add rule inet gfc prerouting_user_overlay %s comment %q\n", actionExpr(ActionDirect, mark), comment))
+		b.WriteString(fmt.Sprintf("add rule inet gfc output_user_overlay %s comment %q\n", actionExpr(ActionDirect, mark), comment))
+	case DefaultActionProxy:
+		comment := sanitizeComment("user default proxy all")
+		b.WriteString(fmt.Sprintf("add rule inet gfc prerouting_user_overlay %s comment %q\n", actionExpr(ActionProxy, mark), comment))
+		b.WriteString(fmt.Sprintf("add rule inet gfc output_user_overlay %s comment %q\n", actionExpr(ActionProxy, mark), comment))
 	}
 	return b.String(), nil
 }
@@ -449,7 +509,7 @@ func readOverlayMeta(path string) (applied bool, note string) {
 	note, _ = m["note"].(string)
 	if note == "" {
 		if applied {
-			note = DataplaneOK
+			note = dataplaneOK()
 		} else {
 			note = DataplanePending
 		}

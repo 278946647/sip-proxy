@@ -11,24 +11,42 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/278946647/sip-proxy/gfc-client/internal/platform"
 )
 
 const (
-	DomainMapFile     = "domain-map.json"
-	UnboundDNSAddr    = "127.0.0.1:53"
-	resolveTimeout    = 4 * time.Second
-	ResolveViaUnbound = "unbound:53"
-	ResolveViaSnoop   = "dns-snoop"
-	ResolveWildcard   = "wildcard"
-	minSnoopTTL       = 60 * time.Second
-	maxSnoopTTL       = time.Hour
+	DomainMapFile            = "domain-map.json"
+	UnboundDNSAddr           = "127.0.0.1:53"
+	OpenWrtUnboundDNSAddr    = "127.0.0.1:5353"
+	resolveTimeout           = 4 * time.Second
+	ResolveViaUnbound        = "unbound:53"
+	ResolveViaUnboundOpenWrt = "unbound:5353"
+	ResolveViaSnoop          = "dns-snoop"
+	ResolveWildcard          = "wildcard"
+	minSnoopTTL              = 60 * time.Second
+	maxSnoopTTL              = time.Hour
 )
 
 var domainMapFileMu sync.Mutex
 
-// DomainMap is FQDN → IPs: exact names via unbound:53; wildcards via UDP/53 snoop.
+func unboundDNSAddr() string {
+	if platform.IsOpenWrt() {
+		return OpenWrtUnboundDNSAddr
+	}
+	return UnboundDNSAddr
+}
+
+func resolveViaUnboundSource() string {
+	if platform.IsOpenWrt() {
+		return ResolveViaUnboundOpenWrt
+	}
+	return ResolveViaUnbound
+}
+
+// DomainMap is FQDN → IPs: apply seeds via unbound; wildcards via UDP/53 snoop.
 type DomainMap struct {
-	Resolver  string                    `json:"resolver"` // unbound:53
+	Resolver  string                    `json:"resolver"` // unbound:5353 on OpenWrt; unbound:53 elsewhere
 	Snoop     string                    `json:"snoop,omitempty"`
 	UpdatedAt string                    `json:"updated_at"`
 	Groups    map[string]DomainGroupMap `json:"groups"`
@@ -46,7 +64,7 @@ type DomainGroupMap struct {
 type DomainResolveEntry struct {
 	IPs    []string `json:"ips"`
 	Error  string   `json:"error,omitempty"`
-	Source string   `json:"source"` // unbound:53 | wildcard
+	Source string   `json:"source"` // unbound:5353 | unbound:53 | wildcard
 }
 
 type LearnedDomain struct {
@@ -72,7 +90,7 @@ func loadDomainMapFile(path string) DomainMap {
 }
 
 func loadDomainMapFileLocked(path string) DomainMap {
-	empty := DomainMap{Resolver: ResolveViaUnbound, Groups: map[string]DomainGroupMap{}}
+	empty := DomainMap{Resolver: resolveViaUnboundSource(), Groups: map[string]DomainGroupMap{}}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return empty
@@ -85,7 +103,7 @@ func loadDomainMapFileLocked(path string) DomainMap {
 		m.Groups = map[string]DomainGroupMap{}
 	}
 	if m.Resolver == "" {
-		m.Resolver = ResolveViaUnbound
+		m.Resolver = resolveViaUnboundSource()
 	}
 	return m
 }
@@ -101,7 +119,7 @@ func saveDomainMapFileLocked(path string, m DomainMap) error {
 		return err
 	}
 	m.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	m.Resolver = ResolveViaUnbound
+	m.Resolver = resolveViaUnboundSource()
 	if m.Snoop == "" {
 		m.Snoop = "udp/53"
 	}
@@ -152,7 +170,7 @@ func keepLearned(g Group, prev DomainGroupMap, now time.Time) []LearnedDomain {
 // buildDomainMap resolves exact FQDNs via unbound and merges unexpired snoop-learned IPs.
 func buildDomainMap(groups []Group, prev DomainMap) (DomainMap, map[string][]string, error) {
 	out := DomainMap{
-		Resolver: ResolveViaUnbound,
+		Resolver: resolveViaUnboundSource(),
 		Snoop:    "udp/53",
 		Groups:   map[string]DomainGroupMap{},
 	}
@@ -185,7 +203,7 @@ func buildDomainMap(groups []Group, prev DomainMap) (DomainMap, map[string][]str
 				continue
 			}
 			got, err := resolveViaUnbound(dom)
-			de := DomainResolveEntry{Source: ResolveViaUnbound, IPs: got}
+			de := DomainResolveEntry{Source: resolveViaUnboundSource(), IPs: got}
 			if err != nil {
 				de.Error = err.Error()
 			}
@@ -255,7 +273,7 @@ func recordSnoopHit(etc, groupID, setName, qname, pattern string, ips []string, 
 	_ = saveDomainMapFileLocked(path, m)
 }
 
-// resolveViaUnbound asks 127.0.0.1:53 so CN/intl split matches LAN clients.
+// resolveViaUnbound asks unbound directly (OpenWrt :5353; other platforms :53).
 // Does not change unbound.conf; does not use the OS default recursive path.
 func resolveViaUnbound(domain string) ([]string, error) {
 	domain = strings.TrimSpace(strings.TrimSuffix(strings.ToLower(domain), "."))
@@ -269,7 +287,7 @@ func resolveViaUnbound(domain string) ([]string, error) {
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			d := net.Dialer{Timeout: resolveTimeout}
-			return d.DialContext(ctx, "udp", UnboundDNSAddr)
+			return d.DialContext(ctx, "udp", unboundDNSAddr())
 		},
 	}
 	ips, err := r.LookupIP(ctx, "ip4", domain)

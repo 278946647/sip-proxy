@@ -17,6 +17,8 @@ func normalizeMembers(kind string, raw []string) ([]string, error) {
 			switch kind {
 			case KindSrcCIDR, KindDstCIDR:
 				val, err = normalizeIPOrCIDR(token)
+			case KindGeoIP:
+				val, err = normalizeCountryCode(token)
 			case KindDomain:
 				val, err = normalizeFQDN(token)
 			default:
@@ -70,6 +72,19 @@ func normalizeIPOrCIDR(token string) (string, error) {
 		return "", fmt.Errorf("无效地址 %q（仅 IPv4 或 CIDR）", token)
 	}
 	return ip.To4().String(), nil
+}
+
+func normalizeCountryCode(token string) (string, error) {
+	cc := strings.ToLower(strings.TrimSpace(token))
+	if len(cc) != 2 {
+		return "", fmt.Errorf("GeoIP 国家码须为 2 位 ISO 代码: %q", token)
+	}
+	for _, r := range cc {
+		if r < 'a' || r > 'z' {
+			return "", fmt.Errorf("GeoIP 国家码只能包含字母: %q", token)
+		}
+	}
+	return cc, nil
 }
 
 func canonDomain(token string) string {
@@ -300,7 +315,7 @@ func nftSetName(kind, id string) string {
 	switch kind {
 	case KindSrcCIDR:
 		return SetPrefixSrc + id
-	case KindDstCIDR:
+	case KindDstCIDR, KindGeoIP:
 		return SetPrefixDst + id
 	case KindDomain:
 		return SetPrefixDom + id

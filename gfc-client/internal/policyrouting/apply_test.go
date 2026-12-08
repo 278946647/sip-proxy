@@ -84,3 +84,31 @@ func TestBuildReloadShell(t *testing.T) {
 		t.Fatalf("sh=%s", sh)
 	}
 }
+
+func TestOpenWrtUnboundDNSAddr(t *testing.T) {
+	t.Setenv("GFC_PLATFORM", "immortalwrt")
+	if got := unboundDNSAddr(); got != OpenWrtUnboundDNSAddr {
+		t.Fatalf("addr=%s", got)
+	}
+	if got := resolveViaUnboundSource(); got != ResolveViaUnboundOpenWrt {
+		t.Fatalf("source=%s", got)
+	}
+}
+
+func TestRenderDnsmasqNFTSet(t *testing.T) {
+	got := renderDnsmasqNFTSet([]Group{
+		{ID: "src", Kind: KindSrcCIDR, Members: []string{"192.168.68.10"}},
+		{ID: "dom-1", Kind: KindDomain, Members: []string{"www.example.com", "*.example.org"}},
+	})
+	for _, want := range []string{
+		"nftset=/www.example.com/4#inet#gfc#usr_dom_dom_1",
+		"nftset=/example.org/4#inet#gfc#usr_dom_dom_1",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "usr_src_") || strings.Contains(got, "*.") {
+		t.Fatalf("unexpected dnsmasq config:\n%s", got)
+	}
+}
