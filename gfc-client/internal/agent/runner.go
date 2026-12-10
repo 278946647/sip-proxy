@@ -1,4 +1,4 @@
-package agent
+﻿package agent
 
 import (
 	"encoding/json"
@@ -18,7 +18,7 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/linecode"
 	"github.com/278946647/sip-proxy/gfc-client/internal/metrics"
 	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
-	"github.com/278946647/sip-proxy/gfc-client/internal/payload"
+	payloadutil "github.com/278946647/sip-proxy/gfc-client/internal/payload"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
 	"github.com/278946647/sip-proxy/gfc-client/internal/reversessh"
 	"github.com/278946647/sip-proxy/gfc-client/internal/stats"
@@ -269,11 +269,11 @@ func (r *Runner) tick() {
 	// B: 版本校验。formatVersion / configSchemaVersion 由控制平台下发，
 	// 低于盒子支持的版本时拒绝 apply（平台回退了或盒子需要升级）。
 	// 新版本字段缺失（老平台）仍然兼容。
-	if ok, msg := payload.ValidateVersion(payload2); !ok {
+	if ok, msg := payloadutil.ValidateVersion(payload2); !ok {
 		fmt.Printf("reconcile version check FAILED: %s\n", msg)
 		fmt.Printf("  agent min format=%s schema=%d, platform format=%q schema=%d\n",
-			payload.MinFormatVersion, payload.MinConfigSchemaVersion,
-			payload.FormatVersion(payload2), payload.ConfigSchemaVersion(payload2))
+			payloadutil.MinFormatVersion, payloadutil.MinConfigSchemaVersion,
+			payloadutil.FormatVersion(payload2), payloadutil.ConfigSchemaVersion(payload2))
 		// 拒绝 apply，不 AckConfig，也不更新 AppliedVersion
 		// 但继续后续的 heartbeat 等逻辑，下次 tick 再拉
 		return
@@ -330,7 +330,7 @@ func (r *Runner) syncNode(payload map[string]any) {
 }
 
 func (r *Runner) configMatches(p map[string]any) bool {
-	if payload.IsDirect(p) {
+	if payloadutil.IsDirect(p) {
 		return r.engine.IsDirectMode()
 	}
 	if r.engine.IsDirectMode() {
@@ -343,7 +343,7 @@ func (r *Runner) configMatches(p map[string]any) bool {
 	if fmt.Sprint(old["proxyMode"]) != fmt.Sprint(p["proxyMode"]) {
 		return false
 	}
-	if payload.RoutingMode(old) != payload.RoutingMode(p) {
+	if payloadutil.RoutingMode(old) != payloadutil.RoutingMode(p) {
 		return false
 	}
 	return r.currentSingboxMatches(p)
@@ -359,8 +359,8 @@ func (r *Runner) reconcileRoutingScheme(cpPayload map[string]any, cpVersion, app
 	if local == nil {
 		return
 	}
-	localMode := payload.RoutingMode(local)
-	cpMode := payload.RoutingMode(cpPayload)
+	localMode := payloadutil.RoutingMode(local)
+	cpMode := payloadutil.RoutingMode(cpPayload)
 	if localMode == cpMode {
 		return
 	}
@@ -591,3 +591,4 @@ func (r *Runner) syncPlatformObjects(client *controlplane.Client) error {
 	}
 	return nil
 }
+
