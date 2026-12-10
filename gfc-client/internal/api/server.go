@@ -127,7 +127,8 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	// P3: mirror legacy objects.json into policyrouting groups at startup so
 	// the unified object model is populated. objects.json is left untouched
 	// (sing-box still consumes it until P6). Failure is non-fatal.
-	if oc, gc, err := policyrouting.MigrateLegacyObjects(policyrouting.NewStore(cfg), s.objs); err != nil {
+	prStore := policyrouting.NewStore(cfg)
+	if oc, gc, err := policyrouting.MigrateLegacyObjects(prStore, s.objs); err != nil {
 		log.Printf("policyrouting: legacy import failed: %v", err)
 	} else {
 		if oc > 0 {
@@ -136,6 +137,13 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 		if gc > 0 {
 			log.Printf("policyrouting: imported %d legacy object groups", gc)
 		}
+	}
+	// 内置应用库 seed：新盒子开箱即可在「应用库」里选 Netflix/Telegram 等。
+	// 只补缺不覆盖，失败不影响启动。
+	if n, err := policyrouting.SeedBuiltinApps(prStore); err != nil {
+		log.Printf("policyrouting: seed builtin apps failed: %v", err)
+	} else if n > 0 {
+		log.Printf("policyrouting: seeded %d builtin apps", n)
 	}
 
 	// 线路丢包/延迟后台采集（30s 周期，可开关），写入 24h 健康窗口供丢包观测图消费。

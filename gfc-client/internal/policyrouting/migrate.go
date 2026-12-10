@@ -11,6 +11,7 @@ import (
 const (
 	SourceManual       = "manual"
 	SourceLegacyImport = "legacy_import"
+	SourceBuiltin      = "builtin"
 	legacyIDPrefix     = "imp_"
 )
 
@@ -32,6 +33,11 @@ func MigrateLegacyObjects(st *Store, objs *objects.Manager) (objectsCount int, g
 		}
 		imported := make([]Object, 0, len(addrs))
 		for _, a := range addrs {
+			// 平台对象由 SyncPlatformObjects 负责 mirror（Source=platform），
+			// 不走旧版导入，避免同 ID 重复。
+			if a.Platform {
+				continue
+			}
 			if o, ok := objectFromLegacyAddress(a); ok {
 				imported = append(imported, o)
 			}
@@ -61,6 +67,9 @@ func MigrateLegacyApps(st *Store, objs *objects.Manager) (int, error) {
 	}
 	imported := make([]App, 0, len(apps))
 	for _, a := range apps {
+		if a.Platform {
+			continue // 平台应用由 SyncPlatformObjects 负责，避免重复
+		}
 		app := App{
 			ID:          a.ID,
 			Name:        strings.TrimSpace(a.Name),
@@ -194,7 +203,7 @@ func ImportLegacyObjects(st *Store, objs *objects.Manager) (int, error) {
 
 	// 1. Standalone addresses (not members of any legacy group).
 	for _, a := range addrs {
-		if memberOf[a.ID] {
+		if a.Platform || memberOf[a.ID] {
 			continue
 		}
 		id := legacyIDPrefix + "addr_" + a.ID
@@ -219,6 +228,9 @@ func ImportLegacyObjects(st *Store, objs *objects.Manager) (int, error) {
 	// 2. Legacy address groups: expand members, split mixed CIDR/domain into
 	//    two groups (dst_cidr + domain) when both are present.
 	for _, lg := range legacyGroups {
+		if lg.Platform {
+			continue // 平台组由 SyncPlatformObjects 负责，避免同名/同 ID 重复
+		}
 		var cidrs, doms []string
 		for _, mid := range lg.MemberIDs {
 			a, ok := addrMap[mid]
@@ -247,6 +259,9 @@ func ImportLegacyObjects(st *Store, objs *objects.Manager) (int, error) {
 
 	// 3. Apps: domains → domain group, subnets → dst_cidr group.
 	for _, app := range apps {
+		if app.Platform {
+			continue // 平台应用由 SyncPlatformObjects 负责，避免同名重复
+		}
 		desc := legacyDesc("app:"+app.Kind, app.ID, app.Category)
 		if len(app.Domains) > 0 {
 			addImported(Group{ID: legacyIDPrefix + "app_dom_" + app.ID, Name: app.Name, Kind: KindDomain, Members: app.Domains, Description: desc, LegacyID: app.ID})
