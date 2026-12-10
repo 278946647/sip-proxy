@@ -18,6 +18,7 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/linecode"
 	"github.com/278946647/sip-proxy/gfc-client/internal/metrics"
 	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
+	"github.com/278946647/sip-proxy/gfc-client/internal/policyrouting"
 	payloadutil "github.com/278946647/sip-proxy/gfc-client/internal/payload"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
 	"github.com/278946647/sip-proxy/gfc-client/internal/reversessh"
@@ -38,6 +39,8 @@ type Runner struct {
 	objectsStore         *objects.Store
 	lastPlatformSync     time.Time
 	platformSyncInterval time.Duration
+	platformApplyPending bool // platform 对象已 mirror 到 policyrouting store 但 nft apply 未确认成功
+	lastPlatformApplyAttempt time.Time
 }
 
 func NewRunner(cfg *config.Config, st *store.Store) *Runner {
@@ -66,6 +69,11 @@ func (r *Runner) Run() {
 		fmt.Printf("bootstrap dataplane failed: %s\n", msg)
 	} else {
 		fmt.Printf("bootstrap dataplane: %s\n", msg)
+	}
+	// 启动时若 policyrouting store 已含 platform 条目但 nft 可能未生效
+	// （上次 apply 失败 / 二进制升级），标记 pending 让首次 tick 补 apply.
+	if r.policyroutingHasPlatformEntries() {
+		r.platformApplyPending = true
 	}
 	ticker := time.NewTicker(time.Duration(r.cfg.PollSeconds) * time.Second)
 	defer ticker.Stop()
@@ -264,6 +272,11 @@ func (r *Runner) tick() {
 	// 启用的对象组 (IP/域名/App/GeoIP)，合并进本地 objects store.
 	if err := r.syncPlatformObjects(client); err != nil {
 		fmt.Printf("sync platform objects: %v\n", err)
+	}
+	// 节流外重试：若 platform 对象已 mirror 到 policyrouting store 但 nft
+	// apply 尚未成功（常见于启动时 gfc-routing 表还没就绪），每个 tick 重试.
+	if r.platformApplyPending && time.Since(r.lastPlatformApplyAttempt) > 10*time.Second {
+		r.tryApplyPlatformDataplane()
 	}
 
 	// B: 版本校验。formatVersion / configSchemaVersion 由控制平台下发，
@@ -589,6 +602,65 @@ func (r *Runner) syncPlatformObjects(client *controlplane.Client) error {
 	} else {
 		fmt.Printf("platform objects synced: %d groups (no change)\n", len(groups))
 	}
+
+	// Mirror platform objects into the policyrouting store (Source=platform).
+	// Cheap (two small JSON reads); run every sync window so the policyrouting
+	// copy stays in sync even when the unified store didn't change this round.
+	prStore := policyrouting.NewStore(r.cfg)
+	prChanged, err := policyrouting.SyncPlatformObjects(prStore, r.objectsStore)
+	if err != nil {
+		fmt.Printf("sync platform objects to policyrouting: %v\n", err)
+	} else if prChanged {
+		fmt.Printf("platform objects mirrored to policyrouting store\n")
+	}
+	if changed || prChanged {
+		r.platformApplyPending = true
+	}
 	return nil
+}
+
+// tryApplyPlatformDataplane applies the policyrouting store (which now
+// contains Source=platform entries) to the nft dataplane. Called every tick
+// while platformApplyPending; clears the flag on success so a startup race
+// (gfc-routing table not ready yet) self-heals within a few seconds.
+func (r *Runner) tryApplyPlatformDataplane() {
+	r.lastPlatformApplyAttempt = time.Now()
+	svc := policyrouting.NewService(r.cfg, r.policyRoutingEnv)
+	res, err := svc.Apply(policyrouting.ApplyInput{})
+	// Apply 把数据面失败放在 res.DataplaneNote 里并返回 nil error，
+	// 所以必须同时检查 err 和 DataplaneApplied；未生效则保持 pending 重试.
+	if err != nil || !res.DataplaneApplied {
+		fmt.Printf("apply platform objects to nft not applied (retry in 10s): %s err=%v\n", res.DataplaneNote, err)
+		return
+	}
+	r.platformApplyPending = false
+	fmt.Printf("platform objects applied to nft: %s\n", res.DataplaneNote)
+}
+
+// policyroutingHasPlatformEntries reports whether the policyrouting store
+// already contains Source=platform entries (mirrored on a previous run).
+func (r *Runner) policyroutingHasPlatformEntries() bool {
+	prStore := policyrouting.NewStore(r.cfg)
+	if objs, err := prStore.LoadObjects(); err == nil {
+		for _, o := range objs {
+			if o.Source == policyrouting.SourcePlatform {
+				return true
+			}
+		}
+	}
+	if apps, err := prStore.LoadApps(); err == nil {
+		for _, a := range apps {
+			if a.Source == policyrouting.SourcePlatform {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *Runner) policyRoutingEnv() policyrouting.Env {
+	env := policyrouting.DefaultEnv()
+	env.ProxyMode = proxymode.LiveMode(r.cfg)
+	return env
 }
 

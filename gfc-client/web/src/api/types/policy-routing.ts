@@ -45,9 +45,10 @@ export interface PRGroup {
   description?: string
   ref_count?: number
   // "" | "manual" = user-created; "legacy_import" = mirrored from objects.json
-  // at startup. Imported groups are read-only here — edit the source object in
-  // 「对象管理」 and it will be re-imported on restart.
-  source?: 'manual' | 'legacy_import'
+  // at startup; "platform" = mirrored from control-plane subscription.
+  // Imported / platform groups are read-only here — edit the source object in
+  // 「对象管理」 and it will be re-imported on restart / next sync.
+  source?: 'manual' | 'legacy_import' | 'platform'
   legacy_id?: string
 }
 

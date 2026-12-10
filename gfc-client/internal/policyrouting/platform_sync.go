@@ -1,0 +1,231 @@
+package policyrouting
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
+)
+
+// SourcePlatform marks objects/apps mirrored from the control-plane object
+// directory. SyncPlatformObjects only replaces entries carrying this source;
+// manual and legacy_import entries are preserved.
+const SourcePlatform = "platform"
+
+// SyncPlatformObjects mirrors platform-managed objects (Platform=true) from
+// the unified objects store into the policyrouting store, so a subsequent
+// Apply materializes them into nft. Only Source=platform entries are replaced;
+// manual / legacy_import entries survive. Returns changed=true when the
+// policyrouting store was modified (caller should then Apply).
+func SyncPlatformObjects(st *Store, objStore *objects.Store) (changed bool, err error) {
+	if st == nil || objStore == nil {
+		return false, nil
+	}
+	addrs, objGroups, apps, err := objStore.LoadAll()
+	if err != nil {
+		return false, err
+	}
+
+	// --- objects (ip / domain / geoip) ---
+	var platObjs []Object
+	for _, a := range addrs {
+		if !a.Platform {
+			continue
+		}
+		if o, ok := objectFromPlatformAddress(a); ok {
+			platObjs = append(platObjs, o)
+		}
+	}
+	existing, err := st.LoadObjects()
+	if err != nil {
+		return false, err
+	}
+	kept := make([]Object, 0, len(existing))
+	for _, o := range existing {
+		if o.Source != SourcePlatform {
+			kept = append(kept, o)
+		}
+	}
+	mergedObjs := append(kept, platObjs...)
+	if !jsonEqual(existing, mergedObjs) {
+		if err := st.SaveObjects(mergedObjs); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	// --- apps ---
+	var platApps []App
+	for _, a := range apps {
+		if !a.Platform {
+			continue
+		}
+		if app := appFromPlatformEntry(a); app != nil {
+			platApps = append(platApps, *app)
+		}
+	}
+	existingApps, err := st.LoadApps()
+	if err != nil {
+		return false, err
+	}
+	keptApps := make([]App, 0, len(existingApps))
+	for _, a := range existingApps {
+		if a.Source != SourcePlatform {
+			keptApps = append(keptApps, a)
+		}
+	}
+	mergedApps := append(keptApps, platApps...)
+	if !jsonEqual(existingApps, mergedApps) {
+		if err := st.SaveApps(mergedApps); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	// --- groups ---
+	// 把平台 AddressGroup 镜像成 policyrouting Group，MemberIDs 指向已 mirror
+	// 的 platform Object。ip→dst_cidr / domain→domain / geoip→geoip，app 走
+	// MatchAppID 不建组。这样盒子本地 web 的对象库与策略页能看到并手动引用
+	// 整个平台组；用户引用后 Apply 即展开到 nft。
+	addrByID := make(map[string]objects.Address, len(addrs))
+	for _, a := range addrs {
+		addrByID[a.ID] = a
+	}
+	platObjIDs := make(map[string]struct{}, len(platObjs))
+	for _, o := range platObjs {
+		platObjIDs[o.ID] = struct{}{}
+	}
+	var platGroups []Group
+	for _, lg := range objGroups {
+		if !lg.Platform || len(lg.MemberIDs) == 0 {
+			continue
+		}
+		kind := ""
+		for _, mid := range lg.MemberIDs {
+			a, ok := addrByID[mid]
+			if !ok {
+				continue
+			}
+			switch a.Kind {
+			case objects.KindSubnet, objects.KindRange:
+				kind = KindDstCIDR
+			case objects.KindFQDN:
+				kind = KindDomain
+			case objects.KindGeoIP:
+				kind = KindGeoIP
+			}
+			if kind != "" {
+				break
+			}
+		}
+		if kind == "" {
+			continue
+		}
+		memberIDs := make([]string, 0, len(lg.MemberIDs))
+		for _, mid := range lg.MemberIDs {
+			if _, ok := platObjIDs[mid]; ok {
+				memberIDs = append(memberIDs, mid)
+			}
+		}
+		if len(memberIDs) == 0 {
+			continue
+		}
+		platGroups = append(platGroups, Group{
+			ID:          lg.ID,
+			Name:        strings.TrimSpace(lg.Name),
+			Kind:        kind,
+			MemberIDs:   memberIDs,
+			Description: strings.TrimSpace(lg.Desc),
+			Source:      SourcePlatform,
+		})
+	}
+	existingGroups, policies, err := st.LoadAll()
+	if err != nil {
+		return changed, err
+	}
+	keptGroups := make([]Group, 0, len(existingGroups))
+	for _, g := range existingGroups {
+		// 移除平台组：Source=platform，或 ID 前缀 platform_grp_（防止前端
+		// 保存时把 source 误丢成 manual 后无法刷新，造成同 ID 重复）。
+		if g.Source == SourcePlatform || strings.HasPrefix(g.ID, "platform_grp_") {
+			continue
+		}
+		keptGroups = append(keptGroups, g)
+	}
+	mergedGroups := append(keptGroups, platGroups...)
+	if !jsonEqual(existingGroups, mergedGroups) {
+		if err := st.SaveAll(mergedGroups, policies); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// objectFromPlatformAddress converts a platform objects.Address into a
+// policyrouting Object. Mirrors objectFromLegacyAddress but tags Source=platform.
+func objectFromPlatformAddress(a objects.Address) (Object, bool) {
+	o := Object{
+		ID:          a.ID,
+		Name:        strings.TrimSpace(a.Name),
+		Description: strings.TrimSpace(a.Desc),
+		Source:      SourcePlatform,
+	}
+	if o.ID == "" || o.Name == "" {
+		return Object{}, false
+	}
+	switch a.Kind {
+	case objects.KindSubnet:
+		v := strings.TrimSpace(a.CIDR)
+		if v == "" || !strings.Contains(v, "/") {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeSubnet, v
+	case objects.KindRange:
+		s, e := strings.TrimSpace(a.StartIP), strings.TrimSpace(a.EndIP)
+		if s == "" || e == "" {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeRange, s+"-"+e
+	case objects.KindFQDN:
+		v := strings.TrimSpace(a.Domain)
+		if v == "" {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeFQDN, v
+	case objects.KindGeoIP:
+		v := strings.ToLower(strings.TrimSpace(a.CountryCode))
+		if len(v) != 2 {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeCountry, v
+	default:
+		return Object{}, false
+	}
+	return o, true
+}
+
+// appFromPlatformEntry converts a platform objects.AppEntry into a policyrouting App.
+func appFromPlatformEntry(a objects.AppEntry) *App {
+	name := strings.TrimSpace(a.Name)
+	if a.ID == "" || name == "" {
+		return nil
+	}
+	return &App{
+		ID:          a.ID,
+		Name:        name,
+		Category:    strings.TrimSpace(a.Category),
+		Description: strings.TrimSpace(a.Desc),
+		Domains:     append([]string{}, a.Domains...),
+		Subnets:     append([]string{}, a.Subnets...),
+		Source:      SourcePlatform,
+	}
+}
+
+// jsonEqual compares two values by their canonical JSON encoding. Used for
+// cheap change detection before an atomic store write.
+func jsonEqual(a, b any) bool {
+	ra, _ := json.Marshal(a)
+	rb, _ := json.Marshal(b)
+	return string(ra) == string(rb)
+}

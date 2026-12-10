@@ -473,7 +473,9 @@ func (s *Store) SyncPlatformGroups(groups []PlatformObjectGroup) (changed bool, 
 	// 2. 用平台数据重建平台条目
 	var platAddrs []Address
 	var platApps []AppEntry
+	var platGroups []AddressGroup
 	for _, g := range groups {
+		var memberIDs []string
 		switch g.GroupType {
 		case "ip":
 			for _, it := range g.Items {
@@ -481,13 +483,15 @@ func (s *Store) SyncPlatformGroups(groups []PlatformObjectGroup) (changed bool, 
 				if !ok || strings.TrimSpace(cidr) == "" {
 					continue
 				}
-				platAddrs = append(platAddrs, Address{
-					Base:    Base{ID: platformAddrID(g.ID, cidr), Name: g.Name + "/" + cidr, Desc: platformDesc(g)},
-					Kind:    KindSubnet,
-					CIDR:    strings.TrimSpace(cidr),
-					Action:  "proxy",
+				a := Address{
+					Base:     Base{ID: platformAddrID(g.ID, cidr), Name: g.Name + "/" + cidr, Desc: platformDesc(g)},
+					Kind:     KindSubnet,
+					CIDR:     strings.TrimSpace(cidr),
+					Action:   "proxy",
 					Platform: true,
-				})
+				}
+				platAddrs = append(platAddrs, a)
+				memberIDs = append(memberIDs, a.ID)
 			}
 		case "domain":
 			for _, it := range g.Items {
@@ -495,13 +499,15 @@ func (s *Store) SyncPlatformGroups(groups []PlatformObjectGroup) (changed bool, 
 				if !ok || strings.TrimSpace(dom) == "" {
 					continue
 				}
-				platAddrs = append(platAddrs, Address{
-					Base:    Base{ID: platformAddrID(g.ID, dom), Name: g.Name + "/" + dom, Desc: platformDesc(g)},
-					Kind:    KindFQDN,
-					Domain:  strings.TrimSpace(dom),
-					Action:  "proxy",
+				a := Address{
+					Base:     Base{ID: platformAddrID(g.ID, dom), Name: g.Name + "/" + dom, Desc: platformDesc(g)},
+					Kind:     KindFQDN,
+					Domain:   strings.TrimSpace(dom),
+					Action:   "proxy",
 					Platform: true,
-				})
+				}
+				platAddrs = append(platAddrs, a)
+				memberIDs = append(memberIDs, a.ID)
 			}
 		case "geoip":
 			for _, it := range g.Items {
@@ -509,29 +515,42 @@ func (s *Store) SyncPlatformGroups(groups []PlatformObjectGroup) (changed bool, 
 				if !ok || len(strings.TrimSpace(cc)) != 2 {
 					continue
 				}
-				platAddrs = append(platAddrs, Address{
+				a := Address{
 					Base:        Base{ID: platformAddrID(g.ID, cc), Name: g.Name + "/" + cc, Desc: platformDesc(g)},
 					Kind:        KindGeoIP,
 					CountryCode: strings.ToUpper(strings.TrimSpace(cc)),
 					Action:      "proxy",
 					Platform:    true,
-				})
+				}
+				platAddrs = append(platAddrs, a)
+				memberIDs = append(memberIDs, a.ID)
 			}
 		case "app":
 			app := buildPlatformApp(g)
 			if app != nil {
 				platApps = append(platApps, *app)
 			}
+			// app 走 MatchAppID，不生成 AddressGroup
+			continue
 		case "geosite":
 			// geosite 标签 (如 "category-ads-all") 由 singbox render 直接消费，
 			// 不走本地 Address/AppEntry 体系。暂时跳过；后续可在
 			// render/singbox 中增加 geosite 动态源支持。
+			continue
+		}
+		if len(memberIDs) > 0 {
+			platGroups = append(platGroups, AddressGroup{
+				Base:      Base{ID: platformGroupID(g.ID), Name: g.Name, Desc: platformDesc(g)},
+				MemberIDs: memberIDs,
+				Action:    "proxy",
+				Platform:  true,
+			})
 		}
 	}
 
 	// 3. 合并（本地 + 平台）
 	mergedAddrs := append(localAddrs, platAddrs...)
-	mergedGroups := localGroups // 平台暂不下发 AddressGroup
+	mergedGroups := append(localGroups, platGroups...)
 	mergedApps := append(localApps, platApps...)
 
 	// 4. 变更检测 (简单: 数量 + 内容 hash 对比)
@@ -588,6 +607,12 @@ func platformAddrID(groupID int, item string) string {
 	// 稳定 ID: platform_{groupID}_{item_hash}
 	h := platformItemHash(item)
 	return fmt.Sprintf("platform_%d_%s", groupID, h)
+}
+
+func platformGroupID(groupID int) string {
+	// 稳定 ID: platform_grp_{groupID}；policyrouting mirror 时复用同一 ID，
+	// 并以前缀 platform_grp_ 识别平台组（即使 source 被前端误丢也能刷新）。
+	return fmt.Sprintf("platform_grp_%d", groupID)
 }
 
 func platformItemHash(s string) string {

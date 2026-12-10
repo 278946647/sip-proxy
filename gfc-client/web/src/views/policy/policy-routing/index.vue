@@ -135,7 +135,7 @@ function normGroup(r: Record<string, unknown>): PRGroup {
     members: asArray(r.members).map((x) => textValue(x, '')).filter(Boolean),
     description: textValue(r.description, ''),
     ref_count: Number(r.ref_count) || 0,
-    source: r.source === 'legacy_import' ? 'legacy_import' : r.source === 'manual' ? 'manual' : undefined,
+    source: r.source === 'legacy_import' || r.source === 'manual' || r.source === 'platform' ? r.source : undefined,
     legacy_id: textValue(r.legacy_id, ''),
   }
 }
