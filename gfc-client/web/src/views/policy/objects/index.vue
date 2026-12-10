@@ -408,6 +408,8 @@ onMounted(loadAll)
               {{ a.name }}
               <div v-if="a.description" class="sub">{{ a.description }}</div>
               <span v-if="a.source === 'legacy_import'" class="badge">旧版导入</span>
+              <span v-else-if="a.source === 'builtin'" class="badge builtin">内置</span>
+              <span v-else-if="a.source === 'platform'" class="badge platform">平台</span>
             </td>
             <td data-label="分类">{{ a.category || '—' }}</td>
             <td data-label="域名" class="mono small">
@@ -512,6 +514,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--panel) 94%, var(--brand) 6
   display: inline-block; margin-top: 3px; padding: 1px 7px; border-radius: 9px;
   font-size: 10px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn);
 }
+.badge.builtin { background: color-mix(in srgb, var(--brand) 12%, transparent); color: var(--brand); }
+.badge.platform { background: color-mix(in srgb, #0ea5e9 12%, transparent); color: #0284c7; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip {
   font-size: 11px; padding: 2px 8px; border-radius: 999px;
