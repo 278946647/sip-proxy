@@ -105,6 +105,66 @@ func defaultDomesticForwardConf() string {
 	return conf
 }
 
+// Counts 读取 unbound 实际生效的配置，统计分流规模（供策略总览展示）。
+//   - domestic：cn.unbound.conf 中 forward-zone 数 + 自定义国内转发条目；
+//   - block：gfc-block.list 拦截域名条数；
+//   - upstreams：主配置默认 forward-zone(".") 的 forward-addr 数量。
+func (m *Manager) Counts() map[string]int {
+	p := m.paths()
+	return map[string]int{
+		"domestic": countLinePrefix(p["cn"], "forward-zone:") + len(m.loadEntries(SnippetDomesticForward)),
+		"block":    len(m.loadEntries(SnippetBlock)),
+		"upstreams": countDefaultForwardAddrs(p["main"]),
+	}
+}
+
+func (m *Manager) loadEntries(kind string) []Entry {
+	b, err := os.ReadFile(m.listPath(kind))
+	if err != nil {
+		return nil
+	}
+	entries, err := ParseDSL(kind, string(b))
+	if err != nil {
+		return nil
+	}
+	return entries
+}
+
+func countLinePrefix(path, prefix string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// countDefaultForwardAddrs 统计主配置中 name: "." 的 forward-zone 的上游数量。
+func countDefaultForwardAddrs(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, inZone, isDefault := 0, false, false
+	for _, line := range strings.Split(string(b), "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(t, "forward-zone:"):
+			inZone, isDefault = true, false
+		case inZone && strings.HasPrefix(t, "name:") && strings.Contains(t, `"."`):
+			isDefault = true
+		case inZone && isDefault && strings.HasPrefix(t, "forward-addr:"):
+			n++
+		}
+	}
+	return n
+}
+
 func (m *Manager) Status() map[string]any {
 	p := m.paths()
 	check := m.CheckConfig()

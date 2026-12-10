@@ -111,7 +111,7 @@ onMounted(load)
       </div>
       <div class="status-item">
         <span class="label">DNS 分流</span>
-        <strong>国内 {{ dns?.domestic ?? 0 }} · 国际 {{ dns?.international ?? 0 }} · 拦截 {{ dns?.block ?? 0 }}</strong>
+        <strong>国内 {{ dns?.domestic ?? 0 }} · 上游 {{ dns?.international ?? 0 }} · 拦截 {{ dns?.block ?? 0 }}</strong>
       </div>
       <div class="status-item">
         <span class="label">生成时间</span>
@@ -333,10 +333,10 @@ onMounted(load)
 
     <!-- DNS 分流 -->
     <section class="panel dns">
-      <div class="panel-head"><h3>DNS 分流</h3></div>
+      <div class="panel-head"><h3>DNS 分流</h3><span class="muted small">读取 unbound 实际配置</span></div>
       <div class="dns-grid">
         <div><span>国内域名</span><strong>{{ dns?.domestic ?? 0 }}</strong></div>
-        <div><span>国际域名</span><strong>{{ dns?.international ?? 0 }}</strong></div>
+        <div><span>默认上游</span><strong>{{ dns?.international ?? 0 }}</strong></div>
         <div><span>拦截域名</span><strong>{{ dns?.block ?? 0 }}</strong></div>
       </div>
     </section>

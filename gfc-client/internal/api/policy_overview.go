@@ -117,20 +117,9 @@ func (s *Server) getPolicyOverview(c *gin.Context) {
 		})
 	}
 
-	dnsLists := map[string]any{}
-	if stats := s.dns.Stats(); stats != nil {
-		if lists, ok := stats["lists"].(map[string]any); ok {
-			dnsLists = lists
-		}
-	}
-	dnsCount := func(key string) int {
-		if row, ok := dnsLists[key].(map[string]any); ok {
-			if n, ok := row["count"].(int); ok {
-				return n
-			}
-		}
-		return 0
-	}
+	// DNS 统计直接读 unbound 实际生效配置（cn 转发域 / 拦截列表 / 默认上游），
+	// 不再使用旧的 dns-lists 文本（该盒子实际走 dnsmasq→unbound）。
+	dnsCounts := s.unboundMgr.Counts()
 
 	s.ok(c, gin.H{
 		"safety":       safety,
@@ -147,9 +136,10 @@ func (s *Server) getPolicyOverview(c *gin.Context) {
 			"dataplane_note":    sysRules.DataplaneNote,
 		},
 		"dns": gin.H{
-			"domestic":      dnsCount("china"),
-			"international": dnsCount("global"),
-			"block":         dnsCount("block"),
+			"domestic":      dnsCounts["domestic"],
+			"international": dnsCounts["upstreams"],
+			"block":         dnsCounts["block"],
+			"source":        "unbound",
 		},
 		"meta": gin.H{
 			"generated_at": time.Now().UTC().Format(time.RFC3339),
