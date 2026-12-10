@@ -1,5 +1,5 @@
 import { del, get, post, put } from './http'
-import type { Address, AddressGroup, AppEntry, PolicyEffective } from './types/objects'
+import type { Address, AddressGroup, AppEntry } from './types/objects'
 
 export const objectsApi = {
   // --- addresses ---
@@ -19,9 +19,4 @@ export const objectsApi = {
   createApp: (payload: Partial<AppEntry>) => post<AppEntry>('/objects/apps', payload),
   updateApp: (id: string, payload: Partial<AppEntry>) => put<AppEntry>(`/objects/apps/${id}`, payload),
   deleteApp: (id: string) => del<{ ok: boolean }>(`/objects/apps/${id}`),
-
-  // --- policy ---
-  applyPolicy: () => post<{ ok: boolean; message?: string }>('/policy/apply'),
-  auditPolicy: () => post<{ rules_json: string }>('/policy/audit'),
-  effectivePolicy: () => get<PolicyEffective>('/policy/effective'),
 }

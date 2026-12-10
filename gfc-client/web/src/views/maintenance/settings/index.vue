@@ -11,7 +11,6 @@ const error = ref('')
 const settings = ref<Record<string, unknown>>({})
 const form = ref({
   proxy_mode: 'gateway',
-  default_action: 'system',
   dns_domestic: '',
   dns_intl: '',
 	isp_port: '',
@@ -112,7 +111,6 @@ async function load() {
     if (res.ok) {
       settings.value = res.data
       form.value.proxy_mode = textValue(res.data.proxy_mode, 'gateway')
-      form.value.default_action = textValue(res.data.default_action, 'system')
       form.value.dns_domestic = textValue(res.data.dns_domestic, '')
       form.value.dns_intl = textValue(res.data.dns_intl, '')
       form.value.isp_port = textValue(res.data.isp_port, '')
@@ -133,18 +131,6 @@ async function load() {
   }
 }
 
-const actionLabels: Record<string, string> = {
-  system: '规则（国内直连、国际代理）',
-  proxy: '全局（所有未命中策略的流量走代理）',
-  direct: '直连（只有指定应用走代理）',
-}
-
-function setAction(action: 'system' | 'proxy' | 'direct') {
-  if (form.value.default_action === action) return
-  if (!window.confirm(`切换到「${actionLabels[action]}」，保存后立即生效。确定吗？`)) return
-  form.value.default_action = action
-}
-
 async function save() {
   saving.value = true
   message.value = ''
@@ -154,7 +140,6 @@ async function save() {
       confirm_timeout_sec: 120,
       dns_hijack: form.value.dns_hijack,
       dns_hijack_exclude_text: form.value.dns_hijack_exclude,
-      default_action: form.value.default_action,
       dns_domestic: form.value.dns_domestic,
       dns_intl: form.value.dns_intl,
     }
@@ -249,7 +234,7 @@ onUnmounted(() => {
 <template>
   <section class="page">
     <header class="page-head">
-      <div><h2>系统设置</h2><p>管理部署形态、分流模式、DNS、设备时间与 sing-box 日志级别。模式切换仅设备 Web 可写，须确认，超时回滚。</p></div>
+      <div><h2>系统设置</h2><p>管理部署形态、DNS、设备时间与 sing-box 日志级别。默认动作请在「策略 → 策略路由」页设置；模式切换仅设备 Web 可写，须确认，超时回滚。</p></div>
       <button :disabled="loading" @click="load">刷新</button>
     </header>
     <div class="card">
@@ -290,17 +275,9 @@ onUnmounted(() => {
       <label class="row"><input type="checkbox" v-model="form.dns_hijack" /> DNS 劫持（三种模式共用；关后 unbound 不停）</label>
       <label>不劫持目的<textarea v-model="form.dns_hijack_exclude" rows="2" placeholder="内网权威 DNS IPv4，每行一个" /></label>
       <div class="action-switch">
-        <span class="switch-label">分流模式</span>
-        <div class="seg">
-          <button type="button" :class="{ active: form.default_action === 'system' }" @click="setAction('system')">规则</button>
-          <button type="button" :class="{ active: form.default_action === 'proxy' }" @click="setAction('proxy')">全局</button>
-          <button type="button" :class="{ active: form.default_action === 'direct' }" @click="setAction('direct')">直连</button>
-        </div>
+        <span class="switch-label">默认动作</span>
+        <span class="hint">已迁移至「策略 → 策略路由」页统一设置</span>
       </div>
-      <p class="hint">
-        <b>规则</b>：国内直连、国际走代理；<b>全局</b>：除 bypass 与内网外全部走代理；
-        <b>直连</b>：默认直连，只有策略指定的应用/域名走代理。
-      </p>
       <label>国内 DNS<input v-model="form.dns_domestic" placeholder="例如 223.5.5.5" /></label>
       <label>国际 DNS<input v-model="form.dns_intl" placeholder="例如 1.1.1.1" /></label>
       <div v-if="pending" class="pending">

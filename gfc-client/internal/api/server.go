@@ -344,9 +344,7 @@ func (s *Server) buildRouter(mode string) *gin.Engine {
 
 		v1.GET("/rules", s.listRules)
 		v1.POST("/rules/update", s.updateRules)
-		v1.GET("/routing", s.getRouting)
-		v1.PUT("/routing", s.setRouting)
-		v1.POST("/routing", s.setRouting)
+		v1.GET("/routing", s.getRouting) // 只读诊断；分流已由策略路由默认动作接管
 
 		v1.GET("/services", s.getServices)
 		v1.POST("/services/:name/restart", s.restartService)
@@ -429,9 +427,8 @@ func (s *Server) buildRouter(mode string) *gin.Engine {
 		v1.POST("/objects/apps", s.createApp)
 		v1.PUT("/objects/apps/:id", s.updateApp)
 		v1.DELETE("/objects/apps/:id", s.deleteApp)
-		v1.POST("/policy/apply", s.applyPolicy)
-		v1.POST("/policy/audit", s.auditPolicy)
-		v1.GET("/policy/effective", s.effectivePolicy)
+		// 旧 sing-box 策略预览/应用接口已随 nft-only 收敛下线；
+		// 策略生效统一走 /policy-routing/apply。
 		v1.POST("/auth/login", s.login)
 		v1.GET("/auth/status", s.authStatus)
 		v1.POST("/auth/change-password", s.changePassword)
@@ -952,37 +949,6 @@ func (s *Server) updateRules(c *gin.Context) {
 func (s *Server) getRouting(c *gin.Context) {
 	sb := singbox.NewRenderer(s.cfg)
 	s.ok(c, map[string]any{"mode": sb.RoutingMode(), "rules_available": s.rules.Available()})
-}
-
-func (s *Server) setRouting(c *gin.Context) {
-	var body struct {
-		Mode string `json:"mode"`
-	}
-	if err := c.BindJSON(&body); err != nil {
-		s.fail(c, 400, err.Error())
-		return
-	}
-	s.ok(c, s.applyRoutingModeChange(body.Mode))
-}
-
-func (s *Server) applyRoutingModeChange(rawMode string) map[string]any {
-	mode := payload.NormalizeRoutingMode(rawMode)
-	_ = s.store.UpdateSettings(map[string]any{"routing_mode": mode})
-	if err := s.engine.SetRoutingMode(mode); err != nil {
-		return map[string]any{"mode": mode, "apply": false, "message": err.Error(), "synced": false}
-	}
-	syncErr := cpsync.SyncRuntime(s.cfg, s.store, cpsync.Runtime{RoutingScheme: mode})
-	ok, msg := s.engine.ReloadRoutingPolicy()
-	result := map[string]any{
-		"mode":    mode,
-		"apply":   ok,
-		"message": msg,
-		"synced":  syncErr == nil,
-	}
-	if syncErr != nil {
-		result["sync_error"] = syncErr.Error()
-	}
-	return result
 }
 
 func (s *Server) getServices(c *gin.Context) {
@@ -2242,39 +2208,4 @@ func (s *Server) deleteApp(c *gin.Context) {
 	s.ok(c, gin.H{"ok": true})
 }
 
-// --- Policy apply / audit ---
-
-func (s *Server) applyPolicy(c *gin.Context) {
-	s.dpMu.Lock()
-	defer s.dpMu.Unlock()
-	ok, msg := s.engine.ReapplyLocal(true)
-	if !ok {
-		s.fail(c, 500, msg)
-		return
-	}
-	s.ok(c, gin.H{"ok": true, "message": msg})
-}
-
-func (s *Server) auditPolicy(c *gin.Context) {
-	rendered, err := s.objs.AuditRules()
-	if err != nil {
-		s.fail(c, 500, err.Error())
-		return
-	}
-	s.ok(c, gin.H{"rules_json": rendered})
-}
-
-func (s *Server) effectivePolicy(c *gin.Context) {
-	addrs, groups, apps, err := s.objs.Store().LoadAll()
-	if err != nil {
-		s.fail(c, 500, err.Error())
-		return
-	}
-	rules := s.objs.AllForRender()
-	s.ok(c, gin.H{
-		"address_count": len(addrs),
-		"group_count":   len(groups),
-		"app_count":     len(apps),
-		"rules":         rules,
-	})
-}
+// --- Policy apply / audit（旧 sing-box 链路，已下线） ---

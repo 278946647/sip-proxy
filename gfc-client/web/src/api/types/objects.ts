@@ -39,17 +39,3 @@ export interface AppEntry {
   subnets: string[]
 }
 
-/** Mirrors internal/objects.RenderRule JSON (note capitalised Action). */
-export interface RenderRule {
-  Action?: string
-  domain_suffix?: string[]
-  ip_cidr?: string[]
-  geoip?: string[]
-}
-
-export interface PolicyEffective {
-  address_count: number
-  group_count: number
-  app_count: number
-  rules: RenderRule[]
-}
