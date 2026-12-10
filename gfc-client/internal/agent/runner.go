@@ -1,10 +1,13 @@
 ﻿package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +41,10 @@ type Runner struct {
 	lastRevSSHMsg        string
 	objectsStore         *objects.Store
 	lastPlatformSync     time.Time
-	platformSyncInterval time.Duration
+	platformSyncInterval time.Duration // 兜底全量拉取间隔（默认 5m）
+	lastPlatformMeta     time.Time
+	platformMetaInterval time.Duration // 订阅指纹轮询间隔（默认 15s）
+	platformMetaVersion  string        // 上次已同步的订阅指纹
 	platformApplyPending bool // platform 对象已 mirror 到 policyrouting store 但 nft apply 未确认成功
 	lastPlatformApplyAttempt time.Time
 }
@@ -47,6 +53,10 @@ func NewRunner(cfg *config.Config, st *store.Store) *Runner {
 	engine := dataplane.New(cfg)
 	objStore := objects.NewStore(cfg)
 	_ = objStore.Ensure()
+	metaInterval := envDuration("GFC_PLATFORM_META_INTERVAL", 15*time.Second)
+	if v := strings.TrimSpace(os.Getenv("GFC_PLATFORM_META_INTERVAL")); strings.EqualFold(v, "off") {
+		metaInterval = 0 // 关闭指纹轮询，退回 5 分钟全量拉取（应急开关）
+	}
 	return &Runner{
 		cfg:                  cfg,
 		store:                st,
@@ -54,7 +64,8 @@ func NewRunner(cfg *config.Config, st *store.Store) *Runner {
 		activation:           activation.New(cfg, st, engine),
 		revSSH:               reversessh.New(cfg),
 		objectsStore:         objStore,
-		platformSyncInterval: 5 * time.Minute,
+		platformSyncInterval: envDuration("GFC_PLATFORM_SYNC_INTERVAL", 5*time.Minute),
+		platformMetaInterval: metaInterval,
 	}
 }
 
@@ -268,8 +279,8 @@ func (r *Runner) tick() {
 	}
 	payload2 := bundle.Payload
 
-	// C2: 对象目录中心订阅同步 (节流 5 分钟) — 盒子从控制平台拉取
-	// 启用的对象组 (IP/域名/App/GeoIP)，合并进本地 objects store.
+	// C2: 对象目录中心订阅同步 — 每 15s 探测订阅指纹，变化即拉取；
+	// 5 分钟兜底全量。拉取后合并进本地 objects store 并触发 reapply.
 	if err := r.syncPlatformObjects(client); err != nil {
 		fmt.Printf("sync platform objects: %v\n", err)
 	}
@@ -458,6 +469,37 @@ func (r *Runner) resolveServers(payload map[string]any) []string {
 	return r.envServers()
 }
 
+// objectGroupsFingerprint 与控制平台 /clients/me/object-groups/meta 使用同一
+// 算法：sha256(按 id 升序的 "id:version" 逗号串) 取前 16 位。
+func objectGroupsFingerprint(groups []controlplane.ObjectGroup) string {
+	sorted := append([]controlplane.ObjectGroup{}, groups...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	parts := make([]string, 0, len(sorted))
+	for _, g := range sorted {
+		parts = append(parts, fmt.Sprintf("%d:%d", g.ID, g.Version))
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, ",")))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// envDuration 读取环境变量覆盖时长，支持 "30"（秒）或 "30s"/"2m" 形式。
+func envDuration(key string, def time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		if n > 0 {
+			return time.Duration(n) * time.Second
+		}
+		return def
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	return def
+}
+
 func (r *Runner) envServers() []string {
 	var urls []string
 	for _, key := range []string{"SERVER_URL", "SERVER_URL_FALLBACK"} {
@@ -571,11 +613,27 @@ func isPlaceholderDeviceName(name string) bool {
 }
 
 // syncPlatformObjects 从控制平台拉取启用的对象组并合并进本地 store.
-// 节流: 每 platformSyncInterval 才真正请求一次；过于频繁的 tick 跳过.
+// 双节流：
+//   - 每个 tick 最多每 platformMetaInterval(默认15s) 查一次订阅指纹（极轻量）；
+//     指纹变化 → 立即全量拉取，平台改订阅后十几秒内盒子即可感知；
+//   - 无论指纹如何，每 platformSyncInterval(默认5m) 兜底全量拉一次，
+//     防止指纹接口异常时长期不同步。
+//
 // changed=true 时返回 err=nil，调用方可考虑 reapply 以让 dataplane 生效.
 func (r *Runner) syncPlatformObjects(client *controlplane.Client) error {
-	if time.Since(r.lastPlatformSync) < r.platformSyncInterval {
-		return nil // 节流跳过
+	needPull := r.lastPlatformSync.IsZero() || time.Since(r.lastPlatformSync) >= r.platformSyncInterval
+	metaVersion := ""
+	if r.platformMetaInterval > 0 && !needPull && time.Since(r.lastPlatformMeta) >= r.platformMetaInterval {
+		r.lastPlatformMeta = time.Now()
+		if v, err := client.ObjectGroupsVersion(); err == nil {
+			metaVersion = v
+			if v != r.platformMetaVersion {
+				needPull = true
+			}
+		}
+	}
+	if !needPull {
+		return nil // 指纹未变且未到兜底周期，跳过
 	}
 	groups, err := client.PullObjectGroups()
 	if err != nil {
@@ -597,6 +655,12 @@ func (r *Runner) syncPlatformObjects(client *controlplane.Client) error {
 		return fmt.Errorf("SyncPlatformGroups: %w", err)
 	}
 	r.lastPlatformSync = time.Now()
+	if metaVersion != "" {
+		r.platformMetaVersion = metaVersion
+	} else {
+		// 兜底拉取时没有指纹，用全量结果本地计算指纹（算法与平台一致）。
+		r.platformMetaVersion = objectGroupsFingerprint(groups)
+	}
 	if changed {
 		fmt.Printf("platform objects synced: %d groups → local store changed\n", len(groups))
 	} else {

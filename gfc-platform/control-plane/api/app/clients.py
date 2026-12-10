@@ -632,6 +632,42 @@ async def client_config_ack(
     return {"ok": True}
 
 
+@router.get("/me/object-groups/meta")
+async def client_object_groups_meta(
+    session: AsyncSession = Depends(get_session),
+    authorization: str | None = Header(default=None),
+) -> dict[str, str]:
+    """仅返回订阅指纹，供盒子高频轮询（默认 15s）。
+
+    指纹 = sha256(排序后的 "id:version" 列表)，订阅变更、组版本变更、组被
+    禁用/删除都会改变它。盒子只在指纹变化时才拉取完整对象组，避免高频
+    全量传输。
+    """
+    import hashlib
+    import json as _json
+
+    from .models import ObjectGroup
+
+    device = await _auth_client(session, authorization)
+    raw = getattr(device, "subscribed_object_group_ids", None) or ""
+    try:
+        ids = [int(i) for i in _json.loads(raw)] if raw else []
+    except (ValueError, TypeError, _json.JSONDecodeError):
+        ids = []
+    if not ids:
+        return {"version": hashlib.sha256(b"").hexdigest()[:16]}
+
+    rows = (await session.execute(
+        select(ObjectGroup.id, ObjectGroup.version).where(
+            ObjectGroup.id.in_(ids),
+            ObjectGroup.is_enabled == True,  # noqa: E712
+        )
+    )).all()
+    pairs = sorted((int(r[0]), int(r[1] or 0)) for r in rows)
+    base = ",".join(f"{i}:{v}" for i, v in pairs)
+    return {"version": hashlib.sha256(base.encode()).hexdigest()[:16]}
+
+
 @router.get("/me/object-groups")
 async def client_object_groups(
     session: AsyncSession = Depends(get_session),

@@ -194,6 +194,18 @@ func (c *Client) PullObjectGroups() ([]ObjectGroup, error) {
 	return out, nil
 }
 
+// ObjectGroupsVersion 返回平台侧订阅指纹（不含对象组明细），用于高频轮询判断
+// 订阅是否变化；仅在变化时再调用 PullObjectGroups 拉全量。
+func (c *Client) ObjectGroupsVersion() (string, error) {
+	var out struct {
+		Version string `json:"version"`
+	}
+	if err := c.requestJSON("GET", "/clients/me/object-groups/meta", nil, true, &out); err != nil {
+		return "", err
+	}
+	return out.Version, nil
+}
+
 func (c *Client) AckConfig(version, status, message string) error {
 	body := map[string]any{
 		"version": version,
