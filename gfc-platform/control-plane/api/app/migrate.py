@@ -493,6 +493,38 @@ def _migrate_sync(sync_conn: Connection) -> None:
             )
         )
 
+    # --- ObjectGroup (platform object directory for client subscription) ---
+    if not _table_exists(sync_conn, "object_groups"):
+        sync_conn.execute(
+            text(
+                """
+                CREATE TABLE object_groups (
+                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    name VARCHAR(128) NOT NULL UNIQUE,
+                    group_type VARCHAR(16) NOT NULL,
+                    description VARCHAR(512),
+                    items_json TEXT DEFAULT '[]',
+                    version INTEGER DEFAULT 1,
+                    is_enabled BOOLEAN DEFAULT 1,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                )
+                """
+            )
+        )
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_object_groups_type "
+                "ON object_groups(group_type)"
+            )
+        )
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_object_groups_enabled "
+                "ON object_groups(is_enabled)"
+            )
+        )
+
 
 async def migrate_sqlite(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:

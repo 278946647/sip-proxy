@@ -251,6 +251,20 @@ func (r *Runner) tick() {
 		return
 	}
 	payload2 := bundle.Payload
+
+	// B: 版本校验。formatVersion / configSchemaVersion 由控制平台下发，
+	// 低于盒子支持的版本时拒绝 apply（平台回退了或盒子需要升级）。
+	// 新版本字段缺失（老平台）仍然兼容。
+	if ok, msg := payload.ValidateVersion(payload2); !ok {
+		fmt.Printf("reconcile version check FAILED: %s\n", msg)
+		fmt.Printf("  agent min format=%s schema=%d, platform format=%q schema=%d\n",
+			payload.MinFormatVersion, payload.MinConfigSchemaVersion,
+			payload.FormatVersion(payload2), payload.ConfigSchemaVersion(payload2))
+		// 拒绝 apply，不 AckConfig，也不更新 AppliedVersion
+		// 但继续后续的 heartbeat 等逻辑，下次 tick 再拉
+		return
+	}
+
 	r.applyPlatformDeviceName(payload2)
 	r.mergePayloadProxyMode(payload2)
 	r.reconcileRoutingScheme(payload2, bundle.Version, state.AppliedVersion)

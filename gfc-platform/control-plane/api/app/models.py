@@ -318,6 +318,42 @@ class ConfigBundle(Base):
     node: Mapped["Node"] = relationship()
 
 
+class ObjectGroup(Base):
+    """Platform-maintained object group (static catalog for client subscription).
+
+    group_type: ip       — CIDR 列表 (e.g. "192.168.0.0/16", "10.0.0.0/8")
+                domain   — FQDN 域名列表 (e.g. "www.google.com", "*.github.com")
+                app      — 应用组 (e.g. GitHub, OneDrive, Telegram); items 内可混合 ip/domain
+                geosite  — GeoSite 分类 (e.g. "category-github")
+                geoip    — GeoIP 国家码 (e.g. "CN", "US")
+    items_json: JSON string. 格式取决于 group_type:
+        ip     — ["192.168.0.0/16", "10.0.0.0/8"]
+        domain — ["www.google.com", "*.github.com"]
+        app    — [{"type": "ip", "value": "140.82.114.0/24"},
+                  {"type": "domain", "value": "github.com"}]
+        geosite/geoip — 空 (盒子侧按码自动查本地缓存)
+    version: 每次编辑自动递增，盒子据此判断是否需要重新拉取
+    """
+
+    __tablename__ = "object_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    group_type: Mapped[str] = mapped_column(String(16), index=True)
+    description: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    items_json: Mapped[str] = mapped_column(Text, default="[]")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
+    )
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: dt.datetime.now(dt.timezone.utc),
+        onupdate=lambda: dt.datetime.now(dt.timezone.utc),
+    )
+
+
 class AlertEvent(Base):
     __tablename__ = "alert_events"
 
