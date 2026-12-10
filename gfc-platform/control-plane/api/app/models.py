@@ -184,6 +184,9 @@ class ClientDevice(Base):
     )
     proxy_mode: Mapped[str] = mapped_column(String(32), default="gateway")
     routing_scheme: Mapped[str] = mapped_column(String(32), default="split")
+    # Quick-hit config payload version. Matches ConfigBundle.version for last generated client payload.
+    # None on first activate; set on every successful /clients/me/config response.
+    current_config_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # auto = first activate / placeholder → TID; admin = platform rename is authoritative
     name_source: Mapped[str] = mapped_column(String(16), default="auto")
     # Set on unbind; cleared when admin assigns/rebinds a line. Blocks code re-activate.
@@ -292,10 +295,20 @@ class ReleasedReversePort(Base):
 
 
 class ConfigBundle(Base):
+    """Generated config payload cache.
+
+    scope: "node"  — per forwarding node (node_id populated, device_id NULL)
+           "device" — per client device (device_id populated, node_id points to line's node)
+    """
+
     __tablename__ = "config_bundles"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"))
+    scope: Mapped[str] = mapped_column(String(16), default="node", index=True)
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("client_devices.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     version: Mapped[str] = mapped_column(String(64), index=True)
     payload_json: Mapped[str] = mapped_column(String)
     created_at: Mapped[dt.datetime] = mapped_column(

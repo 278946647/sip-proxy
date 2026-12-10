@@ -277,7 +277,7 @@ async def pull_config(
                 return ConfigBundleOut(version=version, payload=cached)
 
     payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    session.add(ConfigBundle(node_id=node.id, version=version, payload_json=payload_json))
+    session.add(ConfigBundle(node_id=node.id, scope="node", version=version, payload_json=payload_json))
     node.current_config_version = version
     session.add(node)
     await session.commit()

@@ -580,6 +580,13 @@ async def client_config(
     )
     version = client_payload_version(payload)
 
+    # Fast-hit: if the device has already seen this exact version, skip bundle query.
+    if device.current_config_version == version:
+        # Still record heartbeat side-effects (proxy_mode, etc.)
+        session.add(device)
+        await session.commit()
+        return ConfigBundleOut(version=version, payload=payload)
+
     # Persist generated Hy2 secrets / node TLS if ensure_* filled them.
     session.add(line)
     session.add(line.node)
@@ -588,7 +595,12 @@ async def client_config(
     bundle = (
         await session.execute(
             select(ConfigBundle)
-            .where(ConfigBundle.node_id == line.node_id, ConfigBundle.version == version)
+            .where(
+                ConfigBundle.node_id == line.node_id,
+                ConfigBundle.scope == "device",
+                ConfigBundle.device_id == device.id,
+                ConfigBundle.version == version,
+            )
             .limit(1)
         )
     ).scalars().first()
@@ -596,11 +608,16 @@ async def client_config(
         session.add(
             ConfigBundle(
                 node_id=line.node_id,
+                scope="device",
+                device_id=device.id,
                 version=version,
                 payload_json=json.dumps(payload, ensure_ascii=False),
             )
         )
-        await session.commit()
+
+    device.current_config_version = version
+    session.add(device)
+    await session.commit()
 
     return ConfigBundleOut(version=version, payload=payload)
 

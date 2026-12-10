@@ -1,9 +1,21 @@
-"""Client device config bundle builder."""
+"""Client device config bundle builder.
+
+Schema contract:
+- configSchemaVersion: 顶层字段版本号；盒子 reconcile 据此做 schema 兼容迁移。
+  所有 payload（无论 transport）必须显式携带。
+- formatVersion: 盒子 reconcile 比对 payload 是否需要全量重建的格式版本。
+  同一 formatVersion 内字段新增为向后兼容；变更 formatVersion 表示破坏性升级。
+"""
 from __future__ import annotations
 
 import hashlib
 import json
 from typing import Any
+
+# 当前盒子 payload schema 版本（所有 transport 统一）
+CLIENT_CONFIG_SCHEMA_VERSION = 3
+# 顶层格式版本（盒子 reconcile 比对此字段判断是否需要全量重建）
+CLIENT_FORMAT_VERSION = "1.0"
 
 from .awg_util import decrypt_secret, ensure_node_awg_config
 from .hy2_util import (
@@ -82,6 +94,9 @@ def build_client_disabled_payload(
         scheme = "split"
 
     return {
+        "formatVersion": CLIENT_FORMAT_VERSION,
+        "configSchemaVersion": CLIENT_CONFIG_SCHEMA_VERSION,
+        "transport": "reality",
         "deviceId": device.id,
         "deviceName": device.name,
         "lineId": device.line_id,
@@ -200,14 +215,21 @@ def build_client_payload(
     if transport == "awg":
         if not awg_peer:
             raise ValueError("awg line has no active AwgPeer")
-        payload["configSchemaVersion"] = 3
         payload["transport"] = "awg"
         payload["autoSwitch"] = False
         payload["manualSwitchTargets"] = ["reality"]
+        # minFirmwareVersion 仅 AWG 下发；reality/GRE 线路不走此字段。
         payload["minFirmwareVersion"] = (
             getattr(line, "min_firmware_version", None) or "2.1.0"
         )
         payload["awg"] = _build_awg_client_block(line, node, awg_peer)
+    else:
+        # reality/GRE 线路：不设置 minFirmwareVersion（盒子侧可通过 transport 字段判断）
+        payload["transport"] = transport if transport in ("reality", "gre") else "reality"
+
+    # 所有 payload 统一显式携带 schema + format version，供盒子 reconcile 比对。
+    payload.setdefault("configSchemaVersion", CLIENT_CONFIG_SCHEMA_VERSION)
+    payload.setdefault("formatVersion", CLIENT_FORMAT_VERSION)
     return payload
 
 

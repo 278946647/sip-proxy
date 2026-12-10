@@ -17,6 +17,11 @@ from .hy2_util import (
 )
 from .live_catalog import parse_line_platforms
 
+# 节点侧 configSchemaVersion（转发节点 server 配置）
+NODE_CONFIG_SCHEMA_VERSION = 2
+# 节点侧顶层格式版本（节点 agent reconcile 比对用）
+NODE_FORMAT_VERSION = "1.0"
+
 
 def _collect_line_cidrs(lines: list[Line]) -> list[str]:
     out: list[str] = []
@@ -268,7 +273,8 @@ def build_node_payload(
         pass  # persisted when line is created on control plane
 
     payload: dict[str, Any] = {
-        "configSchemaVersion": 2,
+        "formatVersion": NODE_FORMAT_VERSION,
+        "configSchemaVersion": NODE_CONFIG_SCHEMA_VERSION,
         "nodeId": node.id,
         "nodeName": node.name,
         "connectMode": connect_mode,

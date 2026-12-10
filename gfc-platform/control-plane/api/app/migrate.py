@@ -158,6 +158,9 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "last_upgrade_json": (
             "ALTER TABLE client_devices ADD COLUMN last_upgrade_json TEXT"
         ),
+        "current_config_version": (
+            "ALTER TABLE client_devices ADD COLUMN current_config_version VARCHAR(64)"
+        ),
     }
     if _table_exists(sync_conn, "client_devices"):
         existing = _cols(sync_conn, "client_devices")
@@ -470,6 +473,23 @@ def _migrate_sync(sync_conn: Connection) -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS idx_transport_switch_line "
                 "ON transport_switch_logs(line_id, requested_at)"
+            )
+        )
+
+    # --- ConfigBundle scope/device_id (bundles older than this feature had no scope) ---
+    if _table_exists(sync_conn, "config_bundles"):
+        existing = _cols(sync_conn, "config_bundles")
+        bundle_cols = {
+            "scope": "ALTER TABLE config_bundles ADD COLUMN scope VARCHAR(16) DEFAULT 'node'",
+            "device_id": "ALTER TABLE config_bundles ADD COLUMN device_id INTEGER",
+        }
+        for col, sql in bundle_cols.items():
+            if col not in existing:
+                sync_conn.execute(text(sql))
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_config_bundles_node_scope_version "
+                "ON config_bundles(node_id, scope, version)"
             )
         )
 
