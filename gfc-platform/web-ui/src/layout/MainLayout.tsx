@@ -13,6 +13,7 @@ import {
   SettingOutlined,
   KeyOutlined,
   VideoCameraOutlined,
+  DatabaseOutlined,
 } from "@ant-design/icons";
 import { Layout, Menu, Tag, Button, Space, theme, Modal, Form, Input, message, Dropdown } from "antd";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -32,6 +33,7 @@ const allMenuItems = [
   { key: "/traffic", icon: <LineChartOutlined />, label: "节点流量", perm: "traffic" },
   { key: "/health", icon: <HeartOutlined />, label: "健康检查", perm: "health" },
   { key: "/proxies", icon: <CloudServerOutlined />, label: "代理配置", perm: "proxies" },
+  { key: "/object-groups", icon: <DatabaseOutlined />, label: "对象目录", perm: "object-groups" },
   { key: "/settings", icon: <SettingOutlined />, label: "系统设置", perm: "settings" },
   { key: "/users", icon: <UserOutlined />, label: "用户管理", perm: "users" },
   { key: "/logs", icon: <FileTextOutlined />, label: "操作日志", perm: "logs" },

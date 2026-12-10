@@ -19,6 +19,7 @@ import { UsersPage } from "./pages/UsersPage";
 import { LogsPage } from "./pages/LogsPage";
 import { HelpPage } from "./pages/HelpPage";
 import { InitialPasswordPage } from "./pages/InitialPasswordPage";
+import { ObjectGroupsPage } from "./pages/ObjectGroupsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SettingsSecurityPage } from "./pages/SettingsSecurityPage";
@@ -57,6 +58,7 @@ export function App() {
               <Route path="traffic" element={<TrafficPage />} />
               <Route path="health" element={<HealthPage />} />
               <Route path="proxies" element={<ProxiesPage />} />
+              <Route path="object-groups" element={<ObjectGroupsPage />} />
               <Route path="users" element={<UsersPage />} />
               <Route path="settings" element={<SettingsPage />} />
               <Route path="settings/security" element={<SettingsSecurityPage />} />

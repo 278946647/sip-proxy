@@ -53,6 +53,8 @@ type Address struct {
 	CountryCode string `json:"country_code,omitempty"`
 	// Action: what to do when matched. "proxy" | "direct". Default "proxy".
 	Action string `json:"action,omitempty"`
+	// Platform=true 表示来自控制平台订阅同步，同步时自动覆盖.
+	Platform bool `json:"platform,omitempty"`
 }
 
 func (a Address) Validate() error {
@@ -121,6 +123,7 @@ type AddressGroup struct {
 	Base
 	MemberIDs []string `json:"member_ids"` // address IDs (not group IDs — no nesting)
 	Action    string   `json:"action,omitempty"`
+	Platform  bool     `json:"platform,omitempty"`
 }
 
 func (g AddressGroup) Validate() error {
@@ -154,6 +157,7 @@ type AppEntry struct {
 	Category  string   `json:"category"`   // e.g. social | video | gaming | finance
 	Domains   []string `json:"domains"`    // FQDNs or domain_suffix patterns
 	Subnets   []string `json:"subnets"`    // CIDRs
+	Platform  bool     `json:"platform,omitempty"`
 }
 
 func (a AppEntry) Validate() error {

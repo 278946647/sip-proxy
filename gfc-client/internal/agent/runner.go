@@ -17,6 +17,7 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/envfile"
 	"github.com/278946647/sip-proxy/gfc-client/internal/linecode"
 	"github.com/278946647/sip-proxy/gfc-client/internal/metrics"
+	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
 	"github.com/278946647/sip-proxy/gfc-client/internal/payload"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
 	"github.com/278946647/sip-proxy/gfc-client/internal/reversessh"
@@ -27,23 +28,30 @@ import (
 )
 
 type Runner struct {
-	cfg               *config.Config
-	store             *store.Store
-	engine            *dataplane.Engine
-	activation        *activation.Service
-	revSSH            *reversessh.Manager
-	pendingReverseSSH bool
-	lastRevSSHMsg     string
+	cfg                  *config.Config
+	store                *store.Store
+	engine               *dataplane.Engine
+	activation           *activation.Service
+	revSSH               *reversessh.Manager
+	pendingReverseSSH    bool
+	lastRevSSHMsg        string
+	objectsStore         *objects.Store
+	lastPlatformSync     time.Time
+	platformSyncInterval time.Duration
 }
 
 func NewRunner(cfg *config.Config, st *store.Store) *Runner {
 	engine := dataplane.New(cfg)
+	objStore := objects.NewStore(cfg)
+	_ = objStore.Ensure()
 	return &Runner{
-		cfg:        cfg,
-		store:      st,
-		engine:     engine,
-		activation: activation.New(cfg, st, engine),
-		revSSH:     reversessh.New(cfg),
+		cfg:                  cfg,
+		store:                st,
+		engine:               engine,
+		activation:           activation.New(cfg, st, engine),
+		revSSH:               reversessh.New(cfg),
+		objectsStore:         objStore,
+		platformSyncInterval: 5 * time.Minute,
 	}
 }
 
@@ -251,6 +259,12 @@ func (r *Runner) tick() {
 		return
 	}
 	payload2 := bundle.Payload
+
+	// C2: 对象目录中心订阅同步 (节流 5 分钟) — 盒子从控制平台拉取
+	// 启用的对象组 (IP/域名/App/GeoIP)，合并进本地 objects store.
+	if err := r.syncPlatformObjects(client); err != nil {
+		fmt.Printf("sync platform objects: %v\n", err)
+	}
 
 	// B: 版本校验。formatVersion / configSchemaVersion 由控制平台下发，
 	// 低于盒子支持的版本时拒绝 apply（平台回退了或盒子需要升级）。
@@ -541,4 +555,39 @@ func isPlaceholderDeviceName(name string) bool {
 	default:
 		return false
 	}
+}
+
+// syncPlatformObjects 从控制平台拉取启用的对象组并合并进本地 store.
+// 节流: 每 platformSyncInterval 才真正请求一次；过于频繁的 tick 跳过.
+// changed=true 时返回 err=nil，调用方可考虑 reapply 以让 dataplane 生效.
+func (r *Runner) syncPlatformObjects(client *controlplane.Client) error {
+	if time.Since(r.lastPlatformSync) < r.platformSyncInterval {
+		return nil // 节流跳过
+	}
+	groups, err := client.PullObjectGroups()
+	if err != nil {
+		return fmt.Errorf("PullObjectGroups: %w", err)
+	}
+	// 转成 store 内部的 PlatformObjectGroup
+	plist := make([]objects.PlatformObjectGroup, 0, len(groups))
+	for _, g := range groups {
+		plist = append(plist, objects.PlatformObjectGroup{
+			ID:        g.ID,
+			Name:      g.Name,
+			GroupType: g.GroupType,
+			Items:     g.Items,
+			Version:   g.Version,
+		})
+	}
+	changed, err := r.objectsStore.SyncPlatformGroups(plist)
+	if err != nil {
+		return fmt.Errorf("SyncPlatformGroups: %w", err)
+	}
+	r.lastPlatformSync = time.Now()
+	if changed {
+		fmt.Printf("platform objects synced: %d groups → local store changed\n", len(groups))
+	} else {
+		fmt.Printf("platform objects synced: %d groups (no change)\n", len(groups))
+	}
+	return nil
 }

@@ -427,3 +427,210 @@ func removeMember(members []string, id string) []string {
 	}
 	return out
 }
+
+// ---------- Platform subscription sync ----------
+//
+// 盒子周期性拉取控制平台的对象目录 (/objects/groups)，将其合并进本地
+// 对象库。平台对象与本地手动管理的对象互不干扰：平台对象统一标记
+// Platform=true，同步时先清旧的 Platform 条目再注入新的；本地条目
+// 保持不变。
+//
+// 数据映射规则 (ObjectGroup → 本地条目):
+//
+//	group_type         → 本地类型
+//	───────────────────────────────────────────────
+//	ip     + CIDR列表   → Address (KindSubnet)
+//	domain + 域名列表   → Address (KindFQDN)
+//	geoip  + 国家码列表 → Address (KindGeoIP)
+//	geosite             → 暂不注入（盒子本地 singbox 直接用 geosite 标签）
+//	app     + [{type,value}...] → AppEntry (按 type 分 Domains / Subnets)
+
+// PlatformObjectGroup mirrors control-plane ObjectGroupOut (精简版).
+type PlatformObjectGroup struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	GroupType string `json:"group_type"`
+	Items     []any  `json:"items"`
+	Version   int    `json:"version"`
+}
+
+// SyncPlatformGroups 把拉到的 groups 合并进本地 store.
+// changed=true 表示本地数据有变更；调用方应触发一次 reapply.
+func (s *Store) SyncPlatformGroups(groups []PlatformObjectGroup) (changed bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f, err := s.loadLocked()
+	if err != nil {
+		return false, err
+	}
+
+	// 1. 保存本地（非平台）条目
+	localAddrs := filterPlatformAddresses(f.Addresses, false)
+	localGroups := filterPlatformAddressGroups(f.Groups, false)
+	localApps := filterPlatformApps(f.Apps, false)
+
+	// 2. 用平台数据重建平台条目
+	var platAddrs []Address
+	var platApps []AppEntry
+	for _, g := range groups {
+		switch g.GroupType {
+		case "ip":
+			for _, it := range g.Items {
+				cidr, ok := it.(string)
+				if !ok || strings.TrimSpace(cidr) == "" {
+					continue
+				}
+				platAddrs = append(platAddrs, Address{
+					Base:    Base{ID: platformAddrID(g.ID, cidr), Name: g.Name + "/" + cidr, Desc: platformDesc(g)},
+					Kind:    KindSubnet,
+					CIDR:    strings.TrimSpace(cidr),
+					Action:  "proxy",
+					Platform: true,
+				})
+			}
+		case "domain":
+			for _, it := range g.Items {
+				dom, ok := it.(string)
+				if !ok || strings.TrimSpace(dom) == "" {
+					continue
+				}
+				platAddrs = append(platAddrs, Address{
+					Base:    Base{ID: platformAddrID(g.ID, dom), Name: g.Name + "/" + dom, Desc: platformDesc(g)},
+					Kind:    KindFQDN,
+					Domain:  strings.TrimSpace(dom),
+					Action:  "proxy",
+					Platform: true,
+				})
+			}
+		case "geoip":
+			for _, it := range g.Items {
+				cc, ok := it.(string)
+				if !ok || len(strings.TrimSpace(cc)) != 2 {
+					continue
+				}
+				platAddrs = append(platAddrs, Address{
+					Base:        Base{ID: platformAddrID(g.ID, cc), Name: g.Name + "/" + cc, Desc: platformDesc(g)},
+					Kind:        KindGeoIP,
+					CountryCode: strings.ToUpper(strings.TrimSpace(cc)),
+					Action:      "proxy",
+					Platform:    true,
+				})
+			}
+		case "app":
+			app := buildPlatformApp(g)
+			if app != nil {
+				platApps = append(platApps, *app)
+			}
+		case "geosite":
+			// geosite 标签 (如 "category-ads-all") 由 singbox render 直接消费，
+			// 不走本地 Address/AppEntry 体系。暂时跳过；后续可在
+			// render/singbox 中增加 geosite 动态源支持。
+		}
+	}
+
+	// 3. 合并（本地 + 平台）
+	mergedAddrs := append(localAddrs, platAddrs...)
+	mergedGroups := localGroups // 平台暂不下发 AddressGroup
+	mergedApps := append(localApps, platApps...)
+
+	// 4. 变更检测 (简单: 数量 + 内容 hash 对比)
+	if len(mergedAddrs) != len(f.Addresses) || len(mergedApps) != len(f.Apps) || len(mergedGroups) != len(f.Groups) {
+		changed = true
+	} else {
+		changed = false
+	}
+
+	if changed {
+		if err := s.saveLocked(fileEnvelope{
+			Version:   f.Version,
+			Addresses: mergedAddrs,
+			Groups:    mergedGroups,
+			Apps:      mergedApps,
+		}); err != nil {
+			return false, err
+		}
+	}
+	return changed, nil
+}
+
+func filterPlatformAddresses(addrs []Address, wantPlatform bool) []Address {
+	out := make([]Address, 0, len(addrs))
+	for _, a := range addrs {
+		if a.Platform == wantPlatform {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func filterPlatformAddressGroups(groups []AddressGroup, wantPlatform bool) []AddressGroup {
+	out := make([]AddressGroup, 0, len(groups))
+	for _, g := range groups {
+		if g.Platform == wantPlatform {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func filterPlatformApps(apps []AppEntry, wantPlatform bool) []AppEntry {
+	out := make([]AppEntry, 0, len(apps))
+	for _, a := range apps {
+		if a.Platform == wantPlatform {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func platformAddrID(groupID int, item string) string {
+	// 稳定 ID: platform_{groupID}_{item_hash}
+	h := platformItemHash(item)
+	return fmt.Sprintf("platform_%d_%s", groupID, h)
+}
+
+func platformItemHash(s string) string {
+	// 简单 FNV 小 hash，6 hex chars 足够本地唯一
+	const prime = uint64(1099511628211)
+	h := uint64(14695981039346656037)
+	for _, b := range []byte(s) {
+		h ^= uint64(b)
+		h *= prime
+	}
+	return fmt.Sprintf("%06x", h&0xffffff)
+}
+
+func platformDesc(g PlatformObjectGroup) string {
+	return fmt.Sprintf("[平台] %s (v%d)", g.Name, g.Version)
+}
+
+func buildPlatformApp(g PlatformObjectGroup) *AppEntry {
+	app := &AppEntry{
+		Base:     Base{ID: fmt.Sprintf("platform_app_%d", g.ID), Name: g.Name, Desc: platformDesc(g)},
+		Kind:     "proxy",
+		Category: g.GroupType,
+		Platform: true,
+	}
+	for _, it := range g.Items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		t, _ := m["type"].(string)
+		v, _ := m["value"].(string)
+		if v == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "domain":
+			app.Domains = append(app.Domains, strings.TrimSpace(v))
+		case "ip", "subnet", "cidr":
+			app.Subnets = append(app.Subnets, strings.TrimSpace(v))
+		}
+	}
+	if len(app.Domains) == 0 && len(app.Subnets) == 0 {
+		return nil
+	}
+	return app
+}

@@ -174,6 +174,26 @@ func (c *Client) PullConfig() (*ConfigBundle, error) {
 	return &bundle, nil
 }
 
+type ObjectGroup struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	GroupType   string `json:"group_type"`
+	Description string `json:"description"`
+	Items       []any  `json:"items"`
+	Version     int    `json:"version"`
+	IsEnabled   bool   `json:"is_enabled"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+func (c *Client) PullObjectGroups() ([]ObjectGroup, error) {
+	var out []ObjectGroup
+	if err := c.requestJSON("GET", "/objects/groups", nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) AckConfig(version, status, message string) error {
 	body := map[string]any{
 		"version": version,
