@@ -1,4 +1,4 @@
-"""Object group routes (platform object catalog for client subscription).
+﻿"""Object group routes (platform object catalog for client subscription).
 
 路由:
   GET  /objects/groups              — 盒子拉取所有启用的对象组（client_token 鉴权）
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .auth_deps import get_current_user
-from .db import get_async_session
+from .db import get_session
 from .models import ObjectGroup
 
 # ---------- schemas ----------
@@ -97,7 +97,7 @@ admin_router = APIRouter(
 
 @router.get("/groups")
 async def list_enabled_groups(
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> list[ObjectGroupOut]:
     """盒子拉取所有启用的对象组。
 
@@ -114,7 +114,7 @@ async def list_enabled_groups(
 @admin_router.get("/groups")
 async def admin_list_groups(
     include_disabled: bool = False,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> list[ObjectGroupOut]:
     stmt = select(ObjectGroup)
     if not include_disabled:
@@ -127,7 +127,7 @@ async def admin_list_groups(
 @admin_router.post("/groups")
 async def admin_create_group(
     body: ObjectGroupIn,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> ObjectGroupOut:
     body.validate()
     existing = (await session.execute(
@@ -155,7 +155,7 @@ async def admin_create_group(
 @admin_router.get("/groups/{group_id}")
 async def admin_get_group(
     group_id: int,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> ObjectGroupOut:
     g = await session.get(ObjectGroup, group_id)
     if not g:
@@ -167,7 +167,7 @@ async def admin_get_group(
 async def admin_update_group(
     group_id: int,
     body: ObjectGroupUpdateIn,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> ObjectGroupOut:
     g = await session.get(ObjectGroup, group_id)
     if not g:
@@ -215,7 +215,7 @@ async def admin_update_group(
 @admin_router.delete("/groups/{group_id}")
 async def admin_delete_group(
     group_id: int,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> dict:
     g = await session.get(ObjectGroup, group_id)
     if not g:
