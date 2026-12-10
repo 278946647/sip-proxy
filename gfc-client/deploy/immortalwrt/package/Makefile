@@ -57,7 +57,7 @@ define Package/gfc-client/install
 
 	# Backward-compat symlinks (kept 2 major versions; D16). /usr/lib/gfc-client and
 	# /etc/gfc-client resolve to the canonical tree so legacy hard-coded paths keep working.
-	$(INSTALL_DIR) $(1)/usr/lib
+	$(INSTALL_DIR) $(1)/usr/lib $(1)/etc
 	$(LN) /gfc-client/app $(1)/usr/lib/gfc-client
 	$(LN) /gfc-client/data $(1)/etc/gfc-client
 	# run/log default to tmpfs (persistence switch for log added in Phase 3).
