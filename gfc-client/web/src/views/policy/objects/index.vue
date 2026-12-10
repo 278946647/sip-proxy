@@ -234,6 +234,10 @@ async function saved() {
 }
 
 async function removeApp(a: PRApp) {
+  if (a.source === 'builtin') {
+    toastError('内置应用不可删除；如需调整请新建自定义应用')
+    return
+  }
   const refs = a.ref_count ?? 0
   confirmDelete(
     '删除应用',
@@ -423,7 +427,12 @@ onMounted(loadAll)
             <td data-label="被策略引用">{{ a.ref_count ?? 0 }} 条</td>
             <td data-label="操作" class="row-actions">
               <button class="link" @click="openEditApp(a)">编辑</button>
-              <button class="link danger" @click="removeApp(a)">删除</button>
+              <button
+                class="link danger"
+                :disabled="a.source === 'builtin'"
+                :title="a.source === 'builtin' ? '内置应用不可删除' : ''"
+                @click="removeApp(a)"
+              >删除</button>
             </td>
           </tr>
         </tbody>

@@ -205,6 +205,11 @@ func (s *Service) UpdateApp(id string, in App) (App, error) {
 		return App{}, fmt.Errorf("应用 %q 不存在", id)
 	}
 	in.ID = id
+	// 来源（builtin/platform/manual）由系统维护，不接受客户端改写；
+	// 避免内置应用被编辑后丢掉「内置」标记而绕过删除保护。
+	if apps[idx].Source != "" {
+		in.Source = apps[idx].Source
+	}
 	merged := cloneApps(apps)
 	merged[idx] = in
 	norm, err := NormalizeAndValidateApps(merged)
@@ -232,6 +237,9 @@ func (s *Service) DeleteApp(id string) error {
 	}
 	if idx < 0 {
 		return fmt.Errorf("应用 %q 不存在", id)
+	}
+	if apps[idx].Source == SourceBuiltin {
+		return fmt.Errorf("「%s」是内置应用，不可删除；如需调整请新建自定义应用，或修改引用它的策略", apps[idx].Name)
 	}
 	_, policies, err := s.store.LoadAll()
 	if err != nil {

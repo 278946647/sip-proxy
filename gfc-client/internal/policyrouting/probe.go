@@ -15,9 +15,8 @@ func Probe(req ProbeRequest, groups []Group, policies []Policy, apps []App, env 
 	if dst == "" && domain == "" {
 		return ProbeResult{}, fmt.Errorf("probe_dst 与 probe_domain 须填其一")
 	}
-	if dst != "" && domain != "" {
-		return ProbeResult{}, fmt.Errorf("probe_dst 与 probe_domain 互斥")
-	}
+	// 双参数视为「域名 + 其解析 IP」的联合探测：域名走域名匹配层，
+	// dst 同时作为 IP 匹配层的兜底，不再直接报错。
 	if dst != "" {
 		if ip := parseIPv4(dst); ip == nil {
 			return ProbeResult{}, fmt.Errorf("probe_dst 必须是 IPv4: %s", dst)
@@ -46,6 +45,10 @@ func Probe(req ProbeRequest, groups []Group, policies []Policy, apps []App, env 
 			}
 			resolved = norm
 		}
+	}
+	// 同时给了 dst 和 domain 时，把 dst 补进 resolved，供 IP 层匹配使用。
+	if dst != "" && domain != "" && len(resolved) == 0 {
+		resolved = []string{dst}
 	}
 
 	eligible, reason := ingressEligible(src, env)
