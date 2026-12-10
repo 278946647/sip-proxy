@@ -672,6 +672,8 @@ class ClientDeviceUpdateIn(BaseModel):
     proxy_mode: str | None = Field(default=None, pattern="^(gateway|bypass|transparent)$")
     routing_scheme: str | None = Field(default=None, pattern="^(split|global)$")
     is_active: bool | None = None
+    # JSON list of object_group.id, e.g. [1, 2, 3]. Set to [] or null to clear.
+    subscribed_object_group_ids: list[int] | None = None
 
 
 class ClientDeviceListItem(BaseModel):
@@ -699,6 +701,7 @@ class ClientDeviceListItem(BaseModel):
     last_seen_at: dt.datetime | None
     agent_version: str | None
     created_at: dt.datetime
+    subscribed_object_group_ids: list[int] | None = None
 
 
 class ClientDeviceDetailOut(ClientDeviceListItem):

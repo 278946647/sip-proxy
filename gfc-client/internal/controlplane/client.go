@@ -188,7 +188,7 @@ type ObjectGroup struct {
 
 func (c *Client) PullObjectGroups() ([]ObjectGroup, error) {
 	var out []ObjectGroup
-	if err := c.requestJSON("GET", "/objects/groups", nil, true, &out); err != nil {
+	if err := c.requestJSON("GET", "/clients/me/object-groups", nil, true, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

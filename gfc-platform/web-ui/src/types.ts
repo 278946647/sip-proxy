@@ -147,6 +147,7 @@ export type ClientDeviceListItem = {
   lastSeenAt: string | null;
   agentVersion: string | null;
   createdAt: string;
+  subscribedObjectGroupIds: number[] | null;
 };
 
 export type ClientDeviceDetail = ClientDeviceListItem & {
@@ -426,6 +427,7 @@ export function mapClientDevice(raw: Record<string, unknown>): ClientDeviceListI
     lastSeenAt: (raw.last_seen_at as string | null) ?? null,
     agentVersion: (raw.agent_version as string | null) ?? null,
     createdAt: raw.created_at as string,
+    subscribedObjectGroupIds: (raw.subscribed_object_group_ids as number[] | null) ?? null,
   };
 }
 

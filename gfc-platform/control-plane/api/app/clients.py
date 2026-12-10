@@ -630,3 +630,54 @@ async def client_config_ack(
 ) -> dict[str, bool]:
     await _auth_client(session, authorization)
     return {"ok": True}
+
+
+@router.get("/me/object-groups")
+async def client_object_groups(
+    session: AsyncSession = Depends(get_session),
+    authorization: str | None = Header(default=None),
+) -> list[dict]:
+    """Box-side pull — only returns enabled groups that this device is subscribed to.
+
+    Subscription is controlled by admin via PATCH /admin/client-devices/{id}
+    with subscribed_object_group_ids=[...]. Returns empty list when device
+    has no subscription (default).
+    """
+    import json as _json
+
+    from .models import ObjectGroup
+
+    device = await _auth_client(session, authorization)
+    raw = getattr(device, "subscribed_object_group_ids", None) or ""
+    try:
+        ids = [int(i) for i in _json.loads(raw)] if raw else []
+    except (ValueError, TypeError, _json.JSONDecodeError):
+        ids = []
+    if not ids:
+        return []
+
+    rows = (await session.execute(
+        select(ObjectGroup).where(
+            ObjectGroup.id.in_(ids),
+            ObjectGroup.is_enabled == True,  # noqa: E712
+        )
+    )).scalars().all()
+
+    out: list[dict] = []
+    for g in rows:
+        try:
+            items = _json.loads(g.items_json or "[]")
+        except _json.JSONDecodeError:
+            items = []
+        out.append({
+            "id": g.id,
+            "name": g.name,
+            "group_type": g.group_type,
+            "description": g.description,
+            "items": items,
+            "version": g.version,
+            "is_enabled": bool(g.is_enabled),
+            "created_at": g.created_at.isoformat() if g.created_at else None,
+            "updated_at": g.updated_at.isoformat() if g.updated_at else None,
+        })
+    return out

@@ -187,6 +187,10 @@ class ClientDevice(Base):
     # Quick-hit config payload version. Matches ConfigBundle.version for last generated client payload.
     # None on first activate; set on every successful /clients/me/config response.
     current_config_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # JSON array of object_group.id the admin has subscribed for this device.
+    # Box pulls via /clients/me/object-groups (scope=me).
+    # Null or [] → no subscription.
+    subscribed_object_group_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
     # auto = first activate / placeholder → TID; admin = platform rename is authoritative
     name_source: Mapped[str] = mapped_column(String(16), default="auto")
     # Set on unbind; cleared when admin assigns/rebinds a line. Blocks code re-activate.

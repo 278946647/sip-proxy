@@ -161,6 +161,9 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "current_config_version": (
             "ALTER TABLE client_devices ADD COLUMN current_config_version VARCHAR(64)"
         ),
+        "subscribed_object_group_ids": (
+            "ALTER TABLE client_devices ADD COLUMN subscribed_object_group_ids TEXT"
+        ),
     }
     if _table_exists(sync_conn, "client_devices"):
         existing = _cols(sync_conn, "client_devices")

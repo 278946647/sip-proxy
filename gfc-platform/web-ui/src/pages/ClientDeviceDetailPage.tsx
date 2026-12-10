@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Col,
   Descriptions,
   Input,
@@ -104,6 +105,11 @@ export function ClientDeviceDetailPage() {
   const [artifacts, setArtifacts] = useState<{ id: number; version: string; arch: string; is_enabled: boolean }[]>([]);
   const [upgradeArtifactId, setUpgradeArtifactId] = useState<number | undefined>();
   const [upgrading, setUpgrading] = useState(false);
+  const [objectGroups, setObjectGroups] = useState<
+    { id: number; name: string; group_type: string; description: string | null; is_enabled: boolean; version: number }[]
+  >([]);
+  const [subscribedDraft, setSubscribedDraft] = useState<number[]>([]);
+  const [savingSubscriptions, setSavingSubscriptions] = useState(false);
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
 
@@ -114,6 +120,7 @@ export function ClientDeviceDetailPage() {
     setNameDraft(mapped.name);
     setRoutingDraft(mapped.routingScheme);
     setLiveModeDraft(mapped.lineLiveMode || "standard");
+    setSubscribedDraft(mapped.subscribedObjectGroupIds ?? []);
   };
 
   const loadLines = async () => {
@@ -128,6 +135,34 @@ export function ClientDeviceDetailPage() {
       "/admin/artifacts?enabled_only=true"
     );
     setArtifacts(rows);
+  };
+
+  const loadObjectGroups = async () => {
+    try {
+      const rows = await apiGet<
+        { id: number; name: string; group_type: string; description: string | null; is_enabled: boolean; version: number }[]
+      >("/admin/objects/groups?include_disabled=true");
+      setObjectGroups(rows);
+    } catch {
+      /* admin role might not be needed; silently ignore */
+    }
+  };
+
+  const saveSubscriptions = async () => {
+    if (!device || !id) return;
+    setSavingSubscriptions(true);
+    try {
+      await apiPatch(
+        `/admin/client-devices/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`,
+        { subscribed_object_group_ids: subscribedDraft }
+      );
+      message.success("对象订阅已保存，盒子下次同步时生效");
+      await load();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setSavingSubscriptions(false);
+    }
   };
 
   const removeDevice = async () => {
@@ -175,6 +210,7 @@ export function ClientDeviceDetailPage() {
     void load().catch((e) => message.error(String(e)));
     void loadLines().catch(() => undefined);
     void loadArtifacts().catch(() => undefined);
+    void loadObjectGroups().catch(() => undefined);
     const timer = window.setInterval(() => void load().catch(() => undefined), 15000);
     return () => window.clearInterval(timer);
   }, [id]);
@@ -626,6 +662,74 @@ export function ClientDeviceDetailPage() {
             <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
               一期仅支持单设备下发。设备需已安装含 OTA 能力的 Agent；老设备请先人工 install.sh 打底。
             </Typography.Paragraph>
+          </Card>
+        </Col>
+
+        <Col xs={24}>
+          <Card title="对象订阅" extra={objectGroups.length > 0 && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              勾选后盒子下次同步（5 分钟）拉取这些对象组
+            </Typography.Text>
+          )}>
+            {objectGroups.length === 0 ? (
+              <Typography.Text type="secondary">
+                暂无对象组可用。请先在「对象目录」中创建。
+              </Typography.Text>
+            ) : (
+              <>
+                <Checkbox.Group
+                  style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                  value={subscribedDraft}
+                  onChange={(v) => setSubscribedDraft(v as number[])}
+                >
+                  {objectGroups.map((g) => (
+                    <Checkbox key={g.id} value={g.id} disabled={!g.is_enabled}>
+                      <Space>
+                        <Tag color={
+                          g.group_type === "ip" ? "blue" :
+                          g.group_type === "domain" ? "cyan" :
+                          g.group_type === "app" ? "purple" :
+                          g.group_type === "geosite" ? "orange" :
+                          g.group_type === "geoip" ? "gold" : "default"
+                        }>
+                          {g.group_type}
+                        </Tag>
+                        <Typography.Text strong>{g.name}</Typography.Text>
+                        <Tag style={{ marginLeft: 4 }}>v{g.version}</Tag>
+                        {!g.is_enabled && <Tag color="default">已禁用</Tag>}
+                        {g.description && (
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            — {g.description}
+                          </Typography.Text>
+                        )}
+                      </Space>
+                    </Checkbox>
+                  ))}
+                </Checkbox.Group>
+                {writable && (
+                  <Space style={{ marginTop: 16 }}>
+                    <Button
+                      type="primary"
+                      size="small"
+                      loading={savingSubscriptions}
+                      disabled={JSON.stringify([...subscribedDraft].sort((a, b) => a - b)) === JSON.stringify([...(device?.subscribedObjectGroupIds ?? [])].sort((a, b) => a - b))}
+                      onClick={() => void saveSubscriptions()}
+                    >
+                      保存订阅
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => setSubscribedDraft(device?.subscribedObjectGroupIds ?? [])}
+                    >
+                      重置
+                    </Button>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      已选 {subscribedDraft.length} / {objectGroups.length} 组
+                    </Typography.Text>
+                  </Space>
+                )}
+              </>
+            )}
           </Card>
         </Col>
 

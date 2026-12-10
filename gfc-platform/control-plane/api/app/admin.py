@@ -41,6 +41,7 @@ from .models import (
     FlowStat,
     Line,
     Node,
+    ObjectGroup,
     OperationLog,
     PlatformUser,
     RuntimeArtifact,
@@ -1996,6 +1997,12 @@ def _client_device_list_item(device: ClientDevice) -> ClientDeviceListItem:
             last_upgrade = json.loads(device.last_upgrade_json)
         except json.JSONDecodeError:
             last_upgrade = None
+    subscribed_ids: list[int] | None = None
+    if device.subscribed_object_group_ids:
+        try:
+            subscribed_ids = [int(i) for i in json.loads(device.subscribed_object_group_ids)]
+        except (json.JSONDecodeError, ValueError, TypeError):
+            subscribed_ids = None
     return ClientDeviceListItem(
         id=device.id,
         name=device.name,
@@ -2021,6 +2028,7 @@ def _client_device_list_item(device: ClientDevice) -> ClientDeviceListItem:
         last_seen_at=device.last_seen_at,
         agent_version=device.agent_version,
         created_at=device.created_at,
+        subscribed_object_group_ids=subscribed_ids,
     )
 
 
@@ -2230,6 +2238,22 @@ async def update_client_device(
         else:
             device.binding_revoked_at = None
             device.code_cleared_at = None
+
+    if "subscribed_object_group_ids" in data:
+        # list[int] → JSON text for DB Text column
+        ids = data.pop("subscribed_object_group_ids")
+        if ids is None:
+            device.subscribed_object_group_ids = None
+        else:
+            ids = [int(i) for i in ids]
+            # validate these groups actually exist
+            existing = (await session.execute(
+                select(ObjectGroup.id).where(ObjectGroup.id.in_(ids))
+            )).scalars().all()
+            missing = [i for i in ids if i not in existing]
+            if missing:
+                raise HTTPException(400, f"object group(s) not found: {missing}")
+            device.subscribed_object_group_ids = json.dumps(ids)
 
     for k, v in data.items():
         setattr(device, k, v)
