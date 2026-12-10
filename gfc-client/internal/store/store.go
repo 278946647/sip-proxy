@@ -112,6 +112,13 @@ CREATE TABLE IF NOT EXISTS traffic_samples (
     bytes_out INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_iface_ts ON traffic_samples(iface, ts);
+CREATE TABLE IF NOT EXISTS traffic_monthly (
+    month TEXT NOT NULL,
+    iface TEXT NOT NULL,
+    bytes_in INTEGER NOT NULL DEFAULT 0,
+    bytes_out INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (month, iface)
+);
 CREATE TABLE IF NOT EXISTS system_metrics (
     ts INTEGER PRIMARY KEY,
     cpu_percent REAL NOT NULL DEFAULT 0,

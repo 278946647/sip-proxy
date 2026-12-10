@@ -7,9 +7,9 @@ export interface GroupInUseRef {
 export interface ApiError {
   message: string
   code?: string
-  // Present when a delete is blocked because the target is still referenced
-  // by policies (policyrouting GroupInUseError).
-  references?: GroupInUseRef[]
+  // Present when a delete is blocked because the target is still referenced.
+  // GroupInUseError → policy refs; ObjectInUseError → group refs.
+  references?: Array<Partial<GroupInUseRef> & { group_id?: string; group_name?: string }>
 }
 
 export interface ApiResponse<T> {

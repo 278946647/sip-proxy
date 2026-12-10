@@ -11,8 +11,7 @@ const error = ref('')
 const settings = ref<Record<string, unknown>>({})
 const form = ref({
   proxy_mode: 'gateway',
-  routing_mode: 'split',
-  live_mode: 'standard',
+  default_action: 'system',
   dns_domestic: '',
   dns_intl: '',
 	isp_port: '',
@@ -29,6 +28,71 @@ const form = ref({
 })
 const pending = ref<Record<string, unknown> | null>(null)
 let poll: ReturnType<typeof setInterval> | null = null
+
+type TzOption = { zone: string; timezone: string; label: string }
+const timeInfo = ref<Record<string, unknown>>({})
+const tzName = ref('UTC')
+const timeSaving = ref(false)
+const timeMessage = ref('')
+
+const tzOptions = computed<TzOption[]>(() => {
+  const list = Array.isArray(timeInfo.value.options) ? (timeInfo.value.options as TzOption[]) : []
+  const current = String(timeInfo.value.zonename ?? '')
+  if (current && !list.some((o) => o.zone === current)) {
+    return [{ zone: current, timezone: String(timeInfo.value.timezone ?? ''), label: current }, ...list]
+  }
+  return list
+})
+
+async function loadTime() {
+  try {
+    const res = await maintenanceApi.systemTime()
+    if (!res.ok) return
+    timeInfo.value = res.data
+    tzName.value = String(res.data.zonename ?? 'UTC')
+  } catch {
+    // 时间信息读取失败不影响其余设置
+  }
+}
+
+async function saveTimezone() {
+  timeSaving.value = true
+  timeMessage.value = ''
+  try {
+    const res = await maintenanceApi.updateSystemTime({ zonename: tzName.value })
+    if (!res.ok) {
+      timeMessage.value = res.error?.message ?? '时区保存失败'
+      return
+    }
+    timeInfo.value = { ...timeInfo.value, ...(res.data as Record<string, unknown>) }
+    timeMessage.value = `时区已切换为 ${tzName.value}，新日志将使用本地时间`
+    await loadTime()
+  } catch (err) {
+    timeMessage.value = String(err)
+  } finally {
+    timeSaving.value = false
+  }
+}
+
+async function syncBrowserTime() {
+  if (!window.confirm('将设备时间校准为当前浏览器时间，确定吗？')) return
+  timeSaving.value = true
+  timeMessage.value = ''
+  try {
+    const res = await maintenanceApi.updateSystemTime({ epoch: Math.floor(Date.now() / 1000) })
+    if (!res.ok) {
+      timeMessage.value = res.error?.message ?? '时间校准失败'
+      return
+    }
+    timeInfo.value = { ...timeInfo.value, ...(res.data as Record<string, unknown>) }
+    timeMessage.value = '设备时间已校准'
+    await loadTime()
+  } catch (err) {
+    timeMessage.value = String(err)
+  } finally {
+    timeSaving.value = false
+  }
+}
 
 const interfaces = computed(() => {
   const raw = settings.value.interfaces
@@ -48,8 +112,7 @@ async function load() {
     if (res.ok) {
       settings.value = res.data
       form.value.proxy_mode = textValue(res.data.proxy_mode, 'gateway')
-      form.value.routing_mode = textValue(res.data.routing_mode, 'split')
-      form.value.live_mode = textValue(res.data.live_mode, 'standard')
+      form.value.default_action = textValue(res.data.default_action, 'system')
       form.value.dns_domestic = textValue(res.data.dns_domestic, '')
       form.value.dns_intl = textValue(res.data.dns_intl, '')
       form.value.isp_port = textValue(res.data.isp_port, '')
@@ -70,6 +133,18 @@ async function load() {
   }
 }
 
+const actionLabels: Record<string, string> = {
+  system: '规则（国内直连、国际代理）',
+  proxy: '全局（所有未命中策略的流量走代理）',
+  direct: '直连（只有指定应用走代理）',
+}
+
+function setAction(action: 'system' | 'proxy' | 'direct') {
+  if (form.value.default_action === action) return
+  if (!window.confirm(`切换到「${actionLabels[action]}」，保存后立即生效。确定吗？`)) return
+  form.value.default_action = action
+}
+
 async function save() {
   saving.value = true
   message.value = ''
@@ -79,8 +154,7 @@ async function save() {
       confirm_timeout_sec: 120,
       dns_hijack: form.value.dns_hijack,
       dns_hijack_exclude_text: form.value.dns_hijack_exclude,
-      routing_mode: form.value.routing_mode,
-      live_mode: form.value.live_mode,
+      default_action: form.value.default_action,
       dns_domestic: form.value.dns_domestic,
       dns_intl: form.value.dns_intl,
     }
@@ -164,6 +238,7 @@ async function setLogLevel(level: string) {
 
 onMounted(() => {
   load()
+  loadTime()
   poll = setInterval(load, 5000)
 })
 onUnmounted(() => {
@@ -174,11 +249,11 @@ onUnmounted(() => {
 <template>
   <section class="page">
     <header class="page-head">
-      <div><h2>系统设置</h2><p>管理路由模式、DNS 与 sing-box 日志级别。模式切换仅设备 Web 可写，须确认，超时回滚。</p></div>
+      <div><h2>系统设置</h2><p>管理部署形态、分流模式、DNS、设备时间与 sing-box 日志级别。模式切换仅设备 Web 可写，须确认，超时回滚。</p></div>
       <button :disabled="loading" @click="load">刷新</button>
     </header>
     <div class="card">
-      <label>路由模式
+      <label>部署形态
         <select v-model="form.proxy_mode">
           <option value="gateway">gateway 网关模式</option>
           <option value="bypass">bypass 旁路模式</option>
@@ -214,19 +289,18 @@ onUnmounted(() => {
       </template>
       <label class="row"><input type="checkbox" v-model="form.dns_hijack" /> DNS 劫持（三种模式共用；关后 unbound 不停）</label>
       <label>不劫持目的<textarea v-model="form.dns_hijack_exclude" rows="2" placeholder="内网权威 DNS IPv4，每行一个" /></label>
-      <label>代理模式
-        <select v-model="form.routing_mode">
-          <option value="split">split 分流模式</option>
-          <option value="global">global 全局模式</option>
-        </select>
-      </label>
-      <label>直播模式
-        <select v-model="form.live_mode">
-          <option value="standard">standard 标准（国际走 VLESS）</option>
-          <option value="live_all_hy2">live_all_hy2 全国际 Hysteria2</option>
-          <option value="live_catalog">直播模式 A · 目录分流（ingest → Hy2）</option>
-        </select>
-      </label>
+      <div class="action-switch">
+        <span class="switch-label">分流模式</span>
+        <div class="seg">
+          <button type="button" :class="{ active: form.default_action === 'system' }" @click="setAction('system')">规则</button>
+          <button type="button" :class="{ active: form.default_action === 'proxy' }" @click="setAction('proxy')">全局</button>
+          <button type="button" :class="{ active: form.default_action === 'direct' }" @click="setAction('direct')">直连</button>
+        </div>
+      </div>
+      <p class="hint">
+        <b>规则</b>：国内直连、国际走代理；<b>全局</b>：除 bypass 与内网外全部走代理；
+        <b>直连</b>：默认直连，只有策略指定的应用/域名走代理。
+      </p>
       <label>国内 DNS<input v-model="form.dns_domestic" placeholder="例如 223.5.5.5" /></label>
       <label>国际 DNS<input v-model="form.dns_intl" placeholder="例如 1.1.1.1" /></label>
       <div v-if="pending" class="pending">
@@ -235,7 +309,6 @@ onUnmounted(() => {
         <button type="button" @click="rollbackMode">立即回滚</button>
       </div>
       <button :disabled="saving" @click="save">{{ saving ? '保存中...' : '保存设置' }}</button>
-      <p class="hint">直播模式与控制平台线路配置双向同步；切换后会立即拉取并应用配置。</p>
       <div class="actions">
         <button :disabled="saving" @click="setLogLevel('error')">日志 error</button>
         <button :disabled="saving" @click="setLogLevel('info')">日志 info</button>
@@ -244,10 +317,27 @@ onUnmounted(() => {
       <p v-if="message" class="message">{{ message }}</p>
       <p v-if="error" class="error">{{ error }}</p>
     </div>
+    <div class="card">
+      <h3>设备时间</h3>
+      <p class="hint">
+        当前：{{ textValue(timeInfo.local, '-') }}（UTC {{ textValue(timeInfo.utc, '-') }}）<span v-if="timeInfo.ntp_enabled">，NTP 已启用</span>
+      </p>
+      <label>时区
+        <select v-model="tzName">
+          <option v-for="o in tzOptions" :key="o.zone" :value="o.zone">{{ o.label }}</option>
+        </select>
+      </label>
+      <p class="hint">切换后立即生效，新日志与系统时间按所选时区显示；历史日志保留原时间。NTP 已启用时，手动校准可能随同步再次调整。</p>
+      <div class="actions">
+        <button :disabled="timeSaving" @click="saveTimezone">保存时区</button>
+        <button class="ghost" :disabled="timeSaving" @click="syncBrowserTime">用浏览器时间校准</button>
+      </div>
+      <p v-if="timeMessage" class="message">{{ timeMessage }}</p>
+    </div>
     <JsonBlock title="设置原始响应 /settings" :data="settings" />
   </section>
 </template>
 
 <style scoped>
-.page{display:grid;gap:14px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:680px}label{display:grid;gap:6px;color:var(--muted)}input,select,textarea{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}.row{display:flex;align-items:center;gap:8px}.actions{display:flex;flex-wrap:wrap;gap:8px}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}.message{color:var(--ok)}.error{color:var(--danger)}.hint{color:var(--muted);font-size:12px}.pending{border:1px solid var(--border);border-radius:8px;padding:8px;display:grid;gap:8px}
+.page{display:grid;gap:14px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:680px}.card h3{margin:0;font-size:14px}label{display:grid;gap:6px;color:var(--muted)}input,select,textarea{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}.row{display:flex;align-items:center;gap:8px}.actions{display:flex;flex-wrap:wrap;gap:8px}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}button.ghost{background:#fff;color:#475569;border:1px solid var(--border)}.message{color:var(--ok)}.error{color:var(--danger)}.hint{color:var(--muted);font-size:12px}.pending{border:1px solid var(--border);border-radius:8px;padding:8px;display:grid;gap:8px}.action-switch{display:flex;align-items:center;gap:10px}.switch-label{color:var(--muted)}.seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}.seg button{background:#fff;color:#475569;border:0;border-radius:0;padding:6px 14px;font-size:13px}.seg button+button{border-left:1px solid var(--border)}.seg button.active{background:#2563eb;color:#fff}
 </style>

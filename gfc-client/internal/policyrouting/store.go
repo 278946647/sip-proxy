@@ -40,6 +40,51 @@ func (s *Store) settingsPath() string {
 	return filepath.Join(s.dir(), SettingsFile)
 }
 
+func (s *Store) objectsPath() string {
+	return filepath.Join(s.dir(), ObjectsFile)
+}
+
+// ObjectsFileExists reports whether the unified object store has been created.
+// Migration only imports legacy objects when it is absent, so user edits are
+// never overwritten on restart.
+func (s *Store) ObjectsFileExists() bool {
+	_, err := os.Stat(s.objectsPath())
+	return err == nil
+}
+
+func (s *Store) LoadObjects() ([]Object, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadObjectsLocked()
+}
+
+func (s *Store) SaveObjects(objs []Object) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.Ensure(); err != nil {
+		return err
+	}
+	return writeJSON(s.objectsPath(), objectsFile{Objects: objs})
+}
+
+func (s *Store) loadObjectsLocked() ([]Object, error) {
+	data, err := os.ReadFile(s.objectsPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []Object{}, nil
+		}
+		return nil, err
+	}
+	var f objectsFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("解析 objects.json: %w", err)
+	}
+	if f.Objects == nil {
+		return []Object{}, nil
+	}
+	return f.Objects, nil
+}
+
 func (s *Store) Ensure() error {
 	return os.MkdirAll(s.dir(), 0o755)
 }
@@ -184,6 +229,7 @@ func cloneGroups(in []Group) []Group {
 	copy(out, in)
 	for i := range out {
 		out[i].Members = append([]string{}, in[i].Members...)
+		out[i].MemberIDs = append([]string{}, in[i].MemberIDs...)
 	}
 	return out
 }

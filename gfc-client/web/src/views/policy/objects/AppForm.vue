@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { objectsApi } from '@/api/objects'
-import type { AppEntry, AppKind } from '@/api/types/objects'
+import { policyRoutingApi } from '@/api/policy-routing'
+import type { PRApp } from '@/api/types/policy-routing'
 import { errorMessage } from '@/utils/errors'
 import { dedupe, isCIDR, isFQDN, splitTokens } from '@/utils/validate'
 import AppModal from '@/components/common/AppModal.vue'
@@ -10,8 +10,8 @@ import AppField from '@/components/common/AppField.vue'
 
 const props = defineProps<{
   open: boolean
-  model?: AppEntry | null
-  existing?: AppEntry[]
+  model?: PRApp | null
+  existing?: PRApp[]
 }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
 
@@ -21,9 +21,8 @@ const fieldErrors = reactive<Record<string, string>>({})
 
 const form = reactive({
   name: '',
-  desc: '',
-  kind: 'proxy' as AppKind,
   category: '',
+  description: '',
   domains: '',
   subnets: '',
 })
@@ -36,15 +35,13 @@ watch(
     Object.keys(fieldErrors).forEach((k) => delete fieldErrors[k])
     const m = props.model
     form.name = m?.name ?? ''
-    form.desc = m?.desc ?? ''
-    form.kind = m?.kind ?? 'proxy'
     form.category = m?.category ?? ''
+    form.description = m?.description ?? ''
     form.domains = (m?.domains ?? []).join('\n')
     form.subnets = (m?.subnets ?? []).join('\n')
   },
 )
 
-// 批量粘贴解析（C11）：切分 → 去重 → 区分合法/非法
 const rawDomains = computed(() => splitTokens(form.domains))
 const rawSubnets = computed(() => splitTokens(form.subnets))
 const validDomains = computed(() => dedupe(rawDomains.value.filter((t) => isFQDN(t))))
@@ -80,19 +77,20 @@ async function submit() {
   error.value = ''
   if (!validate()) return
   busy.value = true
-  const payload: Partial<AppEntry> = {
+  const payload: Partial<PRApp> = {
     name: form.name.trim(),
-    desc: form.desc.trim(),
-    kind: form.kind,
     category: form.category.trim(),
+    description: form.description.trim(),
     domains: validDomains.value,
     subnets: validSubnets.value,
   }
   try {
-    if (props.model?.id) {
-      await objectsApi.updateApp(props.model.id, payload)
-    } else {
-      await objectsApi.createApp(payload)
+    const res = props.model?.id
+      ? await policyRoutingApi.updateApp(props.model.id, payload)
+      : await policyRoutingApi.createApp(payload)
+    if (!res.ok) {
+      error.value = res.error?.message ?? '保存应用失败'
+      return
     }
     emit('saved')
     emit('close')
@@ -107,20 +105,13 @@ async function submit() {
 <template>
   <AppModal
     :open="open"
-    :title="model?.id ? '编辑应用条目' : '新建应用条目'"
+    :title="model?.id ? '编辑应用' : '新建应用'"
     :width="560"
     @close="emit('close')"
   >
     <form class="app-form" novalidate @submit.prevent="submit">
       <AppField label="名称" required :error="fieldErrors.name">
         <input v-model="form.name" maxlength="64" placeholder="例如 Netflix" />
-      </AppField>
-
-      <AppField label="动作">
-        <select v-model="form.kind">
-          <option value="proxy">走代理</option>
-          <option value="direct">直连</option>
-        </select>
       </AppField>
 
       <AppField label="分类（可选）">
@@ -134,7 +125,7 @@ async function submit() {
       >
         <textarea v-model="form.domains" rows="4" placeholder="netflix.com&#10;nflxvideo.net" />
         <div v-if="invalidDomains.length" class="invalid-block">
-          <span class="invalid-title">非法域名（不影响保存，但会被忽略前请先修正）：</span>
+          <span class="invalid-title">非法域名（请先修正）：</span>
           <div class="chips">
             <span v-for="d in invalidDomains" :key="d" class="chip invalid">{{ d }}</span>
           </div>
@@ -156,7 +147,7 @@ async function submit() {
       </AppField>
 
       <AppField label="备注（可选）">
-        <input v-model="form.desc" />
+        <input v-model="form.description" />
       </AppField>
 
       <p v-if="error" class="form-error">{{ error }}</p>

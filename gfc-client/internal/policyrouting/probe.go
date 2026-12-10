@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func Probe(req ProbeRequest, groups []Group, policies []Policy, env Env, snap Snapshot) (ProbeResult, error) {
+func Probe(req ProbeRequest, groups []Group, policies []Policy, apps []App, env Env, snap Snapshot) (ProbeResult, error) {
 	src := strings.TrimSpace(req.ProbeSrc)
 	dst := strings.TrimSpace(req.ProbeDst)
 	domain := strings.TrimSpace(strings.ToLower(strings.TrimSuffix(req.ProbeDomain, ".")))
@@ -58,6 +58,7 @@ func Probe(req ProbeRequest, groups []Group, policies []Policy, env Env, snap Sn
 	}
 
 	gm := groupMap(groups)
+	am := appMap(apps)
 	dstIP := parseIPv4(dst)
 	if dstIP == nil && len(resolved) > 0 {
 		dstIP = parseIPv4(resolved[0])
@@ -127,13 +128,15 @@ func Probe(req ProbeRequest, groups []Group, policies []Policy, env Env, snap Sn
 		if !p.Enabled {
 			chain = append(chain, ProbeHop{
 				Layer: LayerUser, ID: p.ID, Name: p.Name, Matched: false,
+				Action: p.Action, TunnelID: p.TunnelID,
 				Reason: "已禁用",
 			})
 			continue
 		}
-		matched, why := policyMatches(p, src, dstIP, domain, resolved, gm)
+		matched, why := policyMatches(p, src, dstIP, domain, resolved, gm, am)
 		hop := ProbeHop{
-			Layer: LayerUser, ID: p.ID, Name: p.Name, Action: p.Action, Matched: matched, Reason: why,
+			Layer: LayerUser, ID: p.ID, Name: p.Name, Action: p.Action,
+			TunnelID: p.TunnelID, Matched: matched, Reason: why,
 		}
 		chain = append(chain, hop)
 		if matched {
@@ -228,7 +231,7 @@ func ingressEligible(src string, env Env) (bool, string) {
 	}
 }
 
-func policyMatches(p Policy, src string, dstIP net.IP, domain string, resolved []string, gm map[string]Group) (bool, string) {
+func policyMatches(p Policy, src string, dstIP net.IP, domain string, resolved []string, gm map[string]Group, am map[string]App) (bool, string) {
 	if p.MatchSrcGroupID != "" {
 		g, ok := gm[p.MatchSrcGroupID]
 		if !ok {
@@ -240,6 +243,21 @@ func policyMatches(p Policy, src string, dstIP net.IP, domain string, resolved [
 		if !ipInList(parseIPv4(src), g.Members) {
 			return false, "源未命中组 " + g.Name
 		}
+	}
+	if p.MatchAppID != "" {
+		a, ok := am[p.MatchAppID]
+		if !ok {
+			return false, "应用缺失"
+		}
+		addrHit := dstIP != nil && len(a.Subnets) > 0 && ipInList(dstIP, a.Subnets)
+		domHit := domain != "" && appDomainMatches(domain, a.Domains)
+		if !addrHit && !domHit {
+			if domain != "" {
+				return false, "域名未命中应用 " + a.Name
+			}
+			return false, "目的未命中应用 " + a.Name
+		}
+		return true, "匹配应用 " + a.Name
 	}
 	if p.MatchDstGroupID != "" {
 		g, ok := gm[p.MatchDstGroupID]
@@ -276,25 +294,25 @@ func systemDefault(dstIP net.IP, snap Snapshot, env Env) ProbeHop {
 	switch NormalizeDefaultAction(env.DefaultAction) {
 	case DefaultActionDirect:
 		return ProbeHop{
-			Layer: LayerSystem, ID: "user_default", Name: "默认直连（反向模式）", Action: ActionDirect, Matched: true,
+			Layer: LayerSystem, ID: "user_default", Name: "直连（反向模式）", Action: ActionDirect, Matched: true,
 			Reason: "默认方向=直连（反向模式）：未命中用户策略 → 直连，不进入系统 catch-all",
 		}
 	case DefaultActionProxy:
 		return ProbeHop{
-			Layer: LayerSystem, ID: "user_default", Name: "默认全部代理", Action: ActionProxy, Matched: true,
+			Layer: LayerSystem, ID: "user_default", Name: "全局代理", Action: ActionProxy, Matched: true,
 			Reason: "默认方向=全部代理：未命中用户策略 → 打标进代理",
 		}
 	}
 	if dstIP != nil && ipInList(dstIP, snap.ExtConst) {
 		return ProbeHop{
 			Layer: LayerSystem, ID: "ext_const", Name: "ext_const", Action: ActionProxy, Matched: true,
-			Reason: "系统默认：目的 ∈ ext_const → 打标进代理",
+			Reason: "规则：目的 ∈ ext_const → 打标进代理",
 		}
 	}
 	if dstIP != nil && ipInList(dstIP, snap.Ext) {
 		return ProbeHop{
 			Layer: LayerSystem, ID: "ext", Name: "ext", Action: ActionProxy, Matched: true,
-			Reason: "系统默认：目的 ∈ ext（动态国际）→ 打标进代理",
+			Reason: "规则：目的 ∈ ext（动态国际）→ 打标进代理",
 		}
 	}
 	routing := strings.ToLower(strings.TrimSpace(env.RoutingMode))
@@ -304,19 +322,42 @@ func systemDefault(dstIP net.IP, snap Snapshot, env Env) ProbeHop {
 	if routing != "global" && dstIP != nil && ipInList(dstIP, snap.TOCN) {
 		return ProbeHop{
 			Layer: LayerSystem, ID: "TO_CN", Name: "TO_CN", Action: ActionDirect, Matched: true,
-			Reason: "系统默认：目的 ∈ TO_CN → 直连 WAN",
+			Reason: "规则：目的 ∈ TO_CN → 直连 WAN",
 		}
 	}
 	if routing == "global" {
 		return ProbeHop{
 			Layer: LayerSystem, ID: "catch_all", Name: "global", Action: ActionProxy, Matched: true,
-			Reason: "系统默认：全局模式 catch-all → 打标进代理",
+			Reason: "全局：catch-all → 打标进代理",
 		}
 	}
 	return ProbeHop{
 		Layer: LayerSystem, ID: "catch_all", Name: "non-CN", Action: ActionProxy, Matched: true,
-		Reason: "系统默认：非 TO_CN / 未命中已知集合 → 打标进代理（与网关分流一致）",
+		Reason: "规则：非 TO_CN / 未命中已知集合 → 打标进代理（与网关分流一致）",
 	}
+}
+
+// appDomainMatches treats a bare application domain as "this host and its
+// subdomains" (matching dnsmasq nftset suffix behaviour), while wildcard
+// members keep the standard one-level wildcard semantics.
+func appDomainMatches(probe string, members []string) bool {
+	if domainMatches(probe, members) {
+		return true
+	}
+	q := canonDomain(probe)
+	if q == "" {
+		return false
+	}
+	for _, m := range members {
+		m = canonDomain(m)
+		if m == "" || isWildcardMember(m) {
+			continue
+		}
+		if strings.HasSuffix(q, "."+m) {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultRFC1918() []string {

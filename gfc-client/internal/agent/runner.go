@@ -33,6 +33,7 @@ type Runner struct {
 	activation        *activation.Service
 	revSSH            *reversessh.Manager
 	pendingReverseSSH bool
+	lastRevSSHMsg     string
 }
 
 func NewRunner(cfg *config.Config, st *store.Store) *Runner {
@@ -237,9 +238,11 @@ func (r *Runner) tick() {
 		if _, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, "", status, proxymode.CommittedMode(r.cfg), config.Version, deviceCmdAck); err != nil {
 			fmt.Printf("heartbeat status: %v\n", err)
 		}
-		if msg != "" {
+		// 仅在状态变化时打印，避免默认关闭状态下每 3 秒刷一条日志。
+		if msg != "" && msg != r.lastRevSSHMsg {
 			fmt.Printf("reverse ssh: %s\n", msg)
 		}
+		r.lastRevSSHMsg = msg
 	}
 
 	bundle, err := client.PullConfig()

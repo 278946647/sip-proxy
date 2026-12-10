@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,21 +27,23 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/dnslists"
 	"github.com/278946647/sip-proxy/gfc-client/internal/envfile"
 	"github.com/278946647/sip-proxy/gfc-client/internal/logtail"
+	"github.com/278946647/sip-proxy/gfc-client/internal/metrics"
 	"github.com/278946647/sip-proxy/gfc-client/internal/network"
 	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
 	"github.com/278946647/sip-proxy/gfc-client/internal/payload"
 	"github.com/278946647/sip-proxy/gfc-client/internal/policyrouting"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
-	"github.com/278946647/sip-proxy/gfc-client/internal/render/unbound"
 	"github.com/278946647/sip-proxy/gfc-client/internal/render/singbox"
+	"github.com/278946647/sip-proxy/gfc-client/internal/render/unbound"
 	"github.com/278946647/sip-proxy/gfc-client/internal/reversessh"
 	"github.com/278946647/sip-proxy/gfc-client/internal/rules"
 	"github.com/278946647/sip-proxy/gfc-client/internal/stats"
 	"github.com/278946647/sip-proxy/gfc-client/internal/store"
 	"github.com/278946647/sip-proxy/gfc-client/internal/traffic"
+	"github.com/278946647/sip-proxy/gfc-client/internal/transparent"
+	"github.com/278946647/sip-proxy/gfc-client/internal/tunnels"
 	"github.com/278946647/sip-proxy/gfc-client/internal/unboundmgr"
 	"github.com/278946647/sip-proxy/gfc-client/internal/upgrade"
-	"github.com/278946647/sip-proxy/gfc-client/internal/transparent"
 )
 
 type Server struct {
@@ -61,6 +64,13 @@ type Server struct {
 	// Phase 2 — object CRUD + JWT auth
 	objs    *objects.Manager
 	authSvc *auth.Service
+
+	// Stage D — user-defined WireGuard/AmneziaWG/GRE tunnels
+	tunnels *tunnels.Manager
+
+	// 客户看板：实时连接速率的采样缓存（sing-box /connections 逐连接计数）
+	connMu   sync.Mutex
+	connPrev map[string]connSample
 }
 
 func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
@@ -104,6 +114,12 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	// Phase 2 — local objects + JWT auth
 	s.objs = objects.NewManager(cfg)
 	s.authSvc = auth.New(cfg)
+	s.tunnels = tunnels.New(cfg)
+	// GRE 链路由 ip 直接创建，netifd 不会在重启后恢复；等待网络就绪后补建。
+	go func() {
+		time.Sleep(8 * time.Second)
+		s.tunnels.RestoreAll()
+	}()
 	// Inject into engine so ReapplyLocal/ReloadSingbox call objs through the
 	// sing-box RenderActive third arg (nil-safe).
 	s.engine.SetObjects(s.objs)
@@ -111,11 +127,23 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	// P3: mirror legacy objects.json into policyrouting groups at startup so
 	// the unified object model is populated. objects.json is left untouched
 	// (sing-box still consumes it until P6). Failure is non-fatal.
-	if n, err := policyrouting.ImportLegacyObjects(policyrouting.NewStore(cfg), s.objs); err != nil {
+	if oc, gc, err := policyrouting.MigrateLegacyObjects(policyrouting.NewStore(cfg), s.objs); err != nil {
 		log.Printf("policyrouting: legacy import failed: %v", err)
-	} else if n > 0 {
-		log.Printf("policyrouting: imported %d legacy object groups", n)
+	} else {
+		if oc > 0 {
+			log.Printf("policyrouting: imported %d legacy objects", oc)
+		}
+		if gc > 0 {
+			log.Printf("policyrouting: imported %d legacy object groups", gc)
+		}
 	}
+
+	// 线路丢包/延迟后台采集（30s 周期，可开关），写入 24h 健康窗口供丢包观测图消费。
+	s.startConnectivityCollector()
+	// 域名策略的 nft 集合保活：避免客户端停止解析后 IP 集合过期导致策略漏匹配。
+	policyrouting.StartDomainSetKeeper(cfg)
+	// 5 秒粒度的内存指标环，供监控页 1 小时内趋势图立即出图。
+	metrics.StartRing()
 
 	return s
 }
@@ -197,10 +225,20 @@ func (s *Server) runRoutingAction(action string) error {
 }
 
 func (s *Server) Router() *gin.Engine {
+	return s.buildRouter(s.mode)
+}
+
+// FlashRouter 返回刷码监听专用路由：仅放行刷码与客户看板接口，
+// 与 admin 监听共用同一个 Server 实例，避免重复启动采集器/接口守卫。
+func (s *Server) FlashRouter() *gin.Engine {
+	return s.buildRouter("flash")
+}
+
+func (s *Server) buildRouter(mode string) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
-	r.Use(s.authMiddleware())
+	r.Use(s.authMiddleware(mode))
 
 	v1 := r.Group("/api/v1")
 	{
@@ -214,6 +252,20 @@ func (s *Server) Router() *gin.Engine {
 		v1.DELETE("/activation", s.clearActivation)
 
 		v1.GET("/nodes", s.listNodes)
+		v1.GET("/connectivity/overview", s.getConnectivityOverview)
+		v1.GET("/connectivity/health", s.getConnectivityHealth)
+		v1.POST("/connectivity/health/check", s.postConnectivityHealthCheck)
+		v1.GET("/connectivity/history", s.getConnectivityHistory)
+		v1.GET("/connectivity/collector", s.getCollectorStatus)
+		v1.POST("/connectivity/collector", s.postCollectorConfig)
+		v1.POST("/connectivity/nodes/test", s.postConnectivityNodeTest)
+		v1.GET("/connectivity/egress", s.getConnectivityEgress)
+		v1.POST("/connectivity/egress/switch", s.postConnectivityEgressSwitch)
+		// 客户看板（:80 刷码页与管理端共用）
+		v1.GET("/connectivity/app-split", s.getCustomerAppSplit)
+		v1.POST("/connectivity/app-split", s.postCustomerAppSplit)
+		v1.GET("/connectivity/connections", s.getCustomerConnections)
+		v1.GET("/connectivity/traffic", s.getCustomerTraffic)
 		v1.GET("/policy/groups", s.listPolicy)
 		v1.PUT("/policy/groups/:id/select", s.selectPolicy)
 		v1.POST("/policy/groups/:id/select", s.selectPolicy)
@@ -248,7 +300,22 @@ func (s *Server) Router() *gin.Engine {
 		v1.GET("/dns/unbound/lookup", s.unboundLookup)
 
 		v1.GET("/policy/egress-routes", s.policyEgressRoutes)
+		v1.GET("/policy/overview", s.getPolicyOverview)
+		v1.GET("/policy-routing/tunnels", s.getPolicyRoutingTunnels)
+		v1.POST("/policy-routing/tunnels", s.postPolicyRoutingTunnels)
+		v1.PUT("/policy-routing/tunnels/:id", s.putPolicyRoutingTunnel)
+		v1.DELETE("/policy-routing/tunnels/:id", s.deletePolicyRoutingTunnel)
+		v1.POST("/policy-routing/tunnels/:id/apply", s.postPolicyRoutingTunnelApply)
+		v1.POST("/policy-routing/tunnel-keypair", s.postPolicyRoutingTunnelKeypair)
 
+		v1.GET("/policy-routing/objects", s.getPolicyRoutingObjects)
+		v1.POST("/policy-routing/objects", s.postPolicyRoutingObjects)
+		v1.PUT("/policy-routing/objects/:id", s.putPolicyRoutingObject)
+		v1.DELETE("/policy-routing/objects/:id", s.deletePolicyRoutingObject)
+		v1.GET("/policy-routing/apps", s.getPolicyRoutingApps)
+		v1.POST("/policy-routing/apps", s.postPolicyRoutingApp)
+		v1.PUT("/policy-routing/apps/:id", s.putPolicyRoutingApp)
+		v1.DELETE("/policy-routing/apps/:id", s.deletePolicyRoutingApp)
 		v1.GET("/policy-routing/groups", s.getPolicyRoutingGroups)
 		v1.PUT("/policy-routing/groups", s.putPolicyRoutingGroups)
 		v1.POST("/policy-routing/groups", s.putPolicyRoutingGroups)
@@ -258,6 +325,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/policy-routing/apply", s.postPolicyRoutingApply)
 		v1.POST("/policy-routing/probe", s.postPolicyRoutingProbe)
 		v1.GET("/policy-routing/system-rules", s.getPolicyRoutingSystemRules)
+		v1.GET("/policy-routing/dataplane", s.getPolicyRoutingDataplane)
 		v1.GET("/policy-routing/settings", s.getPolicyRoutingSettings)
 		v1.PUT("/policy-routing/settings", s.putPolicyRoutingSettings)
 		v1.POST("/policy-routing/settings", s.putPolicyRoutingSettings)
@@ -316,6 +384,7 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/network/interface/delete", s.deleteIface)
 		v1.POST("/network/gateway/apply", s.applyGatewayNet)
 		v1.GET("/vpn/services", s.getVpnServices)
+		v1.GET("/vpn/local-keys", s.getVpnLocalKeys)
 		v1.GET("/network/vlan", s.getVLAN)
 		v1.PUT("/network/vlan", s.putVLAN)
 		v1.POST("/network/vlan", s.putVLAN)
@@ -333,6 +402,11 @@ func (s *Server) Router() *gin.Engine {
 		v1.POST("/settings/proxy-mode/rollback", s.rollbackProxyMode)
 		v1.PUT("/settings/singbox/logging", s.putLogging)
 		v1.POST("/settings/singbox/logging", s.putLogging)
+		v1.GET("/maintenance/config/export", s.exportConfig)
+		v1.POST("/maintenance/config/import", s.importConfig)
+		v1.GET("/system/time", s.getSystemTime)
+		v1.PUT("/system/time", s.putSystemTime)
+		v1.POST("/system/time", s.putSystemTime)
 
 		// ---- Phase 2: local object CRUD + policy apply + auth ----
 		v1.GET("/objects/addresses", s.listAddresses)
@@ -362,11 +436,11 @@ func (s *Server) Router() *gin.Engine {
 		legacy.POST("/line-code", s.flashLegacy)
 	}
 
-	r.NoRoute(s.serveStatic)
+	r.NoRoute(func(c *gin.Context) { s.serveStaticMode(c, mode) })
 	return r
 }
 
-func (s *Server) authMiddleware() gin.HandlerFunc {
+func (s *Server) authMiddleware(mode string) gin.HandlerFunc {
 	// Paths that always pass auth — flash-mode whitelist + login endpoint
 	// (login is needed to obtain JWT in the first place).
 	alwaysOpen := []string{
@@ -381,8 +455,22 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 		p := c.Request.URL.Path
 
 		// flash-mode whitelist
-		if s.mode == "flash" {
-			if p == "/api/v1/health" || strings.HasPrefix(p, "/api/v1/activation") || p == "/api/line-code" {
+		if mode == "flash" {
+			// 静态页面与前端资源（/flash.html、/assets/* 等）不走 API 鉴权，
+			// 否则真机以 flash 模式监听 80 时连页面本身都会被 401 拦掉。
+			if !strings.HasPrefix(p, "/api/") {
+				c.Next()
+				return
+			}
+			if p == "/api/v1/health" || strings.HasPrefix(p, "/api/v1/activation") || p == "/api/line-code" ||
+				p == "/api/v1/auth/login" || p == "/api/v1/auth/status" {
+				c.Next()
+				return
+			}
+			// 客户看板：仅放行应用分流（读写）与连接/流量只读查询。
+			if p == "/api/v1/connectivity/app-split" ||
+				p == "/api/v1/connectivity/connections" ||
+				p == "/api/v1/connectivity/traffic" {
 				c.Next()
 				return
 			}
@@ -446,7 +534,7 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 		// still rejected above, so the console gets fast feedback.
 		// Set GFC_AUTH_ENFORCE=true after the new console is verified to make
 		// the admin/api ports require credentials.
-		if !enforceAuth && (s.mode == "admin" || s.mode == "api") {
+		if !enforceAuth && (mode == "admin" || mode == "api") {
 			c.Next()
 			return
 		}
@@ -525,11 +613,11 @@ func (s *Server) getTrafficHistory(c *gin.Context) {
 		})
 	}
 	s.ok(c, map[string]any{
-		"iface":             iface,
-		"hours":             hours,
-		"interval_seconds":  60,
-		"retention_hours":   48,
-		"samples":           rows,
+		"iface":            iface,
+		"hours":            hours,
+		"interval_seconds": 60,
+		"retention_hours":  48,
+		"samples":          rows,
 		"summary": map[string]any{
 			"total_in":     totalIn,
 			"total_out":    totalOut,
@@ -562,6 +650,44 @@ func (s *Server) getSystemMetricsHistory(c *gin.Context) {
 			"disk_percent": m.DiskPercent,
 		})
 	}
+	// 1 小时以内优先返回 5 秒内存环，页面首屏即可画满整个窗口；
+	// 分钟级落库点保留用于补足内存环启动前的部分。
+	if hours <= 1 {
+		if ring := metrics.RingSince(since.Unix()); len(ring) > 0 {
+			type point struct {
+				cpu, mem, disk float64
+			}
+			merged := make(map[int64]point, len(samples)+len(ring))
+			for _, m := range samples {
+				merged[m.TS] = point{m.CPUPercent, m.MemPercent, m.DiskPercent}
+			}
+			for _, p := range ring {
+				merged[p.TS] = point{p.CPU, p.Mem, p.Disk}
+			}
+			keys := make([]int64, 0, len(merged))
+			for k := range merged {
+				keys = append(keys, k)
+			}
+			sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+			rows = rows[:0]
+			for _, k := range keys {
+				p := merged[k]
+				rows = append(rows, map[string]any{
+					"ts":           time.Unix(k, 0).UTC().Format(time.RFC3339),
+					"cpu_percent":  p.cpu,
+					"mem_percent":  p.mem,
+					"disk_percent": p.disk,
+				})
+			}
+			s.ok(c, map[string]any{
+				"hours":            hours,
+				"interval_seconds": int(metrics.RingInterval.Seconds()),
+				"retention_hours":  168,
+				"samples":          rows,
+			})
+			return
+		}
+	}
 	s.ok(c, map[string]any{
 		"hours":            hours,
 		"interval_seconds": 60,
@@ -583,23 +709,30 @@ func (s *Server) getTrafficInterfaces(c *gin.Context) {
 	)
 	defaultIface := config.TunInterface
 	if len(ifaces) > 0 {
-		hasTun := false
-		for _, name := range ifaces {
-			if name == config.TunInterface {
-				hasTun = true
-				break
+		has := func(name string) bool {
+			for _, n := range ifaces {
+				if n == name {
+					return true
+				}
 			}
+			return false
 		}
-		if !hasTun {
+		// 默认展示主隧道接口：优先 awg0，其次 gfctun，最后回退第一个可用网卡。
+		switch {
+		case has(s.cfg.AwgIface):
+			defaultIface = s.cfg.AwgIface
+		case has(config.TunInterface):
+			defaultIface = config.TunInterface
+		default:
 			defaultIface = ifaces[0]
 		}
 	}
 	s.ok(c, map[string]any{
-		"interfaces":        ifaces,
-		"default":           defaultIface,
-		"retention_hours":   48,
-		"interval_seconds":  60,
-		"include_tunnel":    includeTunnel,
+		"interfaces":       ifaces,
+		"default":          defaultIface,
+		"retention_hours":  48,
+		"interval_seconds": 60,
+		"include_tunnel":   includeTunnel,
 	})
 }
 
@@ -1211,12 +1344,18 @@ func errString(err error) string {
 }
 
 func (s *Server) getLogs(c *gin.Context) {
-	service := c.DefaultQuery("service", "agent")
-	lines := 200
-	if n, err := parseInt(c.Query("lines")); err == nil {
-		lines = n
+	opt := logtail.Options{
+		Service: c.Query("service"),
+		Level:   c.Query("level"),
+		Query:   c.Query("q"),
+		Lines:   200,
+		Compact: c.Query("compact") == "1",
+		Events:  c.Query("events") == "1",
 	}
-	s.ok(c, logtail.Tail(s.cfg, service, lines))
+	if n, err := parseInt(c.Query("lines")); err == nil {
+		opt.Lines = n
+	}
+	s.ok(c, logtail.Query(s.cfg, opt))
 }
 
 func (s *Server) getSettings(c *gin.Context) {
@@ -1254,6 +1393,7 @@ func (s *Server) getSettings(c *gin.Context) {
 	settings["lan_iface"] = lanIf
 	settings["lan_bridge_ports"] = transparent.BridgePorts(lanIf)
 	settings["routing_mode"] = singbox.NewRenderer(s.cfg).RoutingMode()
+	settings["default_action"] = s.policyRouting().GetSettings().DefaultAction
 	liveMode := "standard"
 	if bundle := s.engine.LoadBundle(); bundle != nil {
 		if v := strings.TrimSpace(fmt.Sprint(bundle["liveMode"])); v != "" && v != "<nil>" {
@@ -1461,7 +1601,35 @@ func (s *Server) putSettings(c *gin.Context) {
 		s.fail(c, 400, err.Error())
 		return
 	}
+	// 分流模式（规则/全局/直连）与 routing_mode 保持单一数据源：
+	// system→split、proxy→global、direct→split（直连由策略 overlay 的 tail 实现）。
+	defaultAction := ""
+	if action, ok := body["default_action"].(string); ok && strings.TrimSpace(action) != "" {
+		action = policyrouting.NormalizeDefaultAction(action)
+		switch action {
+		case policyrouting.DefaultActionSystem, policyrouting.DefaultActionDirect, policyrouting.DefaultActionProxy:
+		default:
+			s.fail(c, 400, "default_action 需为 system / direct / proxy")
+			return
+		}
+		defaultAction = action
+		body["default_action"] = action
+		if action == policyrouting.DefaultActionProxy {
+			body["routing_mode"] = "global"
+		} else {
+			body["routing_mode"] = "split"
+		}
+	}
 	_ = s.store.UpdateSettings(body)
+	if defaultAction != "" {
+		svc := s.policyRouting()
+		st := svc.GetSettings()
+		st.DefaultAction = defaultAction
+		if err := svc.PutSettings(st); err != nil {
+			s.fail(c, 500, err.Error())
+			return
+		}
+	}
 
 	result := map[string]any{"saved": true}
 	routingChanged := false
@@ -1742,17 +1910,17 @@ func (s *Server) policyEgressRoutes(c *gin.Context) {
 		return
 	}
 	s.ok(c, map[string]any{
-		"status":           "ready_store",
-		"message":          "用户策略路由存盘/试算已开放；nft usr_* overlay 待阶段 B 接线。",
-		"dataplane_note":   eff.DataplaneNote,
-		"policy_count":     len(eff.Policies),
-		"group_count":      len(eff.Groups),
-		"mark_path":        eff.MarkPath,
+		"status":         "ready_store",
+		"message":        "用户策略路由存盘/试算已开放；nft usr_* overlay 待阶段 B 接线。",
+		"dataplane_note": eff.DataplaneNote,
+		"policy_count":   len(eff.Policies),
+		"group_count":    len(eff.Groups),
+		"mark_path":      eff.MarkPath,
 	})
 }
 
-func (s *Server) serveStatic(c *gin.Context) {
-	if s.mode == "api" {
+func (s *Server) serveStaticMode(c *gin.Context, mode string) {
+	if mode == "api" {
 		c.JSON(http.StatusNotFound, gin.H{
 			"ok":    false,
 			"error": gin.H{"message": "管理界面请使用 LuCI: /cgi-bin/luci/admin/gfc"},
@@ -1763,7 +1931,7 @@ func (s *Server) serveStatic(c *gin.Context) {
 	webRoot := s.cfg.Paths.WebRoot
 	reqPath := c.Request.URL.Path
 
-	if s.mode == "flash" {
+	if mode == "flash" {
 		if reqPath == "/" {
 			c.Redirect(http.StatusFound, "/flash.html")
 			return
@@ -1787,7 +1955,7 @@ func (s *Server) serveStatic(c *gin.Context) {
 
 	path := reqPath
 	if path == "/" {
-		if s.mode == "admin" {
+		if mode == "admin" {
 			path = "/index.html"
 		} else {
 			c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": gin.H{"message": "use /api/v1"}})
@@ -1852,7 +2020,7 @@ func (s *Server) authStatus(c *gin.Context) {
 	exists := s.authSvc.AdminExists()
 	s.ok(c, gin.H{
 		"admin_exists": exists,
-		"admin":       exists,
+		"admin":        exists,
 	})
 }
 

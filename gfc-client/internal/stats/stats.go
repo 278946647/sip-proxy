@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
@@ -239,16 +240,33 @@ func tailFile(path string, n int) ([]string, error) {
 	return ring, sc.Err()
 }
 
+var (
+	cpuMu        sync.Mutex
+	cpuPrevIdle  uint64
+	cpuPrevTotal uint64
+	cpuInited    bool
+)
+
+// cpuPercent 用两次 /proc/stat 采样的差值计算，避免每次调用都 sleep 200ms。
+// 第一次调用用 100ms 的短采样建立基线；之后直接使用距上次调用的区间。
 func cpuPercent() float64 {
-	idle0, total0 := readCPUStat()
-	time.Sleep(200 * time.Millisecond)
-	idle1, total1 := readCPUStat()
-	if total1 <= total0 {
+	cpuMu.Lock()
+	defer cpuMu.Unlock()
+	idle, total := readCPUStat()
+	if !cpuInited {
+		cpuInited = true
+		cpuPrevIdle, cpuPrevTotal = idle, total
+		time.Sleep(100 * time.Millisecond)
+		idle, total = readCPUStat()
+	}
+	if total <= cpuPrevTotal {
+		cpuPrevIdle, cpuPrevTotal = idle, total
 		return 0
 	}
-	idle := float64(idle1 - idle0)
-	total := float64(total1 - total0)
-	return (1 - idle/total) * 100
+	dIdle := idle - cpuPrevIdle
+	dTotal := total - cpuPrevTotal
+	cpuPrevIdle, cpuPrevTotal = idle, total
+	return (1 - float64(dIdle)/float64(dTotal)) * 100
 }
 
 func readCPUStat() (idle, total uint64) {

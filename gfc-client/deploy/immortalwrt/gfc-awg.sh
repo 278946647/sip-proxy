@@ -22,7 +22,7 @@ APPLIED="${GFC_ETC}/awg0.applied"
 APPLIED_SETCONF="${GFC_ETC}/awg0.applied.setconf"
 TUN_IFACE="${GFC_TUN_INTERFACE:-gfctun}"
 TABLE="${GFC_POLICY_TABLE:-2022}"
-AWG_MSS="${GFC_AWG_MSS:-1360}"
+AWG_MSS="${GFC_AWG_MSS:-1240}"
 
 json_path() {
 	local f="$1" p="$2" key
@@ -154,7 +154,11 @@ if ! command -v awg >/dev/null 2>&1; then
 	exit 1
 fi
 ensure_kernel || exit 1
-is_uint "$MTU" || MTU=1280
+# 盒子端与转发节点保持一致：awg MTU 默认/上限为 1280，
+# 平台下发更大值时收敛到 1280，避免隧道内分片。
+if ! is_uint "$MTU" || [ "$MTU" -gt 1280 ]; then
+	MTU=1280
+fi
 is_uint "$KEEPALIVE" || KEEPALIVE=25
 
 mkdir -p "$GFC_ETC"
@@ -216,7 +220,7 @@ chmod 600 "$TMP"
 } >"$TMP_SET"
 chmod 600 "$TMP_SET"
 
-if [ -f "$SETCONF" ] && cmp -s "$TMP_SET" "$SETCONF" && iface_up; then
+if [ -f "$SETCONF" ] && [ -f "$CONF" ] && cmp -s "$TMP_SET" "$SETCONF" && cmp -s "$TMP" "$CONF" && iface_up; then
 	set_active_route "$AWG_IFACE"
 	echo "awg: unchanged, table $TABLE default -> $AWG_IFACE (params ${CHECKSUM:-n/a})"
 	exit 0
@@ -245,7 +249,9 @@ destroy_iface
 if [ -f "${CONF}.bak" ] && [ -f "${SETCONF}.bak" ]; then
 	old_addr="$(sed -n 's/^Address = //p' "${CONF}.bak" | head -1)"
 	old_mtu="$(sed -n 's/^MTU = //p' "${CONF}.bak" | head -1)"
-	is_uint "$old_mtu" || old_mtu=1280
+	if ! is_uint "$old_mtu" || [ "$old_mtu" -gt 1280 ]; then
+		old_mtu=1280
+	fi
 	if [ -n "$old_addr" ]; then
 		create_iface "$old_addr" "$old_mtu" "${SETCONF}.bak" || true
 		cp -f "${CONF}.bak" "$CONF" 2>/dev/null || true

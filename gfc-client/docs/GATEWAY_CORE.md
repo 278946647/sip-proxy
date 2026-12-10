@@ -67,7 +67,7 @@ nft PREROUTING mangle (TCP/UDP ≠53/67/68 → mark 0x2023)
  ↓
 ip rule: fwmark 0x2023 lookup table 2022
  ↓
-ip route table 2022: default dev gfctun
+ip route table 2022: default dev {awg0 | gfctun}   ← 由 egress.json 的 desired 决定，默认 awg0
  ↓
 sing-box TUN inbound（无 auto_route / auto_redirect）
  ↓
@@ -135,7 +135,9 @@ LAN 非 TCP 非 CN / ext / ext_const
 
 ```bash
 ip rule add pref 100 fwmark 0x2023 table 2022
-ip route add default dev gfctun table 2022
+# 出站设备由 /gfc-client/data/egress.json 的 desired 决定（awg|vless），默认 awg0：
+ip route add default dev awg0   table 2022   # desired=awg
+ip route replace default dev gfctun table 2022  # desired=vless（手动切换到 sing-box）
 ```
 
 常量（`deploy/lib-policy-routing.sh`）：
@@ -143,6 +145,7 @@ ip route add default dev gfctun table 2022
 - `GFC_POLICY_MARK=0x2023`
 - `GFC_POLICY_TABLE=2022`
 - `GFC_TUN_INTERFACE=gfctun`
+- `GFC_AWG_INTERFACE=awg0`（可选，默认 awg0）
 
 ### sing-box
 

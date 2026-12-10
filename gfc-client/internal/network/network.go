@@ -650,6 +650,62 @@ func (m *Manager) ApplyDeviceRoutes() []string {
 	return msgs
 }
 
+// EnsureDeviceRoutes re-applies configured device routes that disappeared, e.g.
+// after the routing script re-creates a tunnel interface (awg0/gfctun).
+// Returns nil when everything is already in place.
+func (m *Manager) EnsureDeviceRoutes() []string {
+	cfg := m.LoadRoutes()
+	out, err := exec.Command("ip", "route", "show").Output()
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(out), "\n")
+	for _, raw := range objectList(cfg["routes"]) {
+		if !strings.EqualFold(strings.TrimSpace(text(raw["kind"])), "dev") {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(text(raw["enabled"])), "false") {
+			continue
+		}
+		dev := strings.TrimSpace(text(raw["device"]))
+		if dev == "" {
+			dev = strings.TrimSpace(text(raw["interface"]))
+		}
+		dest := strings.TrimSpace(text(raw["destination"]))
+		if dest == "" {
+			dest = strings.TrimSpace(text(raw["target"]))
+		}
+		if dest == "" || dev == "" {
+			continue
+		}
+		cidr := dest
+		if !strings.Contains(cidr, "/") {
+			cidr = fmt.Sprintf("%s/%d", dest, netmaskPrefix(strings.TrimSpace(text(raw["netmask"])), 32))
+		}
+		needle := strings.TrimSuffix(cidr, "/32")
+		found := false
+		for _, line := range lines {
+			f := strings.Fields(line)
+			if len(f) == 0 || f[0] != needle {
+				continue
+			}
+			for i := 1; i < len(f)-1; i++ {
+				if f[i] == "dev" && f[i+1] == dev {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return m.ApplyDeviceRoutes()
+		}
+	}
+	return nil
+}
+
 // routeKey 用 出接口|目标 作为路由的稳定匹配键，用于在保存时继承已有来源。
 func routeKey(r map[string]any) string {
 	dest := strings.TrimSpace(text(r["destination"]))

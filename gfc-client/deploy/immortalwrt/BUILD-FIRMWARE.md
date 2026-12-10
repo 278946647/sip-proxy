@@ -3,7 +3,7 @@
 > **状态 / 卡点 / 踩坑：** [`FIRMWARE-BUILD-HANDOFF.md`](FIRMWARE-BUILD-HANDOFF.md)  
 > **Cursor 规则：** [`.cursor/rules/gfc-firmware-build.mdc`](../../../.cursor/rules/gfc-firmware-build.mdc)  
 > **包版本（源码）：** `gfc-client` 以 `package/Makefile` 的 `PKG_VERSION`-`rPKG_RELEASE` 与构建机 manifest 为准（当前 **2.1.0-r1**；**试编不升号**）  
-> **最后更新：** 2026-09-15（OEM 强制 `kmod-veth`；预装 WireGuard / OpenVPN 用户态，非当前数据面）
+> **最后更新：** 2026-12-10（加入 `kmod-gre`；OEM 强制 `kmod-veth`；预装 WireGuard / OpenVPN 用户态，非当前数据面）
 
 本手册面向**构建机操作人员**：按目录、命令、模块、验收步骤操作即可产出可刷盘镜像。
 
@@ -95,7 +95,7 @@ grep PKG_RELEASE "$GFC_REPO/deploy/immortalwrt/package/Makefile"
 
 # ---- 1) 本批新增：透明 veth + 未来 VPN ----
 echo "=== NEW: transparent veth + future VPN ==="
-grep -E '^(kmod-veth|kmod-dummy|kmod-nft-netdev|kmod-wireguard|kmod-udptunnel4|kmod-udptunnel6|kmod-crypto-lib-chacha20poly1305|kmod-crypto-lib-curve25519|wireguard-tools|openvpn-openssl) ' "$MANIFEST"
+grep -E '^(kmod-veth|kmod-dummy|kmod-nft-netdev|kmod-wireguard|kmod-udptunnel4|kmod-udptunnel6|kmod-crypto-lib-chacha20poly1305|kmod-crypto-lib-curve25519|wireguard-tools|openvpn-openssl|kmod-gre) ' "$MANIFEST"
 find "$ORIG/lib/modules" \( -name 'veth.ko' -o -name 'veth.ko.gz' -o -name 'veth.ko.xz' \) | head -1
 find "$ORIG/lib/modules" \( -name 'dummy.ko' -o -name 'dummy.ko.gz' -o -name 'dummy.ko.xz' \) | head -1
 find "$ORIG/lib/modules" \( -name 'nft_fwd_netdev.ko' -o -name 'nft_fwd_netdev.ko.gz' -o -name 'nft_fwd_netdev.ko.xz' \) | head -1
@@ -141,7 +141,7 @@ need = [
     "kmod-wireguard", "kmod-udptunnel4", "kmod-udptunnel6",
     "kmod-crypto-lib-chacha20poly1305", "kmod-crypto-lib-chacha20", "kmod-crypto-lib-poly1305",
     "kmod-crypto-lib-curve25519", "kmod-crypto-kpp", "kmod-crypto-hash",
-    "wireguard-tools", "openvpn-openssl",
+    "wireguard-tools", "openvpn-openssl", "kmod-gre",
 ]
 text = open(manifest, encoding="utf-8", errors="replace").read().splitlines()
 have = set()
@@ -163,7 +163,7 @@ def find_ko(name):
                 return os.path.join(root, f)
     return None
 for ko in ("veth.ko", "dummy.ko", "nft_fwd_netdev.ko", "wireguard.ko",
-           "libchacha20poly1305.ko"):
+           "ip_gre.ko", "libchacha20poly1305.ko"):
     p = find_ko(ko)
     if not p:
         print("MISSING ORIG kmod:", ko)
@@ -201,7 +201,7 @@ ls gfc-build-*.img.gz.sha256
 sha256sum -c gfc-build-*.img.gz.sha256
 ```
 
-期望：python 打印 `OEM package check passed`；manifest 同时有 **kmod-veth** 与 **openvpn-openssl** / **wireguard-tools**；ORIG 有 `veth.ko` + `wireguard.ko` + `openvpn`。
+期望：python 打印 `OEM package check passed`；manifest 同时有 **kmod-veth** 与 **openvpn-openssl** / **wireguard-tools** / **kmod-gre**；ORIG 有 `veth.ko` + `wireguard.ko` + `ip_gre.ko` + `openvpn`。
 
 ---
 
@@ -251,6 +251,7 @@ sha256sum -c gfc-build-*.img.gz.sha256
 | `kmod-wireguard` + `kmod-udptunnel4/6` + `wireguard-tools` | **预装**未来隧道；**不**作为当前数据面、**不** enable |
 | `kmod-crypto-lib-chacha20poly1305` + `kmod-crypto-lib-curve25519`（及 chacha20/poly1305/kpp/hash） | WireGuard 加密库；OEM **禁止 oldconfig**，必须显式 `=y`，否则 ipkg-build 报缺 `libchacha20poly1305.ko` / `curve25519-x86_64.ko` |
 | `openvpn-openssl` | **预装**未来隧道（OpenSSL 变体）；**不** enable；无 `luci-app-openvpn` |
+| `kmod-gre` | **预装** GRE 内核模块；用户隧道由客户端 `ip link ... type gre` 直接建链（不依赖 netifd proto 包） |
 | `libcap-bin` | sing-box 非 root 能力（setcap） |
 | `ip-full` | 策略路由等 |
 | `tc-tiny` + `kmod-sched-core` + `kmod-ifb` | HTB 带宽限速（**无** `kmod-sched-htb`）；二进制在 `/usr/libexec/tc-tiny`，`/sbin/tc` 为 ALTERNATIVES |

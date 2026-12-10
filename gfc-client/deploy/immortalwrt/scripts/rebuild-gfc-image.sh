@@ -176,7 +176,7 @@ merge_gfc_config() {
     kmod-wireguard kmod-udptunnel4 kmod-udptunnel6 \
     kmod-crypto-lib-chacha20poly1305 kmod-crypto-lib-chacha20 kmod-crypto-lib-poly1305 \
     kmod-crypto-lib-curve25519 kmod-crypto-kpp kmod-crypto-hash \
-    wireguard-tools openvpn-openssl kmod-amneziawg amneziawg-tools; do
+    wireguard-tools openvpn-openssl kmod-amneziawg amneziawg-tools kmod-gre; do
     grep -q "^CONFIG_PACKAGE_${pkg}=y$" "$merged" \
       || die "merge skipped required CONFIG_PACKAGE_${pkg}=y (Kconfig missing? feeds install parted/luci/openssh?)"
   done
@@ -261,7 +261,7 @@ verify_dotconfig() {
     kmod-wireguard kmod-udptunnel4 kmod-udptunnel6 \
     kmod-crypto-lib-chacha20poly1305 kmod-crypto-lib-chacha20 kmod-crypto-lib-poly1305 \
     kmod-crypto-lib-curve25519 kmod-crypto-kpp kmod-crypto-hash \
-    wireguard-tools openvpn-openssl kmod-amneziawg amneziawg-tools; do
+    wireguard-tools openvpn-openssl kmod-amneziawg amneziawg-tools kmod-gre; do
     grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || die ".config missing CONFIG_PACKAGE_${pkg}=y"
     # Must use if/then: under set -e, "grep -q && die" returns 1 when absent and aborts the script.
     if grep -qE "^# CONFIG_PACKAGE_${pkg} is not set$" .config; then
@@ -736,7 +736,7 @@ compile_r16_service_baseline() {
 compile_oem_vpn_packages() {
   local openvpn_tgt="" wg_tgt="" cand crypto
   cd "$IMT_SRC"
-  log "compile kmod-wireguard / wireguard-tools / openvpn-openssl (OEM future VPN; not dataplane)"
+  log "compile kmod-wireguard / kmod-gre / wireguard-tools / openvpn-openssl (OEM future VPN; not dataplane)"
 
   make package/kernel/linux/compile -j"$JOBS" V=s \
     || die "package/kernel/linux compile failed while packing WireGuard kmods"
@@ -746,6 +746,8 @@ compile_oem_vpn_packages() {
     || die "kmod-udptunnel4 ipk not produced — WireGuard IPv4 UDP tunnel dep"
   find bin -name 'kmod-udptunnel6_*.ipk' -print | grep -q . \
     || die "kmod-udptunnel6 ipk not produced — WireGuard IPv6 UDP tunnel dep"
+  find bin -name 'kmod-gre_*.ipk' -print | grep -q . \
+    || die "kmod-gre ipk not produced — check CONFIG_PACKAGE_kmod-gre=y (GRE user tunnels)"
   for crypto in kmod-crypto-lib-chacha20poly1305 kmod-crypto-lib-chacha20 \
     kmod-crypto-lib-poly1305 kmod-crypto-lib-curve25519 kmod-crypto-kpp kmod-crypto-hash; do
     find bin -name "${crypto}_*.ipk" -print | grep -q . \
@@ -1077,7 +1079,7 @@ verify_required_gfc_ipks() {
     kmod-wireguard kmod-udptunnel4 kmod-udptunnel6
     kmod-crypto-lib-chacha20poly1305 kmod-crypto-lib-chacha20 kmod-crypto-lib-poly1305
     kmod-crypto-lib-curve25519 kmod-crypto-kpp kmod-crypto-hash
-    wireguard-tools openvpn-openssl
+    wireguard-tools openvpn-openssl kmod-gre
     nftables-json curl wget-ssl tcpdump iftop bmon autossh dropbear
     openssh-client openssh-keygen uhttpd rpcd odhcpd-ipv6only
     libcap libcap-bin ca-bundle ip-full resize2fs parted partx-utils losetup
@@ -1788,7 +1790,7 @@ verify_manifest() {
   log "ORIG trans kmods: $dummy_ko $veth_ko $fwd_ko"
   for pkg in kmod-wireguard kmod-udptunnel4 kmod-udptunnel6 \
     kmod-crypto-lib-chacha20poly1305 kmod-crypto-lib-curve25519 \
-    wireguard-tools openvpn-openssl; do
+    wireguard-tools openvpn-openssl kmod-gre; do
     grep -qE "^${pkg}( |$)" "$manifest" \
       || die "manifest missing ${pkg} (OEM future VPN — check CONFIG_PACKAGE_${pkg}=y)"
   done
@@ -1798,6 +1800,11 @@ verify_manifest() {
   done
   wg_ko="$(find "$orig/lib/modules" \( -name 'wireguard.ko' -o -name 'wireguard.ko.gz' -o -name 'wireguard.ko.xz' \) 2>/dev/null | head -1)"
   [[ -n "$wg_ko" ]] || die "ORIG missing wireguard.ko — CONFIG_PACKAGE_kmod-wireguard=y did not ship"
+  gre_ko="$(find "$orig/lib/modules" \( \
+    -name 'ip_gre.ko' -o -name 'ip_gre.ko.gz' -o -name 'ip_gre.ko.xz' \
+    -o -name 'gre.ko' -o -name 'gre.ko.gz' -o -name 'gre.ko.xz' \
+  \) 2>/dev/null | head -1)"
+  [[ -n "$gre_ko" ]] || die "ORIG missing ip_gre.ko/gre.ko — CONFIG_PACKAGE_kmod-gre=y did not ship (GRE user tunnels)"
   chacha_ko="$(find "$orig/lib/modules" \( -name 'libchacha20poly1305.ko' -o -name 'libchacha20poly1305.ko.gz' -o -name 'libchacha20poly1305.ko.xz' \) 2>/dev/null | head -1)"
   curve_ko="$(find "$orig/lib/modules" \( \
     -name 'libcurve25519-generic.ko' -o -name 'libcurve25519-generic.ko.gz' -o -name 'libcurve25519-generic.ko.xz' \
@@ -1815,9 +1822,9 @@ verify_manifest() {
   [[ -x "$orig/usr/bin/awg" || -x "$orig/usr/sbin/awg" ]] \
     || die "ORIG missing awg binary — CONFIG_PACKAGE_amneziawg-tools=y did not ship"
   log "ORIG AWG: $awg_ko awg=$(ls "$orig/usr/bin/awg" "$orig/usr/sbin/awg" 2>/dev/null | head -1)"
-  log "ORIG VPN: $wg_ko wg=$(ls "$orig/usr/bin/wg" "$orig/usr/sbin/wg" 2>/dev/null | head -1) openvpn=$(ls "$orig/usr/sbin/openvpn" "$orig/usr/bin/openvpn" 2>/dev/null | head -1)"
+  log "ORIG VPN: $wg_ko wg=$(ls "$orig/usr/bin/wg" "$orig/usr/sbin/wg" 2>/dev/null | head -1) openvpn=$(ls "$orig/usr/sbin/openvpn" "$orig/usr/bin/openvpn" 2>/dev/null | head -1) gre=$gre_ko"
   log "manifest VPN lines:"
-  grep -E '^(kmod-wireguard|kmod-udptunnel4|kmod-udptunnel6|kmod-crypto-lib-chacha20poly1305|kmod-crypto-lib-curve25519|wireguard-tools|openvpn-openssl) ' "$manifest" || true
+  grep -E '^(kmod-wireguard|kmod-udptunnel4|kmod-udptunnel6|kmod-crypto-lib-chacha20poly1305|kmod-crypto-lib-curve25519|wireguard-tools|openvpn-openssl|kmod-gre) ' "$manifest" || true
   if ! grep -qE '^odhcpd(-ipv6only)?( |$)' "$manifest"; then
     die "manifest missing odhcpd / odhcpd-ipv6only"
   fi

@@ -794,7 +794,16 @@ func (m *Manager) StartIfaceGuard() {
 
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
+		tick := 0
 		for range t.C {
+			tick++
+			// 隧道接口被 gfc-routing 重建后，内核会丢掉挂在设备上的静态路由；
+			// 每 30s 检查一次并自动恢复。
+			if tick%6 == 0 {
+				if msgs := m.EnsureDeviceRoutes(); len(msgs) > 0 {
+					log.Printf("routes: 检测到设备路由缺失，已恢复: %v", msgs)
+				}
+			}
 			ifaceGuardMu.Lock()
 			if p, _ := loadIfacePending(m.cfg); p != nil && pendingExpired(p, time.Now().UTC()) {
 				log.Printf("iface-guard: %s 变更超时未确认，自动回滚", p.Name)

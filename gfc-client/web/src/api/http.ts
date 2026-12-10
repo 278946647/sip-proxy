@@ -1,4 +1,5 @@
 import axios from 'axios'
+import type { AxiosRequestConfig } from 'axios'
 import { getToken, removeToken } from '@/utils/auth'
 import type { ApiResponse } from './types/common'
 
@@ -33,8 +34,12 @@ export async function get<T>(url: string, params?: Record<string, unknown>) {
   return http.get<never, ApiResponse<T>>(url, { params })
 }
 
-export async function post<T>(url: string, data?: unknown) {
-  return http.post<never, ApiResponse<T>>(url, data)
+export async function getBlob(url: string, params?: Record<string, unknown>) {
+  return http.get<never, Blob>(url, { params, responseType: 'blob' })
+}
+
+export async function post<T>(url: string, data?: unknown, config?: AxiosRequestConfig) {
+  return http.post<never, ApiResponse<T>>(url, data, config)
 }
 
 export async function put<T>(url: string, data?: unknown) {

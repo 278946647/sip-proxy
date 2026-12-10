@@ -14,7 +14,7 @@ func TestBuildOverlayChainNFTOrderAndSafety(t *testing.T) {
 		{ID: "ovr_hi", Name: "hi", Enabled: true, Rank: 0, Action: ActionDirect, MatchSrcGroupID: "g1", MatchDstGroupID: "g2"},
 		{ID: "ovr_lo", Name: "lo", Enabled: true, Rank: 1, Action: ActionProxy, MatchSrcGroupID: "g1"},
 	}
-	text, err := buildOverlayChainNFT(groups, policies, Env{ProxyMode: "gateway", Mark: "0x2023"}, "br-lan", "eth0", "0x00002023")
+	text, err := buildOverlayChainNFT(groups, policies, Env{ProxyMode: "gateway", Mark: "0x2023"}, "br-lan", "eth0", "0x00002023", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestBuildOverlayChainNFTBypassWAN(t *testing.T) {
 		ID: "ovr_1", Name: "src-only", Enabled: true, Rank: 0, Action: ActionProxy,
 		MatchSrcGroupID: "g1",
 	}}
-	text, err := buildOverlayChainNFT(groups, policies, Env{ProxyMode: "bypass"}, "br-lan", "eth0", "0x00002023")
+	text, err := buildOverlayChainNFT(groups, policies, Env{ProxyMode: "bypass"}, "br-lan", "eth0", "0x00002023", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestBuildOverlayChainNFTTransparent(t *testing.T) {
 		ID: "ovr_1", Name: "src-only", Enabled: true, Rank: 0, Action: ActionProxy,
 		MatchSrcGroupID: "g1",
 	}}
-	text, err := buildOverlayChainNFT(groups, policies, Env{ProxyMode: "transparent"}, "br-lan", "eth0", "0x00002023")
+	text, err := buildOverlayChainNFT(groups, policies, Env{ProxyMode: "transparent"}, "br-lan", "eth0", "0x00002023", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,8 @@ func loadSnoopTargets(cfg *config.Config) []snoopTarget {
 	if err != nil {
 		return nil
 	}
-	needed := collectNeededGroups(policies, groupMap(groups))
+	apps, _ := st.LoadApps()
+	needed := collectNeededGroups(policies, groupMap(groups), expandApps(apps, policies))
 	var out []snoopTarget
 	for _, g := range needed {
 		if g.Kind != KindDomain {

@@ -5,8 +5,10 @@ import (
 	"strings"
 )
 
-// NormalizeAndValidateGroups normalizes members and assigns missing IDs.
-func NormalizeAndValidateGroups(groups []Group) ([]Group, error) {
+// NormalizeAndValidateGroups normalizes members/member_ids and assigns missing
+// IDs. Object references are validated against the unified object library.
+func NormalizeAndValidateGroups(groups []Group, objs []Object) ([]Group, error) {
+	om := objectMap(objs)
 	out := make([]Group, 0, len(groups))
 	seenID := map[string]struct{}{}
 	seenName := map[string]struct{}{}
@@ -32,6 +34,15 @@ func NormalizeAndValidateGroups(groups []Group) ([]Group, error) {
 			return nil, fmt.Errorf("组 %q: %w", g.Name, err)
 		}
 		g.Members = members
+
+		ids, err := normalizeMemberIDs(g.Kind, g.MemberIDs, om)
+		if err != nil {
+			return nil, fmt.Errorf("组 %q: %w", g.Name, err)
+		}
+		g.MemberIDs = ids
+		if len(g.Members) == 0 && len(g.MemberIDs) == 0 {
+			return nil, fmt.Errorf("组 %q 成员不能为空", g.Name)
+		}
 		if g.ID == "" {
 			g.ID = newID("g_")
 		}
@@ -44,10 +55,12 @@ func NormalizeAndValidateGroups(groups []Group) ([]Group, error) {
 	return out, nil
 }
 
-// NormalizeAndValidatePolicies validates Override rules against groups.
-// existingPolicies supplies prior danger_ack for same-id updates when body omits ack.
-func NormalizeAndValidatePolicies(policies []Policy, groups []Group, existing []Policy) ([]Policy, error) {
+// NormalizeAndValidatePolicies validates Override rules against groups and the
+// application library. existingPolicies supplies prior danger_ack for same-id
+// updates when body omits ack.
+func NormalizeAndValidatePolicies(policies []Policy, groups []Group, apps []App, existing []Policy) ([]Policy, error) {
 	gm := groupMap(groups)
+	am := appMap(apps)
 	existingByID := map[string]Policy{}
 	for _, p := range existing {
 		existingByID[p.ID] = p
@@ -63,8 +76,13 @@ func NormalizeAndValidatePolicies(policies []Policy, groups []Group, existing []
 		p.MatchSrcGroupID = trimID(p.MatchSrcGroupID)
 		p.MatchDstGroupID = trimID(p.MatchDstGroupID)
 		p.MatchDomainGroupID = trimID(p.MatchDomainGroupID)
+		p.MatchAppID = trimID(p.MatchAppID)
 		p.Action = strings.TrimSpace(strings.ToLower(p.Action))
+		p.TunnelID = trimID(p.TunnelID)
 		p.Notes = strings.TrimSpace(p.Notes)
+		if p.Action != ActionTunnel {
+			p.TunnelID = ""
+		}
 		p.Rank = i // UI list order is authoritative: first row = highest priority
 
 		if p.Name == "" {
@@ -77,18 +95,28 @@ func NormalizeAndValidatePolicies(policies []Policy, groups []Group, existing []
 
 		switch p.Action {
 		case ActionDirect, ActionProxy:
+		case ActionTunnel:
+			if p.TunnelID == "" {
+				return nil, fmt.Errorf("策略 %q 选择「指定隧道」时必须指定 tunnel_id", p.Name)
+			}
 		default:
-			return nil, fmt.Errorf("策略 %q 动作无效: %s（允许 direct|proxy）", p.Name, p.Action)
+			return nil, fmt.Errorf("策略 %q 动作无效: %s（允许 direct|proxy|tunnel）", p.Name, p.Action)
 		}
 
 		hasSrc := p.MatchSrcGroupID != ""
 		hasDst := p.MatchDstGroupID != ""
 		hasDom := p.MatchDomainGroupID != ""
-		if !hasSrc && !hasDst && !hasDom {
-			return nil, fmt.Errorf("策略 %q 源与目的/域名不能同时为空", p.Name)
+		hasApp := p.MatchAppID != ""
+		if !hasSrc && !hasDst && !hasDom && !hasApp {
+			return nil, fmt.Errorf("策略 %q 源与目的/域名/应用不能同时为空", p.Name)
 		}
-		if hasDst && hasDom {
-			return nil, fmt.Errorf("策略 %q 目的组与域名组互斥", p.Name)
+		if (hasDst && hasDom) || (hasApp && (hasDst || hasDom)) {
+			return nil, fmt.Errorf("策略 %q 目的组、域名组、应用只能选其一", p.Name)
+		}
+		if hasApp {
+			if _, ok := am[p.MatchAppID]; !ok {
+				return nil, fmt.Errorf("策略 %q 应用不存在: %s", p.Name, p.MatchAppID)
+			}
 		}
 
 		if hasSrc {
@@ -119,15 +147,18 @@ func NormalizeAndValidatePolicies(policies []Policy, groups []Group, existing []
 			}
 		}
 
-		srcOnly := hasSrc && !hasDst && !hasDom
-		overrides := actionOverridesSystem(p.Action, hasDst || hasDom)
+		srcOnly := hasSrc && !hasDst && !hasDom && !hasApp
+		overrides := actionOverridesSystem(p.Action, hasDst || hasDom || hasApp)
 		p.OverridesSystem = overrides || srcOnly
 
 		var danger []string
 		if srcOnly {
 			label := "直连"
-			if p.Action == ActionProxy {
+			switch p.Action {
+			case ActionProxy:
 				label = "进代理"
+			case ActionTunnel:
+				label = "走指定隧道"
 			}
 			danger = append(danger, fmt.Sprintf(DangerSrcOnly, label))
 		} else if overrides {
@@ -157,10 +188,36 @@ func NormalizeAndValidatePolicies(policies []Policy, groups []Group, existing []
 		out = append(out, p)
 	}
 
-	if err := rejectConflictingPolicies(out, groups); err != nil {
+	if err := rejectConflictingPolicies(out, groups, apps); err != nil {
 		return nil, err
 	}
-	annotateStatuses(out, groups)
+	annotateStatuses(out, groups, apps)
+	return out, nil
+}
+
+// normalizeMemberIDs trims, dedupes and validates object references against the
+// group kind. Unknown IDs are rejected so stale UI state cannot be saved.
+func normalizeMemberIDs(kind string, raw []string, om map[string]Object) ([]string, error) {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, id := range raw {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		o, ok := om[id]
+		if !ok {
+			return nil, fmt.Errorf("引用的对象不存在: %s", id)
+		}
+		if !kindAcceptsObjectType(kind, o.Type) {
+			return nil, fmt.Errorf("对象 %q（%s）不能加入 %s 组", o.Name, o.Type, kind)
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
 	return out, nil
 }
 
@@ -168,7 +225,9 @@ func sameMatchAndAction(a, b Policy) bool {
 	return a.MatchSrcGroupID == b.MatchSrcGroupID &&
 		a.MatchDstGroupID == b.MatchDstGroupID &&
 		a.MatchDomainGroupID == b.MatchDomainGroupID &&
-		a.Action == b.Action
+		a.MatchAppID == b.MatchAppID &&
+		a.Action == b.Action &&
+		a.TunnelID == b.TunnelID
 }
 
 // actionOverridesSystem marks CN→proxy / international→direct style overrides.
@@ -178,11 +237,12 @@ func actionOverridesSystem(action string, hasDestMatch bool) bool {
 	if !hasDestMatch {
 		return false
 	}
-	return action == ActionProxy || action == ActionDirect
+	return action == ActionProxy || action == ActionDirect || action == ActionTunnel
 }
 
-func rejectConflictingPolicies(policies []Policy, groups []Group) error {
+func rejectConflictingPolicies(policies []Policy, groups []Group, apps []App) error {
 	gm := groupMap(groups)
+	am := appMap(apps)
 	enabled := make([]Policy, 0, len(policies))
 	for _, p := range policies {
 		if p.Enabled {
@@ -192,10 +252,10 @@ func rejectConflictingPolicies(policies []Policy, groups []Group) error {
 	for i := 0; i < len(enabled); i++ {
 		for j := i + 1; j < len(enabled); j++ {
 			a, b := enabled[i], enabled[j]
-			if a.Action == b.Action {
+			if a.Action == b.Action && (a.Action != ActionTunnel || a.TunnelID == b.TunnelID) {
 				continue
 			}
-			if !policiesMayConflict(a, b, gm) {
+			if !policiesMayConflict(a, b, gm, am) {
 				continue
 			}
 			if a.Rank == b.Rank {
@@ -206,11 +266,11 @@ func rejectConflictingPolicies(policies []Policy, groups []Group) error {
 	return nil
 }
 
-func policiesMayConflict(a, b Policy, gm map[string]Group) bool {
+func policiesMayConflict(a, b Policy, gm map[string]Group, am map[string]App) bool {
 	if !srcCompatible(a, b, gm) {
 		return false
 	}
-	return destCompatible(a, b, gm)
+	return destCompatible(a, b, gm, am)
 }
 
 func srcCompatible(a, b Policy, gm map[string]Group) bool {
@@ -228,47 +288,70 @@ func srcCompatible(a, b Policy, gm map[string]Group) bool {
 	return listsIntersect(ga.Members, gb.Members)
 }
 
-func destCompatible(a, b Policy, gm map[string]Group) bool {
-	aAny := a.MatchDstGroupID == "" && a.MatchDomainGroupID == ""
-	bAny := b.MatchDstGroupID == "" && b.MatchDomainGroupID == ""
+// destSet is one destination dimension of a policy: address bytes or domains.
+type destSet struct {
+	kind   string // addr | dom
+	values []string
+}
+
+func policyDestSets(p Policy, gm map[string]Group, am map[string]App) []destSet {
+	var out []destSet
+	if p.MatchDstGroupID != "" {
+		if g, ok := gm[p.MatchDstGroupID]; ok {
+			out = append(out, destSet{kind: "addr", values: g.Members})
+		}
+	}
+	if p.MatchDomainGroupID != "" {
+		if g, ok := gm[p.MatchDomainGroupID]; ok {
+			out = append(out, destSet{kind: "dom", values: g.Members})
+		}
+	}
+	if p.MatchAppID != "" {
+		if a, ok := am[p.MatchAppID]; ok {
+			if len(a.Subnets) > 0 {
+				out = append(out, destSet{kind: "addr", values: a.Subnets})
+			}
+			if len(a.Domains) > 0 {
+				out = append(out, destSet{kind: "dom", values: a.Domains})
+			}
+		}
+	}
+	return out
+}
+
+func destCompatible(a, b Policy, gm map[string]Group, am map[string]App) bool {
+	aAny := a.MatchDstGroupID == "" && a.MatchDomainGroupID == "" && a.MatchAppID == ""
+	bAny := b.MatchDstGroupID == "" && b.MatchDomainGroupID == "" && b.MatchAppID == ""
 	if aAny || bAny {
 		return true
 	}
-	if a.MatchDstGroupID != "" && b.MatchDstGroupID != "" {
-		if a.MatchDstGroupID == b.MatchDstGroupID {
-			return true
-		}
-		ga, oka := gm[a.MatchDstGroupID]
-		gb, okb := gm[b.MatchDstGroupID]
-		if !oka || !okb {
-			return false
-		}
-		return listsIntersect(ga.Members, gb.Members)
-	}
-	if a.MatchDomainGroupID != "" && b.MatchDomainGroupID != "" {
-		if a.MatchDomainGroupID == b.MatchDomainGroupID {
-			return true
-		}
-		ga, oka := gm[a.MatchDomainGroupID]
-		gb, okb := gm[b.MatchDomainGroupID]
-		if !oka || !okb {
-			return false
-		}
-		for _, da := range ga.Members {
-			for _, db := range gb.Members {
-				if membersMayMatchSameQName(da, db) {
+	for _, sa := range policyDestSets(a, gm, am) {
+		for _, sb := range policyDestSets(b, gm, am) {
+			if sa.kind != sb.kind {
+				// dst vs domain: cannot prove intersection without resolution.
+				continue
+			}
+			if sa.kind == "addr" {
+				if listsIntersect(sa.values, sb.values) {
 					return true
+				}
+				continue
+			}
+			for _, da := range sa.values {
+				for _, db := range sb.values {
+					if membersMayMatchSameQName(da, db) {
+						return true
+					}
 				}
 			}
 		}
-		return false
 	}
-	// dst vs domain: cannot prove intersection without resolution — allow save; probe resolves.
 	return false
 }
 
-func annotateStatuses(policies []Policy, groups []Group) {
+func annotateStatuses(policies []Policy, groups []Group, apps []App) {
 	gm := groupMap(groups)
+	am := appMap(apps)
 	for i := range policies {
 		p := &policies[i]
 		if !p.Enabled {
@@ -283,7 +366,7 @@ func annotateStatuses(policies []Policy, groups []Group) {
 			if !prev.Enabled {
 				continue
 			}
-			if policiesMayConflict(prev, *p, gm) {
+			if policiesMayConflict(prev, *p, gm, am) {
 				p.Status = StatusShadowed
 				p.Reason = fmt.Sprintf("可能被更高优先级 Override#%s（%s）遮蔽", prev.ID, prev.Name)
 				break

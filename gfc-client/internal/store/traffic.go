@@ -27,7 +27,39 @@ func (s *Store) InsertTrafficSample(iface string, bytesIn, bytesOut uint64, at t
 	}
 	cutoff := time.Now().UTC().Add(-trafficRetention).Unix()
 	_, _ = s.db.Exec(`DELETE FROM traffic_samples WHERE ts < ?`, cutoff)
+
+	// 月度累计独立于 49h 明细保留期，供客户看板展示“本月流量”。
+	month := at.UTC().Format("2006-01")
+	_, _ = s.db.Exec(
+		`INSERT INTO traffic_monthly (month, iface, bytes_in, bytes_out) VALUES (?, ?, ?, ?)
+ON CONFLICT(month, iface) DO UPDATE SET bytes_in=bytes_in+excluded.bytes_in, bytes_out=bytes_out+excluded.bytes_out`,
+		month, iface, bytesIn, bytesOut,
+	)
 	return nil
+}
+
+// TrafficMonthSummary returns cumulative bytes for one interface in the given
+// month (format 2006-01).
+func (s *Store) TrafficMonthSummary(iface, month string) (uint64, uint64, error) {
+	var in, out sql.NullInt64
+	err := s.db.QueryRow(
+		`SELECT bytes_in, bytes_out FROM traffic_monthly WHERE month=? AND iface=?`,
+		month, iface,
+	).Scan(&in, &out)
+	if err == sql.ErrNoRows {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	var bin, bout uint64
+	if in.Valid {
+		bin = uint64(in.Int64)
+	}
+	if out.Valid {
+		bout = uint64(out.Int64)
+	}
+	return bin, bout, nil
 }
 
 func (s *Store) ListTrafficSamples(iface string, since time.Time) ([]TrafficSample, error) {

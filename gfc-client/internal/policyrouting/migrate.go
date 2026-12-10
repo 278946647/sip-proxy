@@ -14,6 +14,120 @@ const (
 	legacyIDPrefix     = "imp_"
 )
 
+// MigrateLegacyObjects performs the one-time legacy import at startup:
+//  1. When policy-routing/objects.json does not exist yet, every legacy
+//     internal/objects Address becomes a unified Object (IDs and names kept).
+//  2. Legacy addresses/groups/apps are mirrored into policyrouting groups as
+//     before; single-address groups additionally reference the imported object.
+//
+// It never overwrites an existing objects.json, so user edits survive restarts.
+func MigrateLegacyObjects(st *Store, objs *objects.Manager) (objectsCount int, groupsCount int, err error) {
+	if st == nil || objs == nil {
+		return 0, 0, nil
+	}
+	if !st.ObjectsFileExists() {
+		addrs, _, _, lerr := objs.Store().LoadAll()
+		if lerr != nil {
+			return 0, 0, fmt.Errorf("load legacy objects: %w", lerr)
+		}
+		imported := make([]Object, 0, len(addrs))
+		for _, a := range addrs {
+			if o, ok := objectFromLegacyAddress(a); ok {
+				imported = append(imported, o)
+			}
+		}
+		if err := st.SaveObjects(imported); err != nil {
+			return 0, 0, err
+		}
+		objectsCount = len(imported)
+	}
+	// Best effort: import the legacy app entries once so the application
+	// library starts populated. Skipped when apps.json already exists.
+	_, _ = MigrateLegacyApps(st, objs)
+	groupsCount, err = ImportLegacyObjects(st, objs)
+	return objectsCount, groupsCount, err
+}
+
+// MigrateLegacyApps imports legacy objects.AppEntry records into apps.json when
+// it does not exist yet. Kind (proxy/direct) is intentionally dropped: an
+// application is only a match target now, never an action.
+func MigrateLegacyApps(st *Store, objs *objects.Manager) (int, error) {
+	if st == nil || objs == nil || st.AppsFileExists() {
+		return 0, nil
+	}
+	_, _, apps, err := objs.Store().LoadAll()
+	if err != nil {
+		return 0, fmt.Errorf("load legacy apps: %w", err)
+	}
+	imported := make([]App, 0, len(apps))
+	for _, a := range apps {
+		app := App{
+			ID:          a.ID,
+			Name:        strings.TrimSpace(a.Name),
+			Category:    strings.TrimSpace(a.Category),
+			Description: strings.TrimSpace(a.Desc),
+			Domains:     append([]string{}, a.Domains...),
+			Subnets:     append([]string{}, a.Subnets...),
+			Source:      SourceLegacyImport,
+		}
+		if app.ID == "" || app.Name == "" {
+			continue
+		}
+		imported = append(imported, app)
+	}
+	if len(imported) == 0 {
+		return 0, st.SaveApps([]App{})
+	}
+	norm, err := NormalizeAndValidateApps(imported)
+	if err != nil {
+		return 0, err
+	}
+	return len(norm), st.SaveApps(norm)
+}
+
+// objectFromLegacyAddress converts an internal/objects Address into a unified
+// Object, preserving ID, name and value. Invalid/empty values are skipped.
+func objectFromLegacyAddress(a objects.Address) (Object, bool) {
+	o := Object{
+		ID:          a.ID,
+		Name:        strings.TrimSpace(a.Name),
+		Description: strings.TrimSpace(a.Desc),
+		Source:      SourceLegacyImport,
+	}
+	if o.ID == "" || o.Name == "" {
+		return Object{}, false
+	}
+	switch a.Kind {
+	case objects.KindSubnet:
+		v := strings.TrimSpace(a.CIDR)
+		if v == "" || !strings.Contains(v, "/") {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeSubnet, v
+	case objects.KindRange:
+		s, e := strings.TrimSpace(a.StartIP), strings.TrimSpace(a.EndIP)
+		if s == "" || e == "" {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeRange, s+"-"+e
+	case objects.KindFQDN:
+		v := strings.TrimSpace(a.Domain)
+		if v == "" {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeFQDN, v
+	case objects.KindGeoIP:
+		v := strings.ToLower(strings.TrimSpace(a.CountryCode))
+		if len(v) != 2 {
+			return Object{}, false
+		}
+		o.Type, o.Value = ObjectTypeCountry, v
+	default:
+		return Object{}, false
+	}
+	return o, true
+}
+
 // ImportLegacyObjects mirrors legacy objects.json entries into policyrouting
 // groups as a one-way, read-only mirror. objects.json is never modified.
 //
@@ -41,6 +155,14 @@ func ImportLegacyObjects(st *Store, objs *objects.Manager) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Object IDs available for MemberIDs linking (empty when the object store
+	// has not been migrated yet, e.g. in unit tests).
+	objIDs := map[string]struct{}{}
+	if stored, oerr := st.LoadObjects(); oerr == nil {
+		for _, o := range stored {
+			objIDs[o.ID] = struct{}{}
+		}
+	}
 
 	addrMap := make(map[string]objects.Address, len(addrs))
 	for _, a := range addrs {
@@ -60,6 +182,13 @@ func ImportLegacyObjects(st *Store, objs *objects.Manager) (int, error) {
 		}
 		g.Source = SourceLegacyImport
 		g.RefCount = 0
+		// Standalone legacy addresses map 1:1 to an imported Object; link it so
+		// the UI can show and edit the source object directly.
+		if len(g.Members) == 1 && g.LegacyID != "" {
+			if _, ok := objIDs[g.LegacyID]; ok {
+				g.MemberIDs = []string{g.LegacyID}
+			}
+		}
 		want[g.ID] = g
 	}
 
@@ -134,6 +263,10 @@ func ImportLegacyObjects(st *Store, objs *objects.Manager) (int, error) {
 	for _, g := range existing {
 		if g.Source == SourceLegacyImport {
 			if desired, ok := want[g.ID]; ok {
+				// Keep user-applied object links across refreshes.
+				if len(desired.MemberIDs) == 0 && len(g.MemberIDs) > 0 {
+					desired.MemberIDs = append([]string{}, g.MemberIDs...)
+				}
 				merged = append(merged, desired)
 				handled[g.ID] = struct{}{}
 				continue

@@ -73,6 +73,14 @@ func (r *Renderer) RoutingMode() string {
 	return "split"
 }
 
+// legacySplitEnabled returns true only when the emergency rollback switch is
+// set. The dataplane is nft-only by default: sing-box carries proxied traffic
+// but no longer embeds geosite/geoip/object split rules.
+func legacySplitEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("GFC_SINGBOX_SPLIT_ROUTES")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
 func (r *Renderer) RoutingScheme() string {
 	scheme := strings.ToLower(strings.TrimSpace(os.Getenv("GFC_ROUTING_SCHEME")))
 	if scheme == "" {
@@ -246,7 +254,9 @@ func (r *Renderer) RenderActive(payload map[string]any, ruleSets []map[string]an
 			routeRules = r.liveCatalogRouteRules(address, payload, preferTag, hy2ProxyTag)
 		} else {
 			routeRules = r.preferProxyRouteRules(address, payload, intlTag, false)
-			if routingMode != "global" {
+			// nft-only: split rules are only injected with the emergency
+			// GFC_SINGBOX_SPLIT_ROUTES=1 rollback switch.
+			if legacySplitEnabled() && routingMode != "global" {
 				activeRuleSets = ruleSets
 				r.appendSplitRules(&routeRules, len(ruleSets) > 0, intlTag)
 			}
@@ -255,10 +265,9 @@ func (r *Renderer) RenderActive(payload map[string]any, ruleSets []map[string]an
 		}
 	}
 
-	// --- Phase 2: user-defined objects (addresses/groups/apps) merged as
-	// route rules. Inserted at the TOP of routeRules so user intent wins
-	// over the proxy-prefer default. Nil objects Manager → no-op.
-	if objs != nil {
+	// Legacy object split rules are only merged with the emergency rollback
+	// switch; nft owns user/dst routing in the default nft-only dataplane.
+	if legacySplitEnabled() && objs != nil {
 		if objRules := buildObjectRules(objs); len(objRules) > 0 {
 			routeRules = append(objRules, routeRules...)
 		}

@@ -31,7 +31,11 @@ func (s *Server) policyRoutingEnv() policyrouting.Env {
 }
 
 func (s *Server) policyRouting() *policyrouting.Service {
-	return policyrouting.NewService(s.cfg, s.policyRoutingEnv)
+	svc := policyrouting.NewService(s.cfg, s.policyRoutingEnv)
+	if s.tunnels != nil {
+		svc.SetTunnelResolver(s.tunnels.Resolve)
+	}
+	return svc
 }
 
 // failLuCI returns HTTP 200 with ok=false so BusyBox wget (used by luci-app-gfc)
@@ -45,18 +49,134 @@ func (s *Server) failLuCI(c *gin.Context, msg string) {
 // envelope. GroupInUseError carries a structured references list so the UI can
 // show which policies block the deletion.
 func (s *Server) failPolicyRouting(c *gin.Context, err error) {
-	var inUse *policyrouting.GroupInUseError
-	if errors.As(err, &inUse) {
+	var groupInUse *policyrouting.GroupInUseError
+	if errors.As(err, &groupInUse) {
 		c.JSON(http.StatusOK, gin.H{
 			"ok": false,
 			"error": gin.H{
-				"message":    inUse.Error(),
-				"references": inUse.Refs,
+				"message":    groupInUse.Error(),
+				"references": groupInUse.Refs,
+			},
+		})
+		return
+	}
+	var objInUse *policyrouting.ObjectInUseError
+	if errors.As(err, &objInUse) {
+		c.JSON(http.StatusOK, gin.H{
+			"ok": false,
+			"error": gin.H{
+				"message":    objInUse.Error(),
+				"references": objInUse.Refs,
+			},
+		})
+		return
+	}
+	var appInUse *policyrouting.AppInUseError
+	if errors.As(err, &appInUse) {
+		c.JSON(http.StatusOK, gin.H{
+			"ok": false,
+			"error": gin.H{
+				"message":    appInUse.Error(),
+				"references": appInUse.Refs,
 			},
 		})
 		return
 	}
 	s.failLuCI(c, err.Error())
+}
+
+// ---- unified object library ----
+
+func (s *Server) getPolicyRoutingObjects(c *gin.Context) {
+	objs, err := s.policyRouting().GetObjects()
+	if err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	s.ok(c, gin.H{"objects": objs})
+}
+
+func (s *Server) postPolicyRoutingObjects(c *gin.Context) {
+	var body policyrouting.Object
+	if err := c.BindJSON(&body); err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	obj, err := s.policyRouting().CreateObject(body)
+	if err != nil {
+		s.failPolicyRouting(c, err)
+		return
+	}
+	s.ok(c, gin.H{"object": obj})
+}
+
+func (s *Server) putPolicyRoutingObject(c *gin.Context) {
+	var body policyrouting.Object
+	if err := c.BindJSON(&body); err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	obj, err := s.policyRouting().UpdateObject(c.Param("id"), body)
+	if err != nil {
+		s.failPolicyRouting(c, err)
+		return
+	}
+	s.ok(c, gin.H{"object": obj})
+}
+
+func (s *Server) deletePolicyRoutingObject(c *gin.Context) {
+	if err := s.policyRouting().DeleteObject(c.Param("id")); err != nil {
+		s.failPolicyRouting(c, err)
+		return
+	}
+	s.ok(c, gin.H{"ok": true})
+}
+
+// ---- local application library ----
+
+func (s *Server) getPolicyRoutingApps(c *gin.Context) {
+	apps, err := s.policyRouting().GetApps()
+	if err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	s.ok(c, gin.H{"apps": apps})
+}
+
+func (s *Server) postPolicyRoutingApp(c *gin.Context) {
+	var body policyrouting.App
+	if err := c.BindJSON(&body); err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	app, err := s.policyRouting().CreateApp(body)
+	if err != nil {
+		s.failPolicyRouting(c, err)
+		return
+	}
+	s.ok(c, gin.H{"app": app})
+}
+
+func (s *Server) putPolicyRoutingApp(c *gin.Context) {
+	var body policyrouting.App
+	if err := c.BindJSON(&body); err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
+	app, err := s.policyRouting().UpdateApp(c.Param("id"), body)
+	if err != nil {
+		s.failPolicyRouting(c, err)
+		return
+	}
+	s.ok(c, gin.H{"app": app})
+}
+
+func (s *Server) deletePolicyRoutingApp(c *gin.Context) {
+	if err := s.policyRouting().DeleteApp(c.Param("id")); err != nil {
+		s.failPolicyRouting(c, err)
+		return
+	}
+	s.ok(c, gin.H{"ok": true})
 }
 
 func (s *Server) getPolicyRoutingGroups(c *gin.Context) {
@@ -112,6 +232,12 @@ func (s *Server) putPolicyRoutingPolicies(c *gin.Context) {
 func (s *Server) postPolicyRoutingApply(c *gin.Context) {
 	var body policyrouting.ApplyInput
 	_ = c.ShouldBindJSON(&body)
+	// Make sure every enabled user tunnel has its fwmark rule/route before the
+	// overlay starts setting those marks.
+	if err := s.tunnels.ApplyAll(); err != nil {
+		s.failLuCI(c, err.Error())
+		return
+	}
 	res, err := s.policyRouting().Apply(body)
 	if err != nil {
 		s.failPolicyRouting(c, err)
@@ -141,6 +267,12 @@ func (s *Server) getPolicyRoutingSystemRules(c *gin.Context) {
 		return
 	}
 	s.ok(c, res)
+}
+
+// getPolicyRoutingDataplane returns the live nft tables / ip rules / routes as
+// a read-only snapshot for the overview details and the nftables viewer.
+func (s *Server) getPolicyRoutingDataplane(c *gin.Context) {
+	s.ok(c, s.policyRouting().Dataplane())
 }
 
 // getPolicyRoutingSettings returns the persisted default direction.

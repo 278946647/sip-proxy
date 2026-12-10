@@ -53,19 +53,19 @@ func TestRangeToCIDRs(t *testing.T) {
 
 func TestGeoIPGroupValidation(t *testing.T) {
 	groups := []Group{{ID: "geo_jp", Name: "日本", Kind: KindGeoIP, Members: []string{"JP", "jp", "us"}}}
-	norm, err := NormalizeAndValidateGroups(groups)
+	norm, err := NormalizeAndValidateGroups(groups, nil)
 	if err != nil {
 		t.Fatalf("geoip group rejected: %v", err)
 	}
 	if !reflect.DeepEqual(norm[0].Members, []string{"jp", "us"}) {
 		t.Fatalf("members = %v, want [jp us]", norm[0].Members)
 	}
-	if _, err := NormalizeAndValidateGroups([]Group{{ID: "g", Name: "bad", Kind: KindGeoIP, Members: []string{"jpn"}}}); err == nil {
+	if _, err := NormalizeAndValidateGroups([]Group{{ID: "g", Name: "bad", Kind: KindGeoIP, Members: []string{"jpn"}}}, nil); err == nil {
 		t.Fatal("3-letter country code should be rejected")
 	}
 
 	pol := []Policy{{ID: "p1", Name: "P1", Action: ActionProxy, MatchDstGroupID: "geo_jp", DangerAck: true}}
-	if _, err := NormalizeAndValidatePolicies(pol, norm, nil); err != nil {
+	if _, err := NormalizeAndValidatePolicies(pol, norm, nil, nil); err != nil {
 		t.Fatalf("policy with geoip dst rejected: %v", err)
 	}
 	if got := setNameFor(norm[0]); got != "usr_dst_geo_jp" {

@@ -16,13 +16,17 @@ const props = defineProps<{
   unit?: string
   /** 固定时间窗口（秒）：横轴为 [最后一点时间 - rangeSec, 最后一点时间] */
   rangeSec?: number
+  /** 是否开启悬停十字线 + 拖拽框选 */
+  interactive?: boolean
 }>()
+const emit = defineEmits<{ (e: 'select', range: { from: number; to: number }): void }>()
 
 const DEFAULT_COLOR = '#2563eb'
 const DEFAULT_HEIGHT = 120
 
 // 容器宽度实测，避免 viewBox 拉伸导致线条糊、锯齿
 const wrapEl = ref<HTMLElement | null>(null)
+const svgEl = ref<SVGSVGElement | null>(null)
 const width = ref(480)
 let ro: ResizeObserver | null = null
 
@@ -45,7 +49,8 @@ onBeforeUnmount(() => {
 })
 
 const H = computed(() => props.height ?? DEFAULT_HEIGHT)
-const PAD_L = 36
+// 左侧留足空间，避免 "Mbit/s" 这类较长的纵轴标签被裁掉。
+const PAD_L = 58
 const PAD_R = 10
 const PAD_T = 8
 const PAD_B = 22
@@ -53,12 +58,33 @@ const PAD_B = 22
 const chartW = computed(() => Math.max(10, width.value - PAD_L - PAD_R))
 const chartH = computed(() => Math.max(10, H.value - PAD_T - PAD_B))
 
+// 流量轴按量级自动选择单位，避免低速曲线贴在底部。
+const axisScale = computed(() => {
+  const u = props.unit ?? ''
+  if (u !== 'Mbit/s') return { unit: u, factor: 1 }
+  const rawMax = props.max != null && props.max > 0
+    ? props.max
+    : props.data.reduce((m, p) => Math.max(m, p.v), 0)
+  const bps = rawMax * 1e6
+  if (bps < 1000) return { unit: 'bit/s', factor: 1e6 }
+  if (bps < 1e6) return { unit: 'Kibit/s', factor: 1000 }
+  return { unit: 'Mbit/s', factor: 1 }
+})
+
+function niceCeil(v: number) {
+  if (!(v > 0)) return 1
+  const exp = 10 ** Math.floor(Math.log10(v))
+  const f = v / exp
+  const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10
+  return nice * exp
+}
+
 const maxV = computed(() => {
-  if (props.max != null) return props.max
+  if (props.max != null && props.max > 0) return props.max
   const pts = props.data
-  if (!pts.length) return 100
-  const m = Math.max(...pts.map(p => p.v), 1)
-  return Math.ceil(m / 10) * 10 || 100
+  const raw = pts.length ? Math.max(...pts.map(p => p.v), 0) : 0
+  const { factor } = axisScale.value
+  return niceCeil(raw * factor) / factor
 })
 
 // 时间域：优先使用固定窗口（end = 最后一个采样点时间），否则回退数据范围
@@ -168,6 +194,29 @@ function fmtTime(ts: number) {
   return `${hh}:${mm}`
 }
 
+function fmtFullTime(ts: number) {
+  const d = new Date(ts * 1000)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+function fmtVal(v: number) {
+  const u = props.unit ?? ''
+  if (u === '%') return `${Math.round(v * 10) / 10}%`
+  // 流量按量级自动换算，避免低速时显示 0.00 Mbit/s。
+  if (u === 'Mbit/s') {
+    const bps = v * 1e6
+    if (bps < 1000) return `${Math.round(bps)} bit/s`
+    if (bps < 1e6) return `${(bps / 1000).toFixed(2)} Kibit/s`
+    return `${(bps / 1e6).toFixed(2)} Mbit/s`
+  }
+  const digits = v >= 100 ? 0 : v >= 10 ? 1 : 2
+  const num = v.toFixed(digits)
+  return u ? `${num} ${u}` : num
+}
+
 function anchorOf(i: number) {
   if (i === 0) return 'start'
   if (i === xTicks.value.length - 1) return 'end'
@@ -180,20 +229,127 @@ function xTextOf(tick: number, i: number) {
   return xOf(tick)
 }
 
-function fmtPct(v: number) {
-  return `${Math.round(v)}${props.unit ?? '%'}`
+function fmtAxisTick(v: number) {
+  const { unit, factor } = axisScale.value
+  if (unit === '%') return `${Math.round(v * 10) / 10}%`
+  const x = v * factor
+  if (x >= 100) return x.toFixed(0)
+  if (x >= 10) return x.toFixed(1)
+  return x.toFixed(2)
 }
 
 const color = computed(() => props.color ?? DEFAULT_COLOR)
 const fillId = 'lg-' + color.value.replace('#', '')
+
+// ---- 交互：悬停十字线 / 拖拽框选 ----
+
+const hover = ref<{ x: number; y: number; cssX: number; t: number; v: number } | null>(null)
+const drag = ref<{ startX: number; curX: number } | null>(null)
+
+function scaleX(): number {
+  const el = svgEl.value
+  if (!el) return 1
+  const rect = el.getBoundingClientRect()
+  return rect.width ? width.value / rect.width : 1
+}
+
+function clientToChartX(evt: MouseEvent): number {
+  const el = svgEl.value
+  if (!el) return 0
+  const rect = el.getBoundingClientRect()
+  const sx = rect.width ? width.value / rect.width : 1
+  const x = (evt.clientX - rect.left) * sx
+  return Math.min(width.value - PAD_R, Math.max(PAD_L, x))
+}
+
+function chartXToTime(x: number): number {
+  const ratio = (x - PAD_L) / chartW.value
+  return startT.value + Math.min(1, Math.max(0, ratio)) * spanT.value
+}
+
+function nearestPoint(t: number) {
+  let best: { t: number; v: number } | null = null
+  let bestD = Infinity
+  for (const p of visiblePoints.value) {
+    const d = Math.abs(p.t - t)
+    if (d < bestD) {
+      bestD = d
+      best = p
+    }
+  }
+  return best
+}
+
+function onMove(evt: MouseEvent) {
+  if (!props.interactive) return
+  const x = clientToChartX(evt)
+  if (drag.value) {
+    drag.value.curX = x
+    hover.value = null
+    return
+  }
+  const t = chartXToTime(x)
+  const p = nearestPoint(t)
+  if (!p) {
+    hover.value = null
+    return
+  }
+  hover.value = {
+    x: xOf(p.t),
+    y: yOf(p.v),
+    cssX: xOf(p.t) / scaleX(),
+    t: p.t,
+    v: p.v,
+  }
+}
+
+function onDown(evt: MouseEvent) {
+  if (!props.interactive || evt.button !== 0) return
+  const x = clientToChartX(evt)
+  drag.value = { startX: x, curX: x }
+  hover.value = null
+}
+
+function onUp() {
+  if (!props.interactive) return
+  const d = drag.value
+  drag.value = null
+  if (!d) return
+  const a = Math.min(d.startX, d.curX)
+  const b = Math.max(d.startX, d.curX)
+  if (b - a < 6) return
+  const from = Math.round(chartXToTime(a))
+  const to = Math.round(chartXToTime(b))
+  if (to > from) emit('select', { from, to })
+}
+
+function onLeave() {
+  hover.value = null
+  drag.value = null
+}
+
+const selectionRect = computed(() => {
+  if (!drag.value) return null
+  const a = Math.min(drag.value.startX, drag.value.curX)
+  const b = Math.max(drag.value.startX, drag.value.curX)
+  if (b - a < 1) return null
+  return { x: a, w: b - a }
+})
+
+const cursorStyle = computed(() => (props.interactive ? 'crosshair' : 'default'))
 </script>
 
 <template>
   <div ref="wrapEl" class="linechart-wrap">
     <svg
+      ref="svgEl"
       :viewBox="`0 0 ${width} ${H}`"
-      :style="{ width: '100%', height: H + 'px' }"
+      :style="{ width: '100%', height: H + 'px', cursor: cursorStyle }"
       preserveAspectRatio="none"
+      @mousemove="onMove"
+      @mousedown="onDown"
+      @mouseup="onUp"
+      @mouseleave="onLeave"
     >
       <defs>
         <linearGradient :id="fillId" x1="0" y1="0" x2="0" y2="1">
@@ -219,8 +375,17 @@ const fillId = 'lg-' + color.value.replace('#', '')
           text-anchor="end"
           fill="#9ca3af"
           font-size="10"
-        >{{ fmtPct(tick) }}</text>
+        >{{ fmtAxisTick(tick) }}</text>
       </g>
+
+      <!-- 单位标注：只显示一次，避免每个刻度都带单位被裁切 -->
+      <text
+        v-if="axisScale.unit && axisScale.unit !== '%'"
+        :x="4"
+        :y="H - 5"
+        fill="#9ca3af"
+        font-size="9"
+      >{{ axisScale.unit }}</text>
 
       <!-- x 刻度 -->
       <g v-for="(tick, i) in xTicks" :key="'xt-' + i">
@@ -247,14 +412,68 @@ const fillId = 'lg-' + color.value.replace('#', '')
         stroke-linecap="round"
       />
 
+      <!-- 框选区域 -->
+      <rect
+        v-if="selectionRect"
+        :x="selectionRect.x"
+        :y="PAD_T"
+        :width="selectionRect.w"
+        :height="chartH"
+        fill="#2563eb"
+        fill-opacity="0.12"
+        stroke="#2563eb"
+        stroke-opacity="0.45"
+      />
+
+      <!-- 悬停十字线 + 标记 -->
+      <template v-if="hover">
+        <line
+          :x1="hover.x"
+          :x2="hover.x"
+          :y1="PAD_T"
+          :y2="PAD_T + chartH"
+          stroke="#94a3b8"
+          stroke-width="1"
+          stroke-dasharray="3,3"
+        />
+        <circle :cx="hover.x" :cy="hover.y" r="3" :fill="color" stroke="#fff" stroke-width="1.2" />
+      </template>
+
       <!-- 空态 -->
       <text v-if="!data.length" :x="width / 2" :y="PAD_T + chartH / 2" text-anchor="middle" fill="#9ca3af" font-size="12">暂无数据</text>
     </svg>
+
+    <div
+      v-if="hover"
+      class="lc-tooltip"
+      :style="{ left: Math.min(Math.max(hover.cssX, 56), Math.max(56, width - 56)) + 'px' }"
+    >
+      <div class="t">{{ fmtFullTime(hover.t) }}</div>
+      <div class="v">{{ fmtVal(hover.v) }}</div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .linechart-wrap {
   width: 100%;
+  position: relative;
+  user-select: none;
 }
+.lc-tooltip {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: rgba(17, 24, 39, 0.92);
+  color: #fff;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  z-index: 3;
+}
+.lc-tooltip .t { opacity: 0.75; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.lc-tooltip .v { font-weight: 600; }
 </style>

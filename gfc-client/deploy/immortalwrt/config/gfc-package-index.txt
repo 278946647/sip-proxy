@@ -42,6 +42,7 @@ kmod-crypto-hash
 wireguard-tools
 kmod-amneziawg
 amneziawg-tools
+kmod-gre
 openvpn-openssl
 #
 # remote-ops / SSH (r16 baseline)

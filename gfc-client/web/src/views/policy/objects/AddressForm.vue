@@ -178,13 +178,6 @@ async function submit() {
         <input v-model="form.country_code" maxlength="2" placeholder="CN" />
       </AppField>
 
-      <AppField label="匹配动作">
-        <select v-model="form.action">
-          <option value="proxy">走代理</option>
-          <option value="direct">直连</option>
-        </select>
-      </AppField>
-
       <AppField label="备注（可选）">
         <input v-model="form.desc" />
       </AppField>

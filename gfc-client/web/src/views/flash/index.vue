@@ -1,19 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { connectivityApi } from '@/api/connectivity'
+import CustomerBoard from '@/components/customer/CustomerBoard.vue'
 
 const code = ref('')
 const result = ref('')
 const loading = ref(false)
 const resetState = ref(true)
 const activation = ref<Record<string, unknown>>({})
+const view = ref<'flash' | 'board'>('flash')
 
-const luciAdminHref = computed(() => `http://${window.location.hostname}/cgi-bin/luci/admin/gfc/status/overview`)
+const activated = computed(() => !!activation.value.code_present)
+const adminHref = computed(() => `http://${window.location.hostname}:8080/`)
 
 async function loadStatus() {
   try {
     const res = await connectivityApi.activation()
-    if (res.ok) activation.value = res.data
+    if (res.ok) {
+      activation.value = res.data
+      if (activated.value) view.value = 'board'
+    }
   } catch {
   }
 }
@@ -48,11 +54,15 @@ onMounted(loadStatus)
       <header class="brand">
         <div>
           <h1>GFC 终端盒子</h1>
-          <p>设备激活 · 无需管理账号</p>
+          <p>{{ view === 'board' ? '应用分流 · 实时连接 · 接口流量' : '设备激活 · 无需管理账号' }}</p>
         </div>
+        <a v-if="view === 'board'" class="ghost-link" href="/flash.html" @click.prevent="view = 'flash'">重新刷码</a>
+        <a v-else-if="activated" class="ghost-link" href="/flash.html" @click.prevent="view = 'board'">返回应用分流</a>
       </header>
 
-      <div class="grid">
+      <CustomerBoard v-if="view === 'board'" flash />
+
+      <div v-else class="grid">
         <section class="card main">
           <h2>刷入线路码</h2>
           <p class="hint">粘贴控制平台生成的线路码，提交后 Agent 将自动拉取节点与策略。</p>
@@ -72,7 +82,7 @@ onMounted(loadStatus)
             <strong>{{ activation.code_present ? '已写入' : '未激活' }}</strong>
           </div>
           <div class="links">
-            <a :href="luciAdminHref">进入管理后台</a>
+            <a :href="adminHref">进入管理后台</a>
           </div>
         </aside>
       </div>
@@ -88,10 +98,20 @@ onMounted(loadStatus)
 }
 
 .shell {
-  width: min(920px, 100%);
+  width: min(1080px, 100%);
   margin: 0 auto;
   display: grid;
   gap: 16px;
+}
+
+.ghost-link {
+  color: var(--brand);
+  text-decoration: none;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  white-space: nowrap;
 }
 
 .brand {

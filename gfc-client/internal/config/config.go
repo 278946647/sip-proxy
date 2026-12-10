@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata"
 )
 
 const (
@@ -80,6 +82,9 @@ type Paths struct {
 	ObjectsFile     string // objects.json (addresses + groups + apps combined)
 	AdminFile       string // admin.json (admin password hash)
 	JWTSecretFile   string // .jwt-secret (32-byte signing key)
+	// 国际出站主备切换（ADR-0002）
+	EgressFile       string // egress.json — 期望出站（awg/vless）
+	EgressEventsFile string // egress-events.json — 切换审计
 }
 
 type Config struct {
@@ -88,6 +93,8 @@ type Config struct {
 	ProxyMode   string
 	PollSeconds     int
 	PollSecondsFast int
+	ConnectivityProbeEnabled     bool
+	ConnectivityProbeIntervalSec int
 	APIPort     int
 	WebPort     int
 	FlashPort   int
@@ -96,11 +103,16 @@ type Config struct {
 	WanIface    string
 	LanAddress  string
 	LanCIDR     string
+	PolicyTable int    // GFC_POLICY_TABLE
+	PolicyMark  string // GFC_POLICY_MARK
+	TunIface    string // GFC_TUN_INTERFACE（sing-box TUN，承载 vless）
+	AwgIface    string // GFC_AWG_INTERFACE（awg 隧道）
 }
 
 func Load() *Config {
 	envFile := env("GFC_ENV_FILE", filepath.Join(env("GFC_ETC", DefaultEtc), "gfc.env"))
 	loadEnvFile(envFile)
+	applyTimezone()
 
 	etc := env("GFC_ETC", DefaultEtc)
 	root := env("GFC_ROOT", DefaultRoot)
@@ -140,6 +152,8 @@ func Load() *Config {
 		ObjectsFile:     filepath.Join(etc, "objects", "objects.json"),
 		AdminFile:       filepath.Join(etc, "admin.json"),
 		JWTSecretFile:   filepath.Join(etc, ".jwt-secret"),
+		EgressFile:       filepath.Join(etc, "egress.json"),
+		EgressEventsFile: filepath.Join(etc, "egress-events.json"),
 	}
 
 	return &Config{
@@ -148,6 +162,8 @@ func Load() *Config {
 		ProxyMode:   env("GFC_PROXY_MODE", "gateway"),
 		PollSeconds:     envInt("POLL_SECONDS", 3),
 		PollSecondsFast: envInt("POLL_SECONDS_FAST", 2),
+		ConnectivityProbeEnabled:     envBool("CONNECTIVITY_PROBE_ENABLE", true),
+		ConnectivityProbeIntervalSec: envInt("CONNECTIVITY_PROBE_INTERVAL", 30),
 		APIPort:     envInt("GFC_API_PORT", DefaultAPIPort),
 		WebPort:     envInt("GFC_CLIENT_WEB_PORT", DefaultWebPort),
 		FlashPort:   envInt("GFC_CLIENT_FLASH_PORT", DefaultFlashPort),
@@ -156,6 +172,10 @@ func Load() *Config {
 		WanIface:    env("GFC_WAN_IFACE", ""),
 		LanAddress:  env("GFC_LAN_ADDRESS", "192.168.68.1"),
 		LanCIDR:     env("GFC_LAN_CIDR", "192.168.68.0/24"),
+		PolicyTable: envInt("GFC_POLICY_TABLE", 2022),
+		PolicyMark:  env("GFC_POLICY_MARK", "0x2023"),
+		TunIface:    env("GFC_TUN_INTERFACE", "gfctun"),
+		AwgIface:    env("GFC_AWG_INTERFACE", "awg0"),
 	}
 }
 
@@ -215,6 +235,19 @@ func envInt(key string, def int) int {
 	return n
 }
 
+func envBool(key string, def bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch v {
+	case "":
+		return def
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	return def
+}
+
 func loadEnvFile(path string) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -236,6 +269,18 @@ func loadEnvFile(path string) {
 		if os.Getenv(key) == "" {
 			_ = os.Setenv(key, val)
 		}
+	}
+}
+
+// applyTimezone 让 Go 进程按 GFC_TZ_NAME（IANA 名称，如 Asia/Shanghai）本地化时间。
+// TZ 环境变量保留 POSIX 字符串（如 CST-8），供无 zoneinfo 的 busybox/logread 使用。
+func applyTimezone() {
+	name := strings.TrimSpace(os.Getenv("GFC_TZ_NAME"))
+	if name == "" {
+		return
+	}
+	if loc, err := time.LoadLocation(name); err == nil {
+		time.Local = loc
 	}
 }
 

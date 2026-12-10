@@ -1,65 +1,73 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import AddressForm from './AddressForm.vue'
+import ObjectForm from './ObjectForm.vue'
 import GroupForm from './GroupForm.vue'
 import AppForm from './AppForm.vue'
-import { objectsApi } from '@/api/objects'
-import type { Address, AddressGroup, AppEntry } from '@/api/types/objects'
+import { policyRoutingApi } from '@/api/policy-routing'
+import type { GroupKind, ObjectType, PRApp, PRObject, PRGroup } from '@/api/types/policy-routing'
+import { countryLabel } from '@/utils/countries'
 import { errorMessage } from '@/utils/errors'
-import { toastSuccess, toastError } from '@/utils/toast'
+import { toastError, toastSuccess } from '@/utils/toast'
 import AppModal from '@/components/common/AppModal.vue'
 import AppButton from '@/components/common/AppButton.vue'
 
-const router = useRouter()
+type Tab = 'objects' | 'groups' | 'apps'
 
-type Tab = 'addresses' | 'groups' | 'apps'
-const tab = ref<Tab>('addresses')
-
+const tab = ref<Tab>('objects')
 const loading = ref(false)
 const error = ref('')
+const message = ref('')
 
-const addresses = ref<Address[]>([])
-const groups = ref<AddressGroup[]>([])
-const apps = ref<AppEntry[]>([])
+const objects = ref<PRObject[]>([])
+const groups = ref<PRGroup[]>([])
+const apps = ref<PRApp[]>([])
 
-// 列表增强（C8）：搜索 / 类型筛选 / 排序
 const search = ref('')
 const kindFilter = ref<string>('all')
-const sortBy = ref<'name' | 'recent'>('name')
 
-const addressOpen = ref(false)
+const objectOpen = ref(false)
 const groupOpen = ref(false)
 const appOpen = ref(false)
-const editingAddress = ref<Address | null>(null)
-const editingGroup = ref<AddressGroup | null>(null)
-const editingApp = ref<AppEntry | null>(null)
+const editingObject = ref<PRObject | null>(null)
+const editingGroup = ref<PRGroup | null>(null)
+const editingApp = ref<PRApp | null>(null)
 
-// 引用查询弹窗（C10：查看某地址被哪些分组引用）
-const refsOpen = ref(false)
-const refsTitle = ref('')
-const refsItems = ref<string[]>([])
+const TYPE_LABEL: Record<ObjectType, string> = {
+  subnet: '网段',
+  range: 'IP 范围',
+  fqdn: '域名',
+  country: '国家/地区',
+}
+const KIND_LABEL: Record<GroupKind, string> = {
+  src_cidr: '源地址组',
+  dst_cidr: '目的地址组',
+  domain: '域名组',
+  geoip: 'GeoIP 国家组（旧版）',
+}
 
-// 删除确认弹窗（C12：展示影响面）
+// Deletion confirmation (shows blocking references returned by the backend).
 const deleteOpen = ref(false)
 const deleteTitle = ref('')
 const deleteMessage = ref('')
 const deleteImpact = ref('')
-const deleteCallback = ref<(() => Promise<unknown>) | null>(null)
+const deleteCallback = ref<(() => Promise<void>) | null>(null)
 const deleteBusy = ref(false)
 
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    const [a, g, ap] = await Promise.all([
-      objectsApi.listAddresses(),
-      objectsApi.listGroups(),
-      objectsApi.listApps(),
+    const [o, g, a] = await Promise.all([
+      policyRoutingApi.objects(),
+      policyRoutingApi.groups(),
+      policyRoutingApi.apps(),
     ])
-    addresses.value = a.data ?? []
-    groups.value = g.data ?? []
-    apps.value = ap.data ?? []
+    if (!o.ok) error.value = o.error?.message ?? '读取对象失败'
+    else objects.value = o.data.objects ?? []
+    if (!g.ok) error.value = g.error?.message ?? '读取组失败'
+    else groups.value = g.data.groups ?? []
+    if (!a.ok) error.value = a.error?.message ?? '读取应用库失败'
+    else apps.value = a.data.apps ?? []
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -67,75 +75,54 @@ async function loadAll() {
   }
 }
 
-function addressValue(a: Address): string {
-  switch (a.kind) {
-    case 'subnet':
-      return a.cidr ?? ''
-    case 'range':
-      return `${a.start_ip ?? ''} - ${a.end_ip ?? ''}`
-    case 'fqdn':
-      return a.domain ?? ''
-    case 'geoip':
-      return a.country_code ?? ''
-    default:
-      return ''
-  }
+function objectValueText(o: PRObject): string {
+  if (o.type === 'country') return countryLabel(o.value)
+  return o.value
 }
 
-function addressName(id: string): string {
-  return addresses.value.find((a) => a.id === id)?.name ?? id
+function objectName(id: string): string {
+  return objects.value.find((o) => o.id === id)?.name ?? id
 }
 
-function actionLabel(action?: string): string {
-  return action === 'direct' ? '直连' : '走代理'
+function memberChips(g: PRGroup): { id: string; label: string }[] {
+  return (g.member_ids ?? []).map((id) => ({ id, label: objectName(id) }))
 }
 
-function addressRefGroups(id: string): AddressGroup[] {
-  return groups.value.filter((g) => g.member_ids.includes(id))
-}
-
-// —— 过滤与排序 ——
+// —— filter / sort ——
 function matchKeyword(haystack: string): boolean {
   const kw = search.value.trim().toLowerCase()
   if (!kw) return true
   return haystack.toLowerCase().includes(kw)
 }
 
-function byNameOrRecent<T extends { name: string; updated_at?: string; created_at?: string }>(
-  a: T,
-  b: T,
-): number {
-  if (sortBy.value === 'recent') {
-    const ta = Date.parse(a.updated_at || a.created_at || '') || 0
-    const tb = Date.parse(b.updated_at || b.created_at || '') || 0
-    return tb - ta
-  }
-  return a.name.localeCompare(b.name, 'zh-Hans-CN')
-}
-
-const visibleAddresses = computed(() =>
-  addresses.value
-    .filter((a) => kindFilter.value === 'all' || a.kind === kindFilter.value)
-    .filter((a) => matchKeyword([a.name, a.desc ?? '', addressValue(a)].join(' ')))
+const visibleObjects = computed(() =>
+  objects.value
+    .filter((o) => kindFilter.value === 'all' || o.type === kindFilter.value)
+    .filter((o) => matchKeyword([o.name, o.description ?? '', objectValueText(o)].join(' ')))
     .slice()
-    .sort(byNameOrRecent),
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN')),
 )
+
 const visibleGroups = computed(() =>
   groups.value
-    .filter((g) => matchKeyword([g.name, g.desc ?? ''].join(' ')))
+    .filter((g) => matchKeyword([g.name, g.description ?? '', ...(g.members ?? [])].join(' ')))
     .slice()
-    .sort(byNameOrRecent),
-)
-const visibleApps = computed(() =>
-  apps.value
-    .filter((a) => matchKeyword([a.name, a.desc ?? '', a.category ?? '', ...a.domains, ...a.subnets].join(' ')))
-    .slice()
-    .sort(byNameOrRecent),
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN')),
 )
 
-const totalCount = computed(() => addresses.value.length + groups.value.length + apps.value.length)
+const visibleApps = computed(() =>
+  apps.value
+    .filter((a) =>
+      matchKeyword(
+        [a.name, a.category ?? '', a.description ?? '', ...(a.domains ?? []), ...(a.subnets ?? [])].join(' '),
+      ),
+    )
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN')),
+)
+
 const visibleCount = computed(() => {
-  if (tab.value === 'addresses') return visibleAddresses.value.length
+  if (tab.value === 'objects') return visibleObjects.value.length
   if (tab.value === 'groups') return visibleGroups.value.length
   return visibleApps.value.length
 })
@@ -145,49 +132,32 @@ function clearFilters() {
   kindFilter.value = 'all'
 }
 
-function openCreateAddress() {
-  editingAddress.value = null
-  addressOpen.value = true
+function openCreateObject() {
+  editingObject.value = null
+  objectOpen.value = true
 }
-
-function openEditAddress(a: Address) {
-  editingAddress.value = a
-  addressOpen.value = true
+function openEditObject(o: PRObject) {
+  editingObject.value = o
+  objectOpen.value = true
 }
-
 function openCreateGroup() {
   editingGroup.value = null
   groupOpen.value = true
 }
-
-function openEditGroup(g: AddressGroup) {
+function openEditGroup(g: PRGroup) {
   editingGroup.value = g
   groupOpen.value = true
 }
-
 function openCreateApp() {
   editingApp.value = null
   appOpen.value = true
 }
-
-function openEditApp(a: AppEntry) {
+function openEditApp(a: PRApp) {
   editingApp.value = a
   appOpen.value = true
 }
 
-function showRefs(a: Address) {
-  const refs = addressRefGroups(a.id)
-  refsTitle.value = `「${a.name}」被以下分组引用`
-  refsItems.value = refs.length ? refs.map((g) => g.name) : ['（未被任何分组引用）']
-  refsOpen.value = true
-}
-
-function confirmDelete(
-  title: string,
-  message: string,
-  impact: string,
-  fn: () => Promise<unknown>,
-) {
+function confirmDelete(title: string, message: string, impact: string, fn: () => Promise<void>) {
   deleteTitle.value = title
   deleteMessage.value = message
   deleteImpact.value = impact
@@ -201,46 +171,84 @@ async function doDelete() {
   try {
     await deleteCallback.value()
     deleteOpen.value = false
-    toastSuccess('已删除')
     await loadAll()
   } catch (err) {
-    toastError(errorMessage(err))
+    // Callbacks that already surfaced a specific toast re-throw a sentinel.
+    if (!(err instanceof Error) || err.message !== '__handled__') {
+      toastError(errorMessage(err))
+    }
   } finally {
     deleteBusy.value = false
   }
 }
 
-async function removeAddress(a: Address) {
-  const refs = addressRefGroups(a.id).length
+function refsText(refs?: Array<{ policy_name?: string; group_name?: string }>): string {
+  if (!refs || !refs.length) return ''
+  return refs.map((r) => r.policy_name || r.group_name || '').filter(Boolean).join('、')
+}
+
+async function removeObject(o: PRObject) {
+  const refs = o.ref_count ?? 0
   confirmDelete(
-    '删除地址对象',
-    `确定删除「${a.name}」？`,
-    refs > 0 ? `影响面：${refs} 个分组引用该地址，删除后会自动从其成员中移除。` : '影响面：当前无分组引用该地址。',
-    () => objectsApi.deleteAddress(a.id),
+    '删除对象',
+    `确定删除「${o.name}」？`,
+    refs > 0 ? `影响面：仍被 ${refs} 个组引用，删除将被拒绝。` : '影响面：当前无组引用该对象。',
+    async () => {
+      const res = await policyRoutingApi.deleteObject(o.id)
+      if (!res.ok) {
+        const names = refsText(res.error?.references)
+        toastError(names ? `${res.error?.message}（${names}）` : (res.error?.message ?? '删除失败'))
+        throw new Error('__handled__')
+      }
+      toastSuccess('已删除')
+    },
   )
 }
 
-async function removeGroup(g: AddressGroup) {
+async function saveGroups(next: PRGroup[]) {
+  const res = await policyRoutingApi.saveGroups(next)
+  if (!res.ok) {
+    const names = refsText(res.error?.references)
+    toastError(names ? `${res.error?.message}（${names}）` : (res.error?.message ?? '保存组失败'))
+    throw new Error('__handled__')
+  }
+  groups.value = res.data.groups ?? []
+  message.value = '组已保存（数据面需在「策略路由」页应用）。'
+}
+
+async function removeGroup(g: PRGroup) {
   confirmDelete(
-    '删除地址分组',
+    '删除组',
     `确定删除「${g.name}」？`,
-    `影响面：该分组包含 ${g.member_ids.length} 个地址成员，删除分组不会删除地址对象本身。`,
-    () => objectsApi.deleteGroup(g.id),
-  )
-}
-
-async function removeApp(a: AppEntry) {
-  confirmDelete(
-    '删除应用条目',
-    `确定删除「${a.name}」？`,
-    `影响面：将移除其 ${a.domains.length} 条域名与 ${a.subnets.length} 条网段规则。`,
-    () => objectsApi.deleteApp(a.id),
+    `影响面：该组包含 ${g.member_ids?.length ?? 0} 个对象${g.members?.length ? `、${g.members.length} 个旧版内联值` : ''}；若被策略引用，删除会被拒绝。`,
+    async () => {
+      await saveGroups(groups.value.filter((x) => x.id !== g.id))
+      toastSuccess('已删除')
+    },
   )
 }
 
 async function saved() {
   toastSuccess('已保存')
   await loadAll()
+}
+
+async function removeApp(a: PRApp) {
+  const refs = a.ref_count ?? 0
+  confirmDelete(
+    '删除应用',
+    `确定删除应用「${a.name}」？`,
+    refs > 0 ? `影响面：仍被 ${refs} 条策略引用，删除将被拒绝。` : '影响面：当前无策略引用该应用。',
+    async () => {
+      const res = await policyRoutingApi.deleteApp(a.id)
+      if (!res.ok) {
+        const names = refsText(res.error?.references)
+        toastError(names ? `${res.error?.message}（${names}）` : (res.error?.message ?? '删除失败'))
+        throw new Error('__handled__')
+      }
+      toastSuccess('已删除')
+    },
+  )
 }
 
 onMounted(loadAll)
@@ -250,111 +258,95 @@ onMounted(loadAll)
   <section class="page">
     <header class="page-head">
       <div>
-        <h2>策略对象</h2>
-        <p>本地维护地址对象、地址分组与应用条目，应用后会合并进 sing-box 路由规则。</p>
+        <h2>对象管理</h2>
+        <p>统一对象库：对象 → 组 → 策略。对象在此维护，组与策略在「策略路由」引用。</p>
       </div>
-      <div class="actions">
-        <button class="ghost" :disabled="loading" @click="loadAll">刷新</button>
-        <button class="ghost" @click="router.push('/policy/preview')">前往策略预览</button>
-      </div>
+      <button class="ghost" :disabled="loading" @click="loadAll">{{ loading ? '刷新中…' : '刷新' }}</button>
     </header>
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="message" class="ok">{{ message }}</p>
 
     <nav class="tabs">
-      <button :class="{ active: tab === 'addresses' }" @click="tab = 'addresses'">
-        地址对象 ({{ addresses.length }})
+      <button :class="{ active: tab === 'objects' }" @click="tab = 'objects'">
+        对象 ({{ objects.length }})
       </button>
       <button :class="{ active: tab === 'groups' }" @click="tab = 'groups'">
-        地址分组 ({{ groups.length }})
+        组 ({{ groups.length }})
       </button>
       <button :class="{ active: tab === 'apps' }" @click="tab = 'apps'">
-        应用条目 ({{ apps.length }})
+        应用 ({{ apps.length }})
       </button>
     </nav>
 
-    <!-- 工具栏：搜索 / 筛选 / 排序 -->
     <div class="toolbar">
       <input v-model="search" class="search" type="search" placeholder="搜索名称、备注或值…" />
-      <select v-if="tab === 'addresses'" v-model="kindFilter" class="filter">
+      <select v-if="tab === 'objects'" v-model="kindFilter" class="filter">
         <option value="all">全部类型</option>
         <option value="subnet">网段</option>
         <option value="range">IP 范围</option>
         <option value="fqdn">域名</option>
-        <option value="geoip">GeoIP</option>
+        <option value="country">国家/地区</option>
       </select>
-      <select v-model="sortBy" class="filter">
-        <option value="name">按名称排序</option>
-        <option value="recent">按最近更新</option>
-      </select>
-      <span class="count">
-        显示 {{ visibleCount }} / {{ tab === 'addresses' ? addresses.length : tab === 'groups' ? groups.length : apps.length }}
-      </span>
-      <button v-if="search || kindFilter !== 'all'" class="link reset" @click="clearFilters">
-        清除筛选
-      </button>
+      <span class="count">显示 {{ visibleCount }}</span>
+      <button v-if="search || kindFilter !== 'all'" class="link" @click="clearFilters">清除筛选</button>
     </div>
 
-    <!-- Addresses -->
-    <div v-if="tab === 'addresses'" class="panel">
+    <!-- Objects -->
+    <div v-if="tab === 'objects'" class="panel">
       <div class="panel-head">
-        <span>地址对象</span>
-        <button @click="openCreateAddress">新建地址</button>
+        <span>对象</span>
+        <button @click="openCreateObject">＋ 新建对象</button>
       </div>
-      <table v-if="visibleAddresses.length" class="stack">
+      <table v-if="visibleObjects.length" class="stack">
         <thead>
           <tr>
             <th>名称</th>
             <th>类型</th>
             <th>值</th>
-            <th>动作</th>
-            <th>引用</th>
+            <th>被组引用</th>
             <th>操作</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="a in visibleAddresses" :key="a.id">
+          <tr v-for="o in visibleObjects" :key="o.id">
             <td data-label="名称">
-              {{ a.name }}
-              <div v-if="a.desc" class="sub">{{ a.desc }}</div>
+              {{ o.name }}
+              <div v-if="o.description" class="sub">{{ o.description }}</div>
+              <span v-if="o.source === 'legacy_import'" class="badge">旧版导入</span>
             </td>
-            <td data-label="类型"><span class="kind" :class="a.kind">{{ a.kind }}</span></td>
-            <td data-label="值" class="mono">{{ addressValue(a) }}</td>
-            <td data-label="动作">
-              <span class="act" :class="a.action === 'direct' ? 'direct' : 'proxy'">{{ actionLabel(a.action) }}</span>
-            </td>
-            <td data-label="引用">
-              <button class="link" @click="showRefs(a)">{{ addressRefGroups(a.id).length }} 个分组</button>
-            </td>
+            <td data-label="类型"><span class="kind" :class="o.type">{{ TYPE_LABEL[o.type] || o.type }}</span></td>
+            <td data-label="值" class="mono">{{ objectValueText(o) }}</td>
+            <td data-label="被组引用">{{ o.ref_count ?? 0 }} 个组</td>
             <td data-label="操作" class="row-actions">
-              <button class="link" @click="openEditAddress(a)">编辑</button>
-              <button class="link danger" @click="removeAddress(a)">删除</button>
+              <button class="link" @click="openEditObject(o)">编辑</button>
+              <button class="link danger" @click="removeObject(o)">删除</button>
             </td>
           </tr>
         </tbody>
       </table>
-      <div v-else-if="addresses.length" class="empty">
-        <p>没有匹配「{{ search }}」的地址对象。</p>
-        <button class="link" @click="clearFilters">清除筛选</button>
-      </div>
       <div v-else class="empty">
-        <p>还没有地址对象。地址对象可以是网段、IP 范围、域名或 GeoIP，供分组与策略引用。</p>
-        <button class="cta" @click="openCreateAddress">＋ 新建第一个地址对象</button>
+        <p v-if="objects.length">没有匹配的对象。</p>
+        <template v-else>
+          <p>还没有对象。对象可以是网段、IP 范围、域名或国家/地区，供组和策略引用。</p>
+          <button class="cta" @click="openCreateObject">＋ 新建第一个对象</button>
+        </template>
       </div>
     </div>
 
     <!-- Groups -->
     <div v-else-if="tab === 'groups'" class="panel">
       <div class="panel-head">
-        <span>地址分组</span>
-        <button @click="openCreateGroup">新建分组</button>
+        <span>组</span>
+        <button @click="openCreateGroup">＋ 新建组</button>
       </div>
       <table v-if="visibleGroups.length" class="stack">
         <thead>
           <tr>
             <th>名称</th>
+            <th>类型</th>
             <th>成员</th>
-            <th>动作</th>
+            <th>被策略引用</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -362,18 +354,21 @@ onMounted(loadAll)
           <tr v-for="g in visibleGroups" :key="g.id">
             <td data-label="名称">
               {{ g.name }}
-              <div v-if="g.desc" class="sub">{{ g.desc }}</div>
+              <div v-if="g.description" class="sub">{{ g.description }}</div>
+              <span v-if="g.source === 'legacy_import'" class="badge">自动导入</span>
             </td>
+            <td data-label="类型"><span class="kind" :class="g.kind">{{ KIND_LABEL[g.kind] || g.kind }}</span></td>
             <td data-label="成员">
               <div class="chips">
-                <span v-for="id in g.member_ids.slice(0, 4)" :key="id" class="chip">{{ addressName(id) }}</span>
-                <span v-if="g.member_ids.length > 4" class="chip more">+{{ g.member_ids.length - 4 }}</span>
-                <span v-if="!g.member_ids.length" class="muted">—</span>
+                <span v-for="c in memberChips(g).slice(0, 4)" :key="c.id" class="chip">{{ c.label }}</span>
+                <span v-if="memberChips(g).length > 4" class="chip more">+{{ memberChips(g).length - 4 }}</span>
+                <span v-if="g.members?.length" class="chip inline" title="旧版内联原始值">
+                  内联 {{ g.members.length }}
+                </span>
+                <span v-if="!memberChips(g).length && !g.members?.length" class="muted">—</span>
               </div>
             </td>
-            <td data-label="动作">
-              <span class="act" :class="g.action === 'direct' ? 'direct' : 'proxy'">{{ actionLabel(g.action) }}</span>
-            </td>
+            <td data-label="被策略引用">{{ g.ref_count ?? 0 }}</td>
             <td data-label="操作" class="row-actions">
               <button class="link" @click="openEditGroup(g)">编辑</button>
               <button class="link danger" @click="removeGroup(g)">删除</button>
@@ -381,30 +376,29 @@ onMounted(loadAll)
           </tr>
         </tbody>
       </table>
-      <div v-else-if="groups.length" class="empty">
-        <p>没有匹配「{{ search }}」的地址分组。</p>
-        <button class="link" @click="clearFilters">清除筛选</button>
-      </div>
       <div v-else class="empty">
-        <p>还没有地址分组。把多个地址对象组合成一个分组，便于在策略中统一引用。</p>
-        <button class="cta" @click="openCreateGroup">＋ 新建第一个分组</button>
+        <p v-if="groups.length">没有匹配的组。</p>
+        <template v-else>
+          <p>还没有组。把多个对象组合成组，便于在策略路由中统一引用。</p>
+          <button class="cta" @click="openCreateGroup">＋ 新建第一个组</button>
+        </template>
       </div>
     </div>
 
     <!-- Apps -->
     <div v-else class="panel">
       <div class="panel-head">
-        <span>应用条目</span>
-        <button @click="openCreateApp">新建应用</button>
+        <span>应用库</span>
+        <button @click="openCreateApp">＋ 新建应用</button>
       </div>
       <table v-if="visibleApps.length" class="stack">
         <thead>
           <tr>
             <th>名称</th>
-            <th>动作</th>
             <th>分类</th>
             <th>域名</th>
             <th>网段</th>
+            <th>被策略引用</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -412,14 +406,19 @@ onMounted(loadAll)
           <tr v-for="a in visibleApps" :key="a.id">
             <td data-label="名称">
               {{ a.name }}
-              <div v-if="a.desc" class="sub">{{ a.desc }}</div>
-            </td>
-            <td data-label="动作">
-              <span class="act" :class="a.kind === 'direct' ? 'direct' : 'proxy'">{{ actionLabel(a.kind) }}</span>
+              <div v-if="a.description" class="sub">{{ a.description }}</div>
+              <span v-if="a.source === 'legacy_import'" class="badge">旧版导入</span>
             </td>
             <td data-label="分类">{{ a.category || '—' }}</td>
-            <td data-label="域名" class="mono">{{ a.domains.length }} 条</td>
-            <td data-label="网段" class="mono">{{ a.subnets.length }} 条</td>
+            <td data-label="域名" class="mono small">
+              {{ (a.domains ?? []).length }} 条
+              <div v-if="a.domains?.length" class="sub">{{ a.domains.slice(0, 3).join(', ') }}{{ a.domains.length > 3 ? '…' : '' }}</div>
+            </td>
+            <td data-label="网段" class="mono small">
+              {{ (a.subnets ?? []).length }} 条
+              <div v-if="a.subnets?.length" class="sub">{{ a.subnets.slice(0, 3).join(', ') }}{{ a.subnets.length > 3 ? '…' : '' }}</div>
+            </td>
+            <td data-label="被策略引用">{{ a.ref_count ?? 0 }} 条</td>
             <td data-label="操作" class="row-actions">
               <button class="link" @click="openEditApp(a)">编辑</button>
               <button class="link danger" @click="removeApp(a)">删除</button>
@@ -427,30 +426,30 @@ onMounted(loadAll)
           </tr>
         </tbody>
       </table>
-      <div v-else-if="apps.length" class="empty">
-        <p>没有匹配「{{ search }}」的应用条目。</p>
-        <button class="link" @click="clearFilters">清除筛选</button>
-      </div>
       <div v-else class="empty">
-        <p>还没有应用条目。应用条目可包含一组域名与网段，用于按应用分流。</p>
-        <button class="cta" @click="openCreateApp">＋ 新建第一个应用</button>
+        <p v-if="apps.length">没有匹配的应用。</p>
+        <template v-else>
+          <p>应用库把一组域名和网段打包成一个可被策略引用的对象，例如 Netflix、TikTok。</p>
+          <button class="cta" @click="openCreateApp">＋ 新建第一个应用</button>
+        </template>
       </div>
     </div>
 
-    <AddressForm
-      :open="addressOpen"
-      :model="editingAddress"
-      :existing="addresses"
-      @close="addressOpen = false"
+    <ObjectForm
+      :open="objectOpen"
+      :model="editingObject"
+      :existing="objects"
+      @close="objectOpen = false"
       @saved="saved"
     />
     <GroupForm
       :open="groupOpen"
       :model="editingGroup"
-      :addresses="addresses"
+      :objects="objects"
       :existing="groups"
       @close="groupOpen = false"
       @saved="saved"
+      @refresh="loadAll"
     />
     <AppForm
       :open="appOpen"
@@ -460,17 +459,6 @@ onMounted(loadAll)
       @saved="saved"
     />
 
-    <!-- 引用查询 -->
-    <AppModal :open="refsOpen" :title="refsTitle" :width="420" @close="refsOpen = false">
-      <ul class="refs">
-        <li v-for="(name, i) in refsItems" :key="i">{{ name }}</li>
-      </ul>
-      <div class="app-form-actions">
-        <AppButton variant="ghost" @click="refsOpen = false">关闭</AppButton>
-      </div>
-    </AppModal>
-
-    <!-- 删除确认弹窗 -->
     <AppModal :open="deleteOpen" :title="deleteTitle" :width="420" @close="deleteOpen = false">
       <p class="confirm-msg">{{ deleteMessage }}</p>
       <p v-if="deleteImpact" class="impact">{{ deleteImpact }}</p>
@@ -485,278 +473,73 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
-.page {
-  display: grid;
-  gap: 12px;
-}
-
-.actions {
-  display: flex;
-  gap: 8px;
-}
-
-.tabs {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
+.page { display: grid; gap: 12px; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.page-head h2 { margin: 0 0 4px; font-size: 18px; }
+.page-head p { margin: 0; color: var(--muted); font-size: 13px; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .tabs button {
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--text);
-  border-radius: 6px;
-  padding: 7px 12px;
-  cursor: pointer;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  border-radius: 6px; padding: 7px 12px; cursor: pointer;
 }
-
-.tabs button.active {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #fff;
+.tabs button.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.search, .filter {
+  border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px;
+  background: var(--panel); color: var(--text);
 }
-
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.search,
-.filter {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 9px;
-  background: var(--panel);
-  color: var(--text);
-}
-
-.search {
-  flex: 1 1 240px;
-  min-width: 180px;
-}
-
-.count {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.reset {
-  font-size: 12px;
-}
-
-.panel {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-}
-
+.search { flex: 1 1 240px; min-width: 180px; }
+.count { color: var(--muted); font-size: 12px; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .panel-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-  font-weight: 600;
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 12px; border-bottom: 1px solid var(--border); font-weight: 600;
 }
-
 .panel-head button {
-  border: 0;
-  border-radius: 6px;
-  padding: 7px 12px;
-  color: #fff;
-  background: var(--brand);
-  cursor: pointer;
+  border: 0; border-radius: 6px; padding: 7px 12px; color: #fff; background: var(--brand); cursor: pointer;
 }
-
-table {
-  width: 100%;
-  border-collapse: collapse;
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+th { font-size: 12px; color: var(--muted); background: color-mix(in srgb, var(--panel) 88%, var(--text) 12%); }
+tbody tr:hover { background: color-mix(in srgb, var(--panel) 94%, var(--brand) 6%); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.small { font-size: 11px; }
+.sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.kind { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); }
+.kind.country, .kind.geoip { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.kind.domain { background: color-mix(in srgb, #a855f7 14%, transparent); color: #7e22ce; }
+.badge {
+  display: inline-block; margin-top: 3px; padding: 1px 7px; border-radius: 9px;
+  font-size: 10px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn);
 }
-
-th,
-td {
-  padding: 9px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
-}
-
-th {
-  font-size: 12px;
-  color: var(--muted);
-  background: color-mix(in srgb, var(--panel) 88%, var(--text) 12%);
-}
-
-tbody tr:hover {
-  background: color-mix(in srgb, var(--panel) 94%, var(--brand) 6%);
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.sub {
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 2px;
-}
-
-.kind {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-
-.act {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-
-.act.proxy {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-
-.act.direct {
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-  color: var(--ok);
-}
-
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--panel) 86%, var(--text) 14%);
-  color: var(--text);
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 86%, var(--text) 14%); color: var(--text);
 }
-
-.chip.more {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-
-.muted {
-  color: var(--muted);
-}
-
-.row-actions {
-  display: flex;
-  gap: 10px;
-}
-
-.link {
-  border: 0;
-  background: transparent;
-  color: var(--brand);
-  cursor: pointer;
-  padding: 0;
-}
-
-.link.danger {
-  color: var(--danger);
-}
-
-.empty {
-  padding: 22px 18px;
-  text-align: center;
-  color: var(--muted);
-  display: grid;
-  gap: 8px;
-  justify-items: center;
-}
-
-.empty p {
-  margin: 0;
-  max-width: 460px;
-  line-height: 1.6;
-}
-
-.cta {
-  border: 1px dashed var(--brand);
-  background: transparent;
-  color: var(--brand);
-  border-radius: 6px;
-  padding: 7px 14px;
-  cursor: pointer;
-}
-
-.error {
-  color: var(--danger);
-}
-
-.confirm-msg {
-  margin: 0 0 8px;
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--text);
-}
-
+.chip.more { background: var(--brand-soft); color: var(--brand); }
+.chip.inline { background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+.muted { color: var(--muted); }
+.row-actions { display: flex; gap: 10px; }
+.link { border: 0; background: transparent; color: var(--brand); cursor: pointer; padding: 0; }
+.link.danger { color: var(--danger); }
+.empty { padding: 22px 18px; text-align: center; color: var(--muted); display: grid; gap: 8px; justify-items: center; }
+.empty p { margin: 0; max-width: 460px; line-height: 1.6; }
+.cta { border: 1px dashed var(--brand); background: transparent; color: var(--brand); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+.error { color: var(--danger); }
+.ok { color: var(--ok); }
+.confirm-msg { margin: 0 0 8px; font-size: 14px; line-height: 1.6; color: var(--text); }
 .impact {
-  margin: 0 0 16px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 10%, transparent);
-  border-radius: 6px;
-  padding: 8px 10px;
+  margin: 0 0 16px; font-size: 12px; line-height: 1.6; color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, transparent); border-radius: 6px; padding: 8px 10px;
 }
 
-.refs {
-  margin: 0 0 16px;
-  padding-left: 18px;
-  font-size: 13px;
-  line-height: 1.8;
-  color: var(--text);
-}
-
-/* 移动端：表格降级为卡片（E19） */
 @media (max-width: 768px) {
-  table.stack thead {
-    display: none;
-  }
-
-  table.stack,
-  table.stack tbody,
-  table.stack tr,
-  table.stack td {
-    display: block;
-    width: 100%;
-  }
-
-  table.stack tr {
-    border-bottom: 1px solid var(--border);
-    padding: 6px 0;
-  }
-
-  table.stack td {
-    border: 0;
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 5px 12px;
-  }
-
-  table.stack td::before {
-    content: attr(data-label);
-    color: var(--muted);
-    font-size: 12px;
-    flex: 0 0 auto;
-  }
-
-  table.stack td.row-actions {
-    justify-content: flex-end;
-  }
+  table.stack thead { display: none; }
+  table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: 100%; }
+  table.stack tr { border-bottom: 1px solid var(--border); padding: 6px 0; }
+  table.stack td { border: 0; display: flex; justify-content: space-between; gap: 12px; padding: 5px 12px; }
+  table.stack td::before { content: attr(data-label); color: var(--muted); font-size: 12px; flex: 0 0 auto; }
+  table.stack td.row-actions { justify-content: flex-end; }
 }
 </style>

@@ -1,0 +1,127 @@
+package tunnels
+
+import (
+	"fmt"
+	"strings"
+)
+
+const (
+	TypeWireGuard = "wireguard"
+	TypeAmneziaWG = "amneziawg"
+	TypeGRE       = "gre"
+	TypeSystem    = "system"
+
+	SourceUser   = "user"
+	SourceSystem = "system"
+
+	DirName  = "tunnels"
+	FileName = "tunnels.json"
+
+	// SystemTunnelID is the built-in proxy exit (awg0). It is read-only and
+	// never participates in user mark/table/pref allocation.
+	SystemTunnelID = "sys_proxy"
+
+	SystemMark  = "0x2023"
+	SystemTable = "2022"
+	SystemPref  = 100
+
+	firstMark  = 0x2024
+	firstTable = 2023
+	firstPref  = 150
+)
+
+// Peer is a single WireGuard/AmneziaWG peer. PresharedKey is accepted only on
+// create/update and is written straight to UCI — it is never persisted here.
+type Peer struct {
+	PublicKey           string   `json:"public_key"`
+	PresharedKey        string   `json:"preshared_key,omitempty"`
+	EndpointHost        string   `json:"endpoint_host,omitempty"`
+	EndpointPort        int      `json:"endpoint_port,omitempty"`
+	AllowedIPs          []string `json:"allowed_ips"`
+	PersistentKeepalive int      `json:"persistent_keepalive,omitempty"`
+}
+
+// AwgParams carries AmneziaWG obfuscation parameters (all optional).
+type AwgParams struct {
+	Jc   int    `json:"jc,omitempty"`
+	Jmin int    `json:"jmin,omitempty"`
+	Jmax int    `json:"jmax,omitempty"`
+	S1   int    `json:"s1,omitempty"`
+	S2   int    `json:"s2,omitempty"`
+	S3   int    `json:"s3,omitempty"`
+	S4   int    `json:"s4,omitempty"`
+	H1   string `json:"h1,omitempty"`
+	H2   string `json:"h2,omitempty"`
+	H3   string `json:"h3,omitempty"`
+	H4   string `json:"h4,omitempty"`
+}
+
+// Tunnel is the persisted model. PrivateKey is intentionally not persisted: it
+// only travels in on create/update and lives in /etc/config/network.
+type Tunnel struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Type        string    `json:"type"`
+	IfName      string    `json:"if_name"`
+	Mark        string    `json:"mark"`
+	Table       string    `json:"table"`
+	Pref        int       `json:"pref"`
+	Enabled     bool      `json:"enabled"`
+	Addresses   []string  `json:"addresses"`
+	ListenPort  int       `json:"listen_port,omitempty"`
+	Peers       []Peer    `json:"peers"`
+	Awg         AwgParams `json:"awg,omitempty"`
+	Description string    `json:"description,omitempty"`
+	Source      string    `json:"source,omitempty"`
+
+	// PublicKey is the local interface public key derived from the private key.
+	// It is safe to persist and display; PrivateKey never is.
+	PublicKey string `json:"public_key,omitempty"`
+
+	// PrivateKey is write-only (create/update). Never returned or stored.
+	PrivateKey string `json:"private_key,omitempty"`
+
+	// GRE endpoints/options (only meaningful for TypeGRE).
+	// Local is optional: empty lets the kernel pick the source address.
+	// Remote is required and must be an IPv4 address.
+	GRELocal  string `json:"gre_local,omitempty"`
+	GRERemote string `json:"gre_remote,omitempty"`
+	GRETTL    int    `json:"gre_ttl,omitempty"`
+	GREMTU    int    `json:"gre_mtu,omitempty"`
+	GREKey    int64  `json:"gre_key,omitempty"`
+}
+
+// Status is the read-only runtime state shown in the UI.
+type Status struct {
+	LinkUp        bool  `json:"link_up"`
+	LastHandshake int64 `json:"last_handshake,omitempty"`
+}
+
+// Ref is a policy that references a tunnel (for structured delete errors).
+type Ref struct {
+	PolicyID   string `json:"policy_id"`
+	PolicyName string `json:"policy_name"`
+}
+
+// InUseError blocks deleting a tunnel that is still referenced by policies.
+type InUseError struct {
+	TunnelID   string
+	TunnelName string
+	Refs       []Ref
+}
+
+func (e *InUseError) Error() string {
+	names := make([]string, 0, len(e.Refs))
+	for _, r := range e.Refs {
+		names = append(names, r.PolicyName)
+	}
+	return fmt.Sprintf("隧道 %q 仍被策略 %v 引用，不能删除", e.TunnelName, names)
+}
+
+func normalizeType(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func isUserType(t string) bool {
+	return t == TypeWireGuard || t == TypeAmneziaWG || t == TypeGRE
+}

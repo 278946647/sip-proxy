@@ -255,21 +255,48 @@ ensure_policy_ip_rule() {
   return 1
 }
 
+# 读取期望出站（ADR-0002）：egress.json 的 desired=awg|vless，缺省 awg。
+# 返回实际承载流量的设备名（awg0 或 sing-box TUN）。
+egress_desired_iface() {
+  local f="${GFC_ETC:-/gfc-client/data}/egress.json"
+  local want="awg" parsed
+  if [[ -f "$f" ]]; then
+    parsed="$(sed -n 's/.*"desired"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p' "$f" | head -n 1)"
+    [[ -n "$parsed" ]] && want="$parsed"
+  fi
+  case "$(printf '%s' "$want" | tr 'A-Z' 'a-z')" in
+    vless) printf '%s' "$GFC_TUN_INTERFACE" ;;
+    *) printf '%s' "awg0" ;;
+  esac
+}
+
 ensure_policy_table_route() {
-  local tun="${GFC_TUN_INTERFACE}"
   local table="${GFC_POLICY_TABLE}"
-  local i
+  local awg="awg0"
+  local target fallback i
+
+  target="$(egress_desired_iface)"
 
   for i in $(seq 1 30); do
-    ip link show "$tun" &>/dev/null && break
+    ip link show "$target" &>/dev/null && break
     sleep 1
   done
-  if ! ip link show "$tun" &>/dev/null; then
-    echo "    WARN: ${tun} not up — table ${table} route not applied" >&2
-    return 1
+
+  if ! ip link show "$target" &>/dev/null; then
+    # 目标不可用时回退到另一条链路，避免国际流量黑洞
+    fallback="$awg"
+    [[ "$target" == "$awg" ]] && fallback="$GFC_TUN_INTERFACE"
+    if ip link show "$fallback" &>/dev/null; then
+      echo "    WARN: ${target} not up — fallback to ${fallback} (egress.json ignored)" >&2
+      target="$fallback"
+    else
+      echo "    WARN: neither ${target} nor ${fallback} is up — table ${table} route not applied" >&2
+      return 1
+    fi
   fi
-  ip -4 route replace default dev "$tun" table "$table"
-  echo "    ip route: table ${table} default dev ${tun}"
+
+  ip -4 route replace default dev "$target" table "$table"
+  echo "    ip route: table ${table} default dev ${target}"
 }
 
 apply_policy_routing() {

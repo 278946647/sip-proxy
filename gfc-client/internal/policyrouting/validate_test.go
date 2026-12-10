@@ -64,7 +64,7 @@ func TestValidateRejectEmptyMatch(t *testing.T) {
 	groups := []Group{{ID: "g1", Name: "src", Kind: KindSrcCIDR, Members: []string{"10.0.0.1"}}}
 	_, err := NormalizeAndValidatePolicies([]Policy{{
 		Name: "bad", Action: ActionProxy, Enabled: true,
-	}}, groups, nil)
+	}}, groups, nil, nil)
 	if err == nil {
 		t.Fatal("expected empty match reject")
 	}
@@ -74,13 +74,13 @@ func TestValidateSrcOnlyNeedsDangerAck(t *testing.T) {
 	groups := []Group{{ID: "g1", Name: "src", Kind: KindSrcCIDR, Members: []string{"10.0.0.1"}}}
 	_, err := NormalizeAndValidatePolicies([]Policy{{
 		Name: "force", Enabled: true, Action: ActionProxy, MatchSrcGroupID: "g1",
-	}}, groups, nil)
+	}}, groups, nil, nil)
 	if err == nil {
 		t.Fatal("expected danger_ack")
 	}
 	out, err := NormalizeAndValidatePolicies([]Policy{{
 		Name: "force", Enabled: true, Action: ActionProxy, MatchSrcGroupID: "g1", DangerAck: true,
-	}}, groups, nil)
+	}}, groups, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestValidateDstDomainMutex(t *testing.T) {
 	_, err := NormalizeAndValidatePolicies([]Policy{{
 		Name: "x", Enabled: true, Action: ActionDirect,
 		MatchSrcGroupID: "s", MatchDstGroupID: "d", MatchDomainGroupID: "dom", DangerAck: true,
-	}}, groups, nil)
+	}}, groups, nil, nil)
 	if err == nil {
 		t.Fatal("expected mutex")
 	}
@@ -110,21 +110,21 @@ func TestProbeWildcardOneLevel(t *testing.T) {
 		ID: "ovr_1", Name: "li-direct", Enabled: true, Rank: 0, Action: ActionDirect,
 		MatchDomainGroupID: "dom", DangerAck: true,
 	}}
-	res, err := Probe(ProbeRequest{ProbeDomain: "platform.linkedin.com"}, groups, policies, DefaultEnv(), Snapshot{})
+	res, err := Probe(ProbeRequest{ProbeDomain: "platform.linkedin.com"}, groups, policies, nil, DefaultEnv(), Snapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.WinnerID != "ovr_1" || res.Action != ActionDirect {
 		t.Fatalf("child should hit wildcard: %+v", res)
 	}
-	res, err = Probe(ProbeRequest{ProbeDomain: "linkedin.com"}, groups, policies, DefaultEnv(), Snapshot{})
+	res, err = Probe(ProbeRequest{ProbeDomain: "linkedin.com"}, groups, policies, nil, DefaultEnv(), Snapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.WinnerLayer != LayerSystem {
 		t.Fatalf("apex must not hit *.linkedin.com: %+v", res)
 	}
-	res, err = Probe(ProbeRequest{ProbeDomain: "a.b.linkedin.com"}, groups, policies, DefaultEnv(), Snapshot{})
+	res, err = Probe(ProbeRequest{ProbeDomain: "a.b.linkedin.com"}, groups, policies, nil, DefaultEnv(), Snapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestProbeExactNotSuffix(t *testing.T) {
 		ID: "ovr_1", Name: "apex", Enabled: true, Rank: 0, Action: ActionDirect,
 		MatchDomainGroupID: "dom", DangerAck: true,
 	}}
-	res, err := Probe(ProbeRequest{ProbeDomain: "platform.linkedin.com"}, groups, policies, DefaultEnv(), Snapshot{})
+	res, err := Probe(ProbeRequest{ProbeDomain: "platform.linkedin.com"}, groups, policies, nil, DefaultEnv(), Snapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestProbeSafetyRailWins(t *testing.T) {
 		ID: "ovr_1", Name: "proxy-all", Enabled: true, Rank: 0, Action: ActionProxy,
 		MatchSrcGroupID: "s", DangerAck: true,
 	}}
-	res, err := Probe(ProbeRequest{ProbeSrc: "192.168.68.10", ProbeDst: "8.8.8.8"}, groups, policies, Env{
+	res, err := Probe(ProbeRequest{ProbeSrc: "192.168.68.10", ProbeDst: "8.8.8.8"}, groups, policies, nil, Env{
 		ProxyMode: "gateway", LANCIDR: "192.168.68.0/24", Mark: "0x2023", Table: "2022", Tun: "gfctun",
 	}, Snapshot{BypassIP: []string{"8.8.8.8"}})
 	if err != nil {
@@ -174,7 +174,7 @@ func TestProbeUserOverrideOrder(t *testing.T) {
 		{ID: "ovr_hi", Name: "hi", Enabled: true, Rank: 0, Action: ActionDirect, MatchSrcGroupID: "s", MatchDstGroupID: "d", DangerAck: true},
 		{ID: "ovr_lo", Name: "lo", Enabled: true, Rank: 1, Action: ActionProxy, MatchSrcGroupID: "s", MatchDstGroupID: "d", DangerAck: true},
 	}
-	res, err := Probe(ProbeRequest{ProbeSrc: "10.0.0.2", ProbeDst: "1.2.3.4"}, groups, policies, DefaultEnv(), Snapshot{})
+	res, err := Probe(ProbeRequest{ProbeSrc: "10.0.0.2", ProbeDst: "1.2.3.4"}, groups, policies, nil, DefaultEnv(), Snapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestProbeUserOverrideOrder(t *testing.T) {
 }
 
 func TestProbeBypassIngress(t *testing.T) {
-	res, err := Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.20.30.9"}, nil, nil, Env{
+	res, err := Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.20.30.9"}, nil, nil, nil, Env{
 		ProxyMode: "bypass", CustomerHosts: []string{"10.20.30.10"}, LANCIDR: "192.168.68.0/24",
 	}, Snapshot{ExtConst: []string{"1.1.1.1"}})
 	if err != nil {
@@ -193,7 +193,7 @@ func TestProbeBypassIngress(t *testing.T) {
 	if res.IngressEligible {
 		t.Fatalf("expected ineligible: %+v", res)
 	}
-	res, err = Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.20.30.10"}, nil, nil, Env{
+	res, err = Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.20.30.10"}, nil, nil, nil, Env{
 		ProxyMode: "bypass", CustomerHosts: []string{"10.20.30.10"},
 	}, Snapshot{ExtConst: []string{"1.1.1.1"}})
 	if err != nil {
@@ -205,7 +205,7 @@ func TestProbeBypassIngress(t *testing.T) {
 }
 
 func TestProbeTransparentIngress(t *testing.T) {
-	res, err := Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.50.0.2"}, nil, nil, Env{
+	res, err := Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.50.0.2"}, nil, nil, nil, Env{
 		ProxyMode: "transparent", LearnedCE: "10.50.0.2", TransparentDual: false,
 	}, Snapshot{ExtConst: []string{"1.1.1.1"}})
 	if err != nil {
@@ -214,7 +214,7 @@ func TestProbeTransparentIngress(t *testing.T) {
 	if res.IngressEligible {
 		t.Fatalf("expected ineligible before dual: %+v", res)
 	}
-	res, err = Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.50.0.2"}, nil, nil, Env{
+	res, err = Probe(ProbeRequest{ProbeDst: "1.1.1.1", ProbeSrc: "10.50.0.2"}, nil, nil, nil, Env{
 		ProxyMode: "transparent", LearnedCE: "10.50.0.2", TransparentDual: true,
 	}, Snapshot{ExtConst: []string{"1.1.1.1"}})
 	if err != nil {

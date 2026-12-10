@@ -24,8 +24,17 @@ const (
 	ResolveViaUnboundOpenWrt = "unbound:5353"
 	ResolveViaSnoop          = "dns-snoop"
 	ResolveWildcard          = "wildcard"
-	minSnoopTTL              = 60 * time.Second
-	maxSnoopTTL              = time.Hour
+	// domainSetTTL keeps learned addresses alive long enough that an enabled
+	// policy never loses its match set while the Domain Set Keeper refreshes.
+	// dnsmasq may rewrite an element with the record TTL; the snoop and keeper
+	// immediately restore this longer timeout.
+	domainSetTTL     = 6 * time.Hour
+	domainSetNFTTime = "6h"
+	// learnedRetention is how long the on-disk cache keeps a learned IP so a
+	// reboot can prefill the set before the next refresh.
+	learnedRetention = 7 * 24 * time.Hour
+	minSnoopTTL      = domainSetTTL
+	maxSnoopTTL      = domainSetTTL
 )
 
 var domainMapFileMu sync.Mutex
@@ -247,7 +256,7 @@ func recordSnoopHit(etc, groupID, setName, qname, pattern string, ips []string, 
 	}
 	g.GroupID = groupID
 	g.SetName = setName
-	expires := time.Now().UTC().Add(ttl).Format(time.RFC3339)
+	expires := time.Now().UTC().Add(learnedRetention).Format(time.RFC3339)
 	replaced := false
 	for i, L := range g.Learned {
 		if canonDomain(L.QName) == qname {

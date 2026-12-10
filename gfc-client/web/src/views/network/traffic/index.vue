@@ -19,8 +19,8 @@ const timeRanges = [
 ]
 
 const hours = ref(1)
-const iface = ref('gfctun')
-const ifaces = ref<string[]>(['gfctun'])
+const iface = ref('')
+const ifaces = ref<string[]>([])
 const samples = ref<Sample[]>([])
 const summary = ref<Record<string, number>>({})
 const loading = ref(false)
@@ -136,23 +136,30 @@ function drawChart() {
     return PAD.top + innerH - (v / max) * innerH
   }
 
-  const fillArea = (color: string, key: 'rate_in_bps' | 'rate_out_bps') => {
+  // 与系统监控一致：二次贝塞尔穿过相邻中点，曲线更平顺。
+  const tracePath = (key: 'rate_in_bps' | 'rate_out_bps') => {
     ctx.beginPath()
-    ctx.moveTo(xAt(0), baseY)
-    data.forEach((s, i) => ctx.lineTo(xAt(i), yAt(s[key])))
+    ctx.moveTo(xAt(0), yAt(data[0][key]))
+    for (let i = 1; i < data.length; i++) {
+      const px = xAt(i - 1)
+      const py = yAt(data[i - 1][key])
+      const cx = xAt(i)
+      const cy = yAt(data[i][key])
+      ctx.quadraticCurveTo(px, py, (px + cx) / 2, (py + cy) / 2)
+    }
+    const last = data.length - 1
+    ctx.lineTo(xAt(last), yAt(data[last][key]))
+  }
+  const fillArea = (color: string, key: 'rate_in_bps' | 'rate_out_bps') => {
+    tracePath(key)
     ctx.lineTo(xAt(data.length - 1), baseY)
+    ctx.lineTo(xAt(0), baseY)
     ctx.closePath()
     ctx.fillStyle = color
     ctx.fill()
   }
   const strokeLine = (color: string, key: 'rate_in_bps' | 'rate_out_bps') => {
-    ctx.beginPath()
-    data.forEach((s, i) => {
-      const x = xAt(i)
-      const y = yAt(s[key])
-      if (i === 0) ctx.moveTo(x, y)
-      else ctx.lineTo(x, y)
-    })
+    tracePath(key)
     ctx.strokeStyle = color
     ctx.lineWidth = 1.5
     ctx.stroke()

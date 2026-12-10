@@ -1,67 +1,26 @@
-﻿<script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import JsonBlock from '@/components/common/JsonBlock.vue'
-import { policyApi } from '@/api/policy'
+﻿﻿<script setup lang="ts">
+import { onMounted, ref } from 'vue'
 import { policyRoutingApi } from '@/api/policy-routing'
 import type { GeoIPCountry } from '@/api/types/policy-routing'
 
-type TabKey = 'geosite' | 'geoip' | 'country' | 'raw'
-
 const loading = ref(false)
-const saving = ref(false)
 const syncing = ref('')
 const message = ref('')
 const error = ref('')
-const tab = ref<TabKey>('geosite')
-const rules = ref<Record<string, unknown>>({})
 const countries = ref<GeoIPCountry[]>([])
 const geoipDir = ref('')
-
-const TAB_LABEL: Record<TabKey, string> = {
-  geosite: 'GeoSite 域名规则',
-  geoip: 'GeoIP 地址规则',
-  country: 'GeoIP 国家库',
-  raw: '原始响应',
-}
-
-const view = computed(() => {
-  const r = rules.value
-  if (tab.value === 'geosite') return (r as any)?.geosite ?? r
-  if (tab.value === 'geoip') return (r as any)?.geoip ?? r
-  return r
-})
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const res = await policyApi.rules()
-    if (res.ok) rules.value = res.data
-  } catch (err) {
-    error.value = String(err)
-  }
-  try {
     const res = await policyRoutingApi.geoipList()
     countries.value = res.data?.countries ?? []
     geoipDir.value = res.data?.dir ?? ''
   } catch (err) {
-    error.value = error.value || String(err)
+    error.value = String(err)
   }
   loading.value = false
-}
-
-async function update() {
-  saving.value = true
-  message.value = ''
-  try {
-    const res = await policyApi.updateRules()
-    message.value = res.ok ? '规则集已更新并重新应用' : (res.error?.message ?? '更新失败')
-    await load()
-  } catch (err) {
-    message.value = String(err)
-  } finally {
-    saving.value = false
-  }
 }
 
 async function syncCountries(list: string[]) {
@@ -102,24 +61,18 @@ onMounted(load)
   <section class="page">
     <header class="page-head">
       <div>
-        <h2>数据源</h2>
-        <p>GeoSite / GeoIP 规则文件与国家 CIDR 文本库。GeoIP 国家库在 apply 时展开为合并后的 CIDR 写入 nft 集合。</p>
+        <h2>GeoIP 国家库</h2>
+        <p>国家对象在策略路由 apply 时按国家物化为 CIDR 写入 nft 集合。数据面已切换为 nft-only，sing-box 不再承载 geosite/geoip 分流。</p>
       </div>
       <div class="actions">
         <button :disabled="loading" @click="load">刷新</button>
-        <button class="primary" :disabled="saving" @click="update">{{ saving ? '更新中...' : '更新规则集' }}</button>
       </div>
     </header>
-
-    <div class="tabs">
-      <button v-for="k in (['geosite','geoip','country','raw'] as TabKey[])" :key="k"
-        :class="{ active: tab === k }" @click="tab = k">{{ TAB_LABEL[k] }}</button>
-    </div>
 
     <p v-if="message" class="message">{{ message }}</p>
     <p v-if="error" class="error">{{ error }}</p>
 
-    <template v-if="tab === 'country'">
+    <div class="country-wrap">
       <div class="country-head">
         <span class="mini-hint">缓存目录：{{ geoipDir || '-' }}</span>
         <button class="primary" :disabled="syncing !== ''" @click="syncAll">
@@ -146,13 +99,11 @@ onMounted(load)
             </td>
           </tr>
           <tr v-if="countries.length === 0">
-            <td colspan="6" class="empty">暂无缓存。创建 geoip 组后点「同步全部」，或 apply 时自动按需下载。</td>
+            <td colspan="6" class="empty">暂无缓存。在「对象管理」新建国家对象并加入目的地址组后，点「同步全部」或 apply 时自动按需下载。</td>
           </tr>
         </tbody>
       </table>
-    </template>
-
-    <JsonBlock v-else :title="TAB_LABEL[tab]" :data="view" />
+    </div>
   </section>
 </template>
 

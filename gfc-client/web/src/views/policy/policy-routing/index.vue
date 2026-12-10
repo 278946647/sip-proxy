@@ -3,15 +3,18 @@ import { computed, onMounted, ref } from 'vue'
 import { policyRoutingApi } from '@/api/policy-routing'
 import { asArray, asRecord, textValue } from '@/utils/data'
 import type {
+  DefaultAction,
   GroupKind,
+  PRApp,
   PRApplyResult,
   PRGroup,
   PRPolicy,
   PRProbeResult,
   PRSystemRules,
+  PRTunnel,
 } from '@/api/types/policy-routing'
 
-type TabKey = 'policies' | 'groups' | 'probe' | 'system' | 'domains'
+type TabKey = 'policies' | 'probe' | 'system' | 'domains'
 
 const KIND_LABEL: Record<GroupKind, string> = {
   src_cidr: '源地址组',
@@ -19,13 +22,6 @@ const KIND_LABEL: Record<GroupKind, string> = {
   domain: '域名组',
   geoip: 'GeoIP 国家组',
 }
-const KIND_HINT: Record<GroupKind, string> = {
-  src_cidr: '每行一个 IPv4 或 CIDR（如 192.168.10.0/24）',
-  dst_cidr: '每行一个 IPv4 或 CIDR（如 8.8.8.8）',
-  domain: '每行一个 FQDN；通配符仅最左一层，如 *.example.com',
-  geoip: '每行一个国家码（ISO 两字母，如 jp / us）。apply 时自动展开为合并后的 CIDR 写入 nft；需在「数据源」页同步国家库。',
-}
-
 const tab = ref<TabKey>('policies')
 const loading = ref(false)
 const saving = ref(false)
@@ -35,25 +31,20 @@ const error = ref('')
 
 const groups = ref<PRGroup[]>([])
 const policies = ref<PRPolicy[]>([])
+const apps = ref<PRApp[]>([])
 const system = ref<PRSystemRules | null>(null)
+const tunnels = ref<PRTunnel[]>([])
 
-// ---- 组表单 ----
-const showGroupForm = ref(false)
-const groupMode = ref<'new' | 'edit'>('new')
-const groupSelId = ref<string>('')
-const groupForm = ref<PRGroup>(blankGroup())
-function blankGroup(): PRGroup {
-  return { id: '', name: '', kind: 'dst_cidr', members: [], description: '' }
+// ---- 默认动作（未命中用户策略的流量） ----
+const defaultAction = ref<DefaultAction>('system')
+const defSaving = ref(false)
+const defMessage = ref('')
+const defError = ref('')
+
+function normDefaultAction(v: unknown): DefaultAction {
+  const s = textValue(v, 'system')
+  return s === 'direct' || s === 'proxy' ? s : 'system'
 }
-const groupMembersText = computed({
-  get: () => groupForm.value.members.join('\n'),
-  set: (v: string) => {
-    groupForm.value.members = v
-      .split(/[\s,;，]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-  },
-})
 
 // ---- 策略表单 ----
 const showPolicyForm = ref(false)
@@ -69,7 +60,9 @@ function blankPolicy(): PRPolicy {
     match_src_group_id: '',
     match_dst_group_id: '',
     match_domain_group_id: '',
+    match_app_id: '',
     action: 'proxy',
+    tunnel_id: '',
     overrides_system: false,
     danger_ack: false,
     notes: '',
@@ -83,18 +76,46 @@ function groupName(id: string): string {
   const g = groups.value.find((x) => x.id === id)
   return g ? g.name : '-'
 }
-// Policies that reference a group, computed client-side from the loaded
-// policies list (the backend returns ref_count; names come from here).
-function refsForGroup(g: PRGroup): { name: string; field: string }[] {
-  const out: { name: string; field: string }[] = []
-  for (const p of policies.value) {
-    if (p.match_src_group_id === g.id) out.push({ name: p.name, field: '源' })
-    else if (p.match_dst_group_id === g.id) out.push({ name: p.name, field: '目的' })
-    else if (p.match_domain_group_id === g.id) out.push({ name: p.name, field: '域名' })
-  }
-  return out
+function appName(id?: string): string {
+  if (!id) return ''
+  return apps.value.find((a) => a.id === id)?.name ?? id
+}
+function appOptionLabel(a: PRApp): string {
+  const d = a.domains?.length ?? 0
+  const s = a.subnets?.length ?? 0
+  return `${a.name}（${d} 域名 / ${s} 网段）`
+}
+// 组成员数（对象引用 + 旧版内联值）用于选择器提示。
+function groupMemberCount(g: PRGroup): number {
+  return (g.member_ids?.length ?? 0) + (g.members?.length ?? 0)
+}
+function groupOptionLabel(g: PRGroup): string {
+  return `${g.name}（${KIND_LABEL[g.kind] ?? g.kind}，${groupMemberCount(g)} 项）`
 }
 
+function tunnelName(id?: string): string {
+  if (!id) return ''
+  return tunnels.value.find((t) => t.id === id)?.name ?? id
+}
+function actionLabel(action?: string, tunnelId?: string): string {
+  if (action === 'direct') return '直连'
+  if (action === 'tunnel') return tunnelId ? `隧道：${tunnelName(tunnelId)}` : '指定隧道'
+  return '走代理'
+}
+function actionClass(action?: string): string {
+  if (action === 'direct') return 'direct'
+  if (action === 'tunnel') return 'tunnel'
+  return 'proxy'
+}
+function probeActionText(): string {
+  const res = probeResult.value
+  if (!res) return '-'
+  if (res.action === 'tunnel') {
+    const hop = res.chain.find((h) => h.matched && h.action === 'tunnel')
+    return hop?.tunnel_name ? `走隧道：${hop.tunnel_name}` : '走指定隧道'
+  }
+  return res.action === 'direct' ? '直连' : '走代理'
+}
 // ---- 试算 ----
 const probeMode = ref<'dst' | 'domain'>('dst')
 const probeSrc = ref('')
@@ -110,6 +131,7 @@ function normGroup(r: Record<string, unknown>): PRGroup {
     id: textValue(r.id, ''),
     name: textValue(r.name, ''),
     kind: ['src_cidr', 'dst_cidr', 'domain', 'geoip'].includes(kindRaw) ? kindRaw : 'dst_cidr',
+    member_ids: asArray(r.member_ids).map((x) => textValue(x, '')).filter(Boolean),
     members: asArray(r.members).map((x) => textValue(x, '')).filter(Boolean),
     description: textValue(r.description, ''),
     ref_count: Number(r.ref_count) || 0,
@@ -118,7 +140,8 @@ function normGroup(r: Record<string, unknown>): PRGroup {
   }
 }
 function normPolicy(r: Record<string, unknown>): PRPolicy {
-  const action = textValue(r.action, 'proxy') === 'direct' ? 'direct' : 'proxy'
+  const rawAction = textValue(r.action, 'proxy')
+  const action = rawAction === 'direct' ? 'direct' : rawAction === 'tunnel' ? 'tunnel' : 'proxy'
   return {
     id: textValue(r.id, ''),
     enabled: r.enabled !== false,
@@ -127,7 +150,9 @@ function normPolicy(r: Record<string, unknown>): PRPolicy {
     match_src_group_id: textValue(r.match_src_group_id, ''),
     match_dst_group_id: textValue(r.match_dst_group_id, ''),
     match_domain_group_id: textValue(r.match_domain_group_id, ''),
+    match_app_id: textValue(r.match_app_id, ''),
     action,
+    tunnel_id: textValue(r.tunnel_id, ''),
     overrides_system: Boolean(r.overrides_system),
     danger_ack: Boolean(r.danger_ack),
     notes: textValue(r.notes, ''),
@@ -147,14 +172,19 @@ async function loadAll() {
   error.value = ''
   message.value = ''
   try {
-    const [gr, pl, sr] = await Promise.all([
+    const [gr, pl, sr, tl, ap] = await Promise.all([
       policyRoutingApi.groups(),
       policyRoutingApi.policies(),
       policyRoutingApi.systemRules(),
+      policyRoutingApi.tunnels(),
+      policyRoutingApi.apps(),
     ])
     if (gr.ok) groups.value = asArray(gr.data.groups).map((x) => normGroup(asRecord(x)))
     if (pl.ok) policies.value = asArray(pl.data.policies).map((x) => normPolicy(asRecord(x)))
     if (sr.ok) system.value = sr.data
+    if (sr.ok) defaultAction.value = normDefaultAction(sr.data.default_action)
+    if (tl.ok) tunnels.value = asArray(tl.data.tunnels).map((x) => asRecord(x) as unknown as PRTunnel).filter((t) => t.source !== 'system')
+    if (ap.ok) apps.value = asArray(ap.data.apps).map((x) => asRecord(x) as unknown as PRApp)
     if (!gr.ok) error.value = gr.error?.message ?? '读取组失败'
     else if (!pl.ok) error.value = pl.error?.message ?? '读取策略失败'
     else if (!sr.ok) error.value = sr.error?.message ?? '读取系统规则失败'
@@ -163,83 +193,6 @@ async function loadAll() {
   } finally {
     loading.value = false
   }
-}
-
-// ---- 组保存/删除 ----
-async function saveGroups(next: PRGroup[]) {
-  saving.value = true
-  error.value = ''
-  message.value = ''
-  try {
-    const res = await policyRoutingApi.saveGroups(next)
-    if (res.ok) {
-      groups.value = asArray(res.data.groups).map((x) => normGroup(asRecord(x)))
-      message.value = '组已保存（尚未应用到数据面，请到「策略」Tab 点应用）。'
-    } else {
-      error.value = res.error?.message ?? '保存组失败'
-    }
-  } catch (err) {
-    error.value = String(err)
-  } finally {
-    saving.value = false
-  }
-}
-function startNewGroup() {
-  groupMode.value = 'new'
-  groupForm.value = blankGroup()
-  groupSelId.value = ''
-  showGroupForm.value = true
-}
-function startEditGroup(id: string) {
-  const g = groups.value.find((x) => x.id === id)
-  if (!g) return
-  if (g.source === 'legacy_import') {
-    error.value = `「${g.name}」是从「对象管理」自动导入的只读组，请到「对象管理」页修改源对象，重启后自动同步。`
-    return
-  }
-  groupMode.value = 'edit'
-  groupForm.value = JSON.parse(JSON.stringify(g)) as PRGroup
-  groupSelId.value = id
-  showGroupForm.value = true
-}
-async function submitGroup() {
-  if (!groupForm.value.name.trim()) {
-    error.value = '请填写组名称'
-    return
-  }
-  if (groupForm.value.members.length === 0) {
-    error.value = '组成员不能为空'
-    return
-  }
-  const next = groups.value.map((x) => ({ ...x }))
-  const item: PRGroup = {
-    ...groupForm.value,
-    name: groupForm.value.name.trim(),
-    description: groupForm.value.description?.trim() ?? '',
-  }
-  if (groupMode.value === 'edit' && groupSelId.value) {
-    const i = next.findIndex((x) => x.id === groupSelId.value)
-    if (i >= 0) next[i] = item
-  } else {
-    item.id = 'grp_' + Date.now().toString(36)
-    next.push(item)
-  }
-  await saveGroups(next)
-  if (!error.value) showGroupForm.value = false
-}
-async function deleteGroup(id: string) {
-  const g = groups.value.find((x) => x.id === id)
-  if (!g) return
-  if (g.source === 'legacy_import') {
-    error.value = `「${g.name}」是从「对象管理」自动导入的只读组，请到「对象管理」页修改或删除源对象，重启后自动同步。`
-    return
-  }
-  const refs = refsForGroup(g)
-  const hint = refs.length
-    ? `\n该组仍被 ${refs.length} 条策略引用（${refs.map((r) => r.name).join('、')}），删除将被拒绝。`
-    : ''
-  if (!window.confirm(`确认删除组「${g.name}」？${hint}`)) return
-  await saveGroups(groups.value.filter((x) => x.id !== id))
 }
 
 // ---- 策略保存/排序/删除 ----
@@ -277,22 +230,42 @@ function startEditPolicy(id: string) {
   showPolicyForm.value = true
 }
 function onPickDstGroup() {
-  if (policyForm.value.match_dst_group_id) policyForm.value.match_domain_group_id = ''
+  if (policyForm.value.match_dst_group_id) {
+    policyForm.value.match_domain_group_id = ''
+    policyForm.value.match_app_id = ''
+  }
 }
 function onPickDomainGroup() {
-  if (policyForm.value.match_domain_group_id) policyForm.value.match_dst_group_id = ''
+  if (policyForm.value.match_domain_group_id) {
+    policyForm.value.match_dst_group_id = ''
+    policyForm.value.match_app_id = ''
+  }
+}
+function onPickApp() {
+  if (policyForm.value.match_app_id) {
+    policyForm.value.match_dst_group_id = ''
+    policyForm.value.match_domain_group_id = ''
+  }
 }
 async function submitPolicy() {
   if (!policyForm.value.name.trim()) {
     error.value = '请填写策略名称'
     return
   }
-  if (!policyForm.value.match_dst_group_id && !policyForm.value.match_domain_group_id) {
-    error.value = '请选择目的地址组或域名组（二选一）'
+  if (!policyForm.value.match_dst_group_id && !policyForm.value.match_domain_group_id && !policyForm.value.match_app_id) {
+    error.value = '请选择目的地址组、域名组或应用（三选一）'
     return
   }
-  if (policyForm.value.match_dst_group_id && policyForm.value.match_domain_group_id) {
-    error.value = '目的地址组与域名组只能选其一'
+  if (
+    (policyForm.value.match_dst_group_id && policyForm.value.match_domain_group_id) ||
+    (policyForm.value.match_app_id &&
+      (policyForm.value.match_dst_group_id || policyForm.value.match_domain_group_id))
+  ) {
+    error.value = '目的地址组、域名组、应用只能选其一'
+    return
+  }
+  if (policyForm.value.action === 'tunnel' && !policyForm.value.tunnel_id) {
+    error.value = '请选择「指定隧道」要使用的线路'
     return
   }
   const dt = policyForm.value.danger_texts ?? []
@@ -360,6 +333,36 @@ async function applyToDataplane() {
   }
 }
 
+// ---- 默认动作保存 ----
+async function saveDefaultAction() {
+  if (
+    defaultAction.value === 'direct' &&
+    !window.confirm('切换为直连后，未命中策略路由的流量将直连，可能改变现有全部上网行为。确认继续？')
+  ) {
+    return
+  }
+  defSaving.value = true
+  defMessage.value = ''
+  defError.value = ''
+  try {
+    const sres = await policyRoutingApi.saveSettings(defaultAction.value)
+    if (!sres.ok) {
+      defError.value = sres.error?.message ?? '保存默认动作失败'
+      return
+    }
+    await applyToDataplane()
+    if (error.value) {
+      defError.value = `设置已保存，但应用失败：${error.value}`
+      return
+    }
+    defMessage.value = `默认动作已保存并应用：${defaultActionLabel(defaultAction.value)}`
+  } catch (err) {
+    defError.value = String(err)
+  } finally {
+    defSaving.value = false
+  }
+}
+
 // ---- 试算 ----
 async function runProbe() {
   probing.value = true
@@ -408,9 +411,9 @@ function layerLabel(layer: string): string {
 }
 
 function defaultActionLabel(v?: string): string {
-  if (v === 'direct') return '默认直连（反向模式）'
-  if (v === 'proxy') return '默认全部代理'
-  return '跟随系统分流'
+  if (v === 'direct') return '直连'
+  if (v === 'proxy') return '全局'
+  return '规则'
 }
 
 onMounted(loadAll)
@@ -421,17 +424,42 @@ onMounted(loadAll)
     <header class="page-head">
       <div>
         <h2>策略路由</h2>
-        <p>分流决策在 nft 数据面完成：命中组 → 打 mark 0x2023 → <code>ip rule</code> → table 2022 → 隧道。先建组、再写策略，最后「应用到数据面」生效。</p>
+        <p>分流决策在 nft 数据面完成：命中组 → 打 mark 0x2023 → <code>ip rule</code> → table 2022 → 隧道。对象与组在「对象管理」维护，本页只写策略并应用。</p>
       </div>
-      <button class="ghost" :disabled="loading" @click="loadAll">{{ loading ? '刷新中...' : '刷新' }}</button>
+      <div class="head-actions">
+        <RouterLink class="link-btn" to="/policy/objects">管理对象 / 组</RouterLink>
+        <button class="ghost" :disabled="loading" @click="loadAll">{{ loading ? '刷新中...' : '刷新' }}</button>
+      </div>
     </header>
 
     <div v-if="message" class="notice ok">{{ message }}</div>
     <div v-if="error" class="notice err">{{ error }}</div>
 
+    <section class="card default-card">
+      <div class="toolbar">
+        <div class="tb-left">
+          <strong>默认动作</strong>
+          <span class="mini-hint">未命中用户策略的流量如何走，对应客户看板的 规则 / 全局 / 直连。</span>
+        </div>
+      </div>
+      <div class="default-row">
+        <select v-model="defaultAction" :disabled="defSaving">
+          <option value="system">规则（按系统分流）</option>
+          <option value="direct">直连（仅策略走代理）</option>
+          <option value="proxy">全局（全部走代理）</option>
+        </select>
+        <button class="primary" :disabled="defSaving || applying" @click="saveDefaultAction">
+          {{ defSaving ? '保存中...' : '保存并应用' }}
+        </button>
+        <span v-if="defaultAction === 'direct'" class="mini-hint">直连：仅命中 proxy 策略的流量走代理，其余直连（反向模式）。</span>
+        <span v-else-if="defaultAction === 'proxy'" class="mini-hint">全局：所有未命中策略的流量都走代理。</span>
+      </div>
+      <p v-if="defMessage" class="ok">{{ defMessage }}</p>
+      <p v-if="defError" class="err">{{ defError }}</p>
+    </section>
+
     <nav class="tabs">
       <button :class="{ active: tab === 'policies' }" @click="tab = 'policies'">策略</button>
-      <button :class="{ active: tab === 'groups' }" @click="tab = 'groups'">地址 / 域名组</button>
       <button :class="{ active: tab === 'probe' }" @click="tab = 'probe'">试算</button>
       <button :class="{ active: tab === 'system' }" @click="tab = 'system'">系统规则</button>
       <button :class="{ active: tab === 'domains' }" @click="tab = 'domains'">域名解析</button>
@@ -474,9 +502,10 @@ onMounted(loadAll)
             <td>
               <span v-if="p.match_dst_group_id" class="mono">{{ groupName(p.match_dst_group_id) }}</span>
               <span v-else-if="p.match_domain_group_id" class="mono">{{ groupName(p.match_domain_group_id) }}（域名）</span>
+              <span v-else-if="p.match_app_id" class="mono">{{ appName(p.match_app_id) }}（应用）</span>
               <span v-else>any</span>
             </td>
-            <td><span class="act" :class="p.action">{{ p.action === 'direct' ? '直连' : '走代理' }}</span></td>
+            <td><span class="act" :class="actionClass(p.action)">{{ actionLabel(p.action, p.tunnel_id) }}</span></td>
             <td>{{ p.overrides_system ? '是' : '否' }}</td>
             <td>
               <span v-if="p.status === 'rejected'" class="act deny">未生效</span>
@@ -506,32 +535,49 @@ onMounted(loadAll)
         <label>策略名称 <span class="req">*</span><input v-model="policyForm.name" :disabled="saving" /></label>
         <label>动作
           <select v-model="policyForm.action" :disabled="saving">
-            <option value="proxy">走代理（打 mark → 隧道）</option>
+            <option value="proxy">走代理（打 mark → 默认代理出口）</option>
             <option value="direct">直连（accept，不打标）</option>
+            <option value="tunnel">指定隧道（自定义线路 / 出站）</option>
           </select>
+        </label>
+        <label v-if="policyForm.action === 'tunnel'">选择隧道
+          <select v-model="policyForm.tunnel_id" :disabled="saving">
+            <option value="">请选择</option>
+            <option v-for="t in tunnels" :key="t.id" :value="t.id">
+              {{ t.name }}（{{ t.if_name }}，{{ t.enabled ? '启用' : '停用' }}）
+            </option>
+          </select>
+          <span v-if="!tunnels.length" class="mini-hint">还没有自定义隧道，请先到「线路 / 出站」创建。</span>
         </label>
         <label class="check"><input v-model="policyForm.enabled" type="checkbox" :disabled="saving" /> 启用</label>
         <label class="check">
           <input v-model="policyForm.overrides_system" type="checkbox" :disabled="saving" />
-          可覆盖系统默认规则（用于反向模式：默认直连时此条走代理）
+          可覆盖系统默认规则（用于反向模式：直连时此条走代理）
         </label>
         <label>源地址组（可选）
           <select v-model="policyForm.match_src_group_id" :disabled="saving">
             <option value="">any（不限制源）</option>
-            <option v-for="g in srcGroupOptions" :key="g.id" :value="g.id">{{ g.name }}</option>
+            <option v-for="g in srcGroupOptions" :key="g.id" :value="g.id">{{ groupOptionLabel(g) }}</option>
           </select>
         </label>
-        <label>目的地址组（与域名组二选一）
+        <label>目的地址组（与域名组 / 应用三选一）
           <select v-model="policyForm.match_dst_group_id" :disabled="saving" @change="onPickDstGroup">
             <option value="">不选</option>
-            <option v-for="g in dstGroupOptions" :key="g.id" :value="g.id">{{ g.name }}</option>
+            <option v-for="g in dstGroupOptions" :key="g.id" :value="g.id">{{ groupOptionLabel(g) }}</option>
           </select>
         </label>
-        <label>域名组（与目的地址组二选一）
+        <label>域名组（与目的组 / 应用三选一）
           <select v-model="policyForm.match_domain_group_id" :disabled="saving" @change="onPickDomainGroup">
             <option value="">不选</option>
-            <option v-for="g in domGroupOptions" :key="g.id" :value="g.id">{{ g.name }}</option>
+            <option v-for="g in domGroupOptions" :key="g.id" :value="g.id">{{ groupOptionLabel(g) }}</option>
           </select>
+        </label>
+        <label>匹配应用（与目的组 / 域名组三选一）
+          <select v-model="policyForm.match_app_id" :disabled="saving" @change="onPickApp">
+            <option value="">不选</option>
+            <option v-for="a in apps" :key="a.id" :value="a.id">{{ appOptionLabel(a) }}</option>
+          </select>
+          <span v-if="!apps.length" class="mini-hint">还没有应用，请先到「对象管理 → 应用」新建。</span>
         </label>
         <label class="full">备注<input v-model="policyForm.notes" placeholder="可选" :disabled="saving" /></label>
         <div v-if="policyForm.danger_texts && policyForm.danger_texts.length" class="full danger-box">
@@ -543,63 +589,6 @@ onMounted(loadAll)
       <div class="actions">
         <button class="primary" :disabled="saving" @click="submitPolicy">{{ saving ? '保存中...' : '保存' }}</button>
         <button class="ghost" :disabled="saving" @click="showPolicyForm = false">取消</button>
-      </div>
-    </section>
-
-    <!-- ============ 组 Tab ============ -->
-    <section v-if="tab === 'groups'" class="card">
-      <div class="toolbar">
-        <div class="tb-left"><button class="primary" @click="startNewGroup">＋ 新建组</button></div>
-        <span class="mini-hint">地址组写入 nft 集合；域名组会经 unbound 解析后写入临时集合（带 TTL）。</span>
-      </div>
-      <table>
-        <thead>
-          <tr><th>名称</th><th>类型</th><th>成员数</th><th>被策略引用</th><th style="width:140px">操作</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="g in groups" :key="g.id" :class="{ 'row-imp': g.source === 'legacy_import' }">
-            <td>
-              <strong>{{ g.name }}</strong>
-              <span v-if="g.source === 'legacy_import'" class="badge imp" title="从「对象管理」自动导入，在此只读；修改源对象后重启同步">自动导入</span>
-              <div v-if="g.description" class="sub">{{ g.description }}</div>
-            </td>
-            <td><span class="kind" :class="g.kind">{{ KIND_LABEL[g.kind] }}</span></td>
-            <td class="mono">{{ g.members.length }}</td>
-            <td class="mono refs-cell">
-              <span :title="refsForGroup(g).map((r) => r.name + '（' + r.field + '）').join('\n')">{{ g.ref_count ?? 0 }}</span>
-              <div v-if="refsForGroup(g).length" class="refs">{{ refsForGroup(g).map((r) => r.name).join('、') }}</div>
-            </td>
-            <td class="row-act">
-              <button class="link" :disabled="g.source === 'legacy_import'" @click="startEditGroup(g.id)">编辑</button>
-              <button class="link danger" :disabled="g.source === 'legacy_import'" @click="deleteGroup(g.id)">删除</button>
-            </td>
-          </tr>
-          <tr v-if="!groups.length"><td colspan="5" class="empty">暂无组，点击「新建组」添加。</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section v-if="showGroupForm" class="card form">
-      <h3>{{ groupMode === 'edit' ? '编辑组' : '新建组' }}</h3>
-      <div class="grid">
-        <label>组名称 <span class="req">*</span><input v-model="groupForm.name" :disabled="saving" /></label>
-        <label>类型
-          <select v-model="groupForm.kind" :disabled="saving">
-            <option value="dst_cidr">目的地址组（dst_cidr）</option>
-            <option value="geoip">GeoIP 国家组（geoip，成员为国家码）</option>
-            <option value="src_cidr">源地址组（src_cidr）</option>
-            <option value="domain">域名组（domain）</option>
-          </select>
-        </label>
-        <label class="full">描述<input v-model="groupForm.description" placeholder="可选" :disabled="saving" /></label>
-        <label class="full">成员 <span class="req">*</span>
-          <textarea v-model="groupMembersText" rows="6" :placeholder="KIND_HINT[groupForm.kind]" :disabled="saving" />
-          <span class="mini-hint">空格 / 逗号 / 换行分隔，自动去重。非法行保存时后端会报错。</span>
-        </label>
-      </div>
-      <div class="actions">
-        <button class="primary" :disabled="saving" @click="submitGroup">{{ saving ? '保存中...' : '保存' }}</button>
-        <button class="ghost" :disabled="saving" @click="showGroupForm = false">取消</button>
       </div>
     </section>
 
@@ -624,7 +613,7 @@ onMounted(loadAll)
         <div class="probe-summary">
           <div>入口是否进入分流：<strong :class="probeResult.ingress_eligible ? 'ok' : 'err'">{{ probeResult.ingress_eligible ? '是' : '否' }}</strong>（{{ probeResult.ingress_reason }}）</div>
           <div>代理模式：{{ probeResult.proxy_mode }}</div>
-          <div>最终动作：<span class="act" :class="probeResult.action === 'direct' ? 'direct' : 'proxy'">{{ probeResult.action === 'direct' ? '直连' : '走代理' }}</span></div>
+          <div>最终动作：<span class="act" :class="actionClass(probeResult.action)">{{ probeActionText() }}</span></div>
           <div>命中：{{ layerLabel(probeResult.winner_layer) }} / {{ probeResult.winner_name || probeResult.winner_id }}</div>
           <div v-if="probeResult.reason">说明：{{ probeResult.reason }}</div>
           <div v-if="probeResult.dataplane_note">数据面：{{ probeResult.dataplane_note }}</div>
@@ -635,7 +624,7 @@ onMounted(loadAll)
             <tr v-for="(h, i) in probeResult.chain" :key="i">
               <td>{{ layerLabel(h.layer) }}</td>
               <td class="mono">{{ h.name || h.id || '-' }}</td>
-              <td>{{ h.action || '-' }}</td>
+              <td>{{ h.action === 'tunnel' ? `隧道：${h.tunnel_name || h.tunnel_id || '-'}` : (h.action || '-') }}</td>
               <td><span class="act" :class="h.matched ? 'accept' : 'deny'">{{ h.matched ? '命中' : '未命中' }}</span></td>
               <td class="sub">{{ h.reason }}</td>
             </tr>
@@ -747,6 +736,8 @@ onMounted(loadAll)
 .page-head h2 { margin: 0 0 4px; font-size: 18px; }
 .page-head p { margin: 0; color: #64748b; font-size: 13px; }
 .page-head code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.head-actions { display: flex; gap: 8px; align-items: center; }
+.link-btn { color: #0069d6; font-size: 13px; text-decoration: none; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; background: #fff; }
 button { border: 0; border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
 button.primary { background: #0069d6; color: #fff; }
 button.primary.apply { background: #0ea5e9; }
@@ -756,6 +747,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .tabs button { background: #fff; border: 1px solid #cbd5e1; color: #475569; }
 .tabs button.active { background: #0069d6; border-color: #0069d6; color: #fff; }
 .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: auto; }
+.default-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px; }
+.default-row select { border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 10px; background: #fff; min-width: 220px; }
+.default-card p { margin: 0 12px 12px; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; }
 .tb-left { display: flex; gap: 8px; align-items: center; }
 table { width: 100%; border-collapse: collapse; }
@@ -771,6 +765,7 @@ tbody tr.off { opacity: .55; }
 .act.accept, .act.direct { background: #dcfce7; color: #15803d; }
 .act.deny { background: #fee2e2; color: #b91c1c; }
 .act.proxy { background: #dbeafe; color: #1d4ed8; }
+.act.tunnel { background: #f3e8ff; color: #7e22ce; }
 .kind { font-size: 11px; padding: 2px 8px; border-radius: 999px; }
 .kind.src_cidr { background: #fef3c7; color: #92400e; }
 .kind.dst_cidr { background: #e0e7ff; color: #3730a3; }

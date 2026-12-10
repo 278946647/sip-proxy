@@ -1,6 +1,8 @@
 #!/bin/sh
-# Apply HTB rate limit on gfctun from config bundle bandwidthMbps.
-# Egress: direct HTB on TUN. Ingress: IFB redirect (symmetric Mbps cap).
+# Apply HTB rate limit on the international tunnel interfaces from config
+# bundle bandwidthMbps. Targets gfctun (vless) and awg0 (AmneziaWG) only —
+# WAN/LAN are never shaped. Egress: direct HTB on the tunnel. Ingress:
+# per-interface IFB redirect (symmetric Mbps cap).
 set -eu
 
 ACTION="${1:-apply}"
@@ -15,8 +17,10 @@ if [ -f /etc/openwrt_release ] || [ "${GFC_PLATFORM:-}" = "immortalwrt" ] || [ "
 	esac
 	[ -n "$GFC_LIB" ] || GFC_LIB=/etc/gfc-client/lib
 fi
-IFACE="${GFC_TUN_INTERFACE:-gfctun}"
-IFB="${GFC_IFB_INTERFACE:-ifb-gfc}"
+TUN_IFACE="${GFC_TUN_INTERFACE:-gfctun}"
+AWG_IFACE="${GFC_AWG_INTERFACE:-awg0}"
+IFB_TUN="${GFC_IFB_INTERFACE:-ifb-gfc}"
+IFB_AWG="${GFC_IFB_AWG:-ifb-awg}"
 BUNDLE="${GFC_LIB}/state/config_bundle.json"
 
 # OpenWrt tc-tiny installs to /usr/libexec/tc-tiny; /sbin/tc is ALTERNATIVES.
@@ -54,23 +58,72 @@ read_bandwidth_mbps() {
 	' "$BUNDLE"
 }
 
+teardown_iface() {
+	local iface="$1"
+	[ -n "$iface" ] || return 0
+	"$TC_BIN" qdisc del dev "$iface" root 2>/dev/null || true
+	"$TC_BIN" qdisc del dev "$iface" ingress 2>/dev/null || true
+}
+
+teardown_ifb() {
+	local ifb="$1"
+	[ -n "$ifb" ] || return 0
+	if ip link show "$ifb" >/dev/null 2>&1; then
+		"$TC_BIN" qdisc del dev "$ifb" root 2>/dev/null || true
+		ip link del "$ifb" 2>/dev/null || true
+	fi
+}
+
 teardown_shaping() {
 	[ -n "$TC_BIN" ] || TC_BIN="$(resolve_tc 2>/dev/null || true)"
 	if [ -z "$TC_BIN" ]; then
 		return 0
 	fi
-	"$TC_BIN" qdisc del dev "$IFACE" root 2>/dev/null || true
-	"$TC_BIN" qdisc del dev "$IFACE" ingress 2>/dev/null || true
-	if ip link show "$IFB" >/dev/null 2>&1; then
-		"$TC_BIN" qdisc del dev "$IFB" root 2>/dev/null || true
-		ip link del "$IFB" 2>/dev/null || true
-	fi
+	teardown_iface "$TUN_IFACE"
+	teardown_iface "$AWG_IFACE"
+	teardown_ifb "$IFB_TUN"
+	teardown_ifb "$IFB_AWG"
 }
 
-wait_iface() {
-	local i
-	for i in $(seq 1 30); do
-		ip link show "$IFACE" >/dev/null 2>&1 && return 0
+# apply_one <iface> <ifb> <rate_mbps>
+apply_one() {
+	local iface="$1"
+	local ifb="$2"
+	local rate_mbps="$3"
+	[ -n "$iface" ] || return 0
+	if ! ip link show "$iface" >/dev/null 2>&1; then
+		return 0
+	fi
+
+	# Upload path: LAN → tunnel iface
+	"$TC_BIN" qdisc add dev "$iface" root handle 1: htb default 10
+	"$TC_BIN" class add dev "$iface" parent 1: classid 1:1 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit"
+	"$TC_BIN" class add dev "$iface" parent 1:1 classid 1:10 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit" prio 0
+	"$TC_BIN" qdisc add dev "$iface" parent 1:10 handle 10: fq_codel 2>/dev/null || true
+
+	# Download path: tunnel iface → LAN (ingress redirect to per-iface IFB)
+	ip link add "$ifb" type ifb 2>/dev/null || true
+	ip link set "$ifb" up 2>/dev/null || true
+
+	"$TC_BIN" qdisc add dev "$iface" handle ffff: ingress
+	"$TC_BIN" filter add dev "$iface" parent ffff: protocol all u32 match u32 0 0 \
+		action mirred egress redirect dev "$ifb" 2>/dev/null || true
+
+	"$TC_BIN" qdisc add dev "$ifb" root handle 2: htb default 20
+	"$TC_BIN" class add dev "$ifb" parent 2: classid 2:1 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit"
+	"$TC_BIN" class add dev "$ifb" parent 2:1 classid 2:20 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit" prio 0
+	"$TC_BIN" qdisc add dev "$ifb" parent 2:20 handle 20: fq_codel 2>/dev/null || true
+
+	echo "tc htb: ${iface} egress+ingress ${rate_mbps}mbit (ifb=${ifb})"
+}
+
+wait_tunnel() {
+	local i=0
+	while [ "$i" -lt 10 ]; do
+		if ip link show "$TUN_IFACE" >/dev/null 2>&1 || ip link show "$AWG_IFACE" >/dev/null 2>&1; then
+			return 0
+		fi
+		i=$((i + 1))
 		sleep 1
 	done
 	return 1
@@ -91,35 +144,18 @@ apply_shaping() {
 		return 0
 	fi
 
-	if ! wait_iface; then
-		echo "WARN: ${IFACE} not up; bandwidth shaping deferred" >&2
+	if ! wait_tunnel; then
+		echo "WARN: tunnel interfaces not up; bandwidth shaping deferred" >&2
 		return 0
 	fi
 
 	modprobe ifb numifbs=8 2>/dev/null || true
 
+	# 先清理两条隧道上的旧规则，避免切换传输后残留。
 	teardown_shaping
 
-	# Upload path: LAN → gfctun → sing-box
-	"$TC_BIN" qdisc add dev "$IFACE" root handle 1: htb default 10
-	"$TC_BIN" class add dev "$IFACE" parent 1: classid 1:1 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit"
-	"$TC_BIN" class add dev "$IFACE" parent 1:1 classid 1:10 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit" prio 0
-	"$TC_BIN" qdisc add dev "$IFACE" parent 1:10 handle 10: fq_codel 2>/dev/null || true
-
-	# Download path: sing-box → gfctun → LAN (ingress redirect to IFB)
-	ip link add "$IFB" type ifb 2>/dev/null || true
-	ip link set "$IFB" up 2>/dev/null || true
-
-	"$TC_BIN" qdisc add dev "$IFACE" handle ffff: ingress
-	"$TC_BIN" filter add dev "$IFACE" parent ffff: protocol all u32 match u32 0 0 \
-		action mirred egress redirect dev "$IFB" 2>/dev/null || true
-
-	"$TC_BIN" qdisc add dev "$IFB" root handle 2: htb default 20
-	"$TC_BIN" class add dev "$IFB" parent 2: classid 2:1 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit"
-	"$TC_BIN" class add dev "$IFB" parent 2:1 classid 2:20 htb rate "${rate_mbps}mbit" ceil "${rate_mbps}mbit" prio 0
-	"$TC_BIN" qdisc add dev "$IFB" parent 2:20 handle 20: fq_codel 2>/dev/null || true
-
-	echo "tc htb: ${IFACE} egress+ingress ${rate_mbps}mbit (ifb=${IFB} bin=${TC_BIN})"
+	apply_one "$TUN_IFACE" "$IFB_TUN" "$rate_mbps"
+	apply_one "$AWG_IFACE" "$IFB_AWG" "$rate_mbps"
 }
 
 case "$ACTION" in

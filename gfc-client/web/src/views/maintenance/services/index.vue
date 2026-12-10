@@ -44,20 +44,6 @@ async function restart(name: string) {
   }
 }
 
-async function dataplane(action: 'reload' | 'apply' | 'rollback') {
-  actionLoading.value = action
-  message.value = ''
-  try {
-    const api = action === 'reload' ? maintenanceApi.dataplaneReload : action === 'apply' ? maintenanceApi.dataplaneApply : maintenanceApi.dataplaneRollback
-    const res = await api()
-    message.value = res.ok ? `数据面 ${action} 完成` : (res.error?.message ?? `数据面 ${action} 失败`)
-  } catch (err) {
-    message.value = String(err)
-  } finally {
-    actionLoading.value = ''
-  }
-}
-
 function serviceName(row: Record<string, unknown>) {
   return textValue(row.name || row.service || row.unit, '')
 }
@@ -74,16 +60,10 @@ onMounted(load)
     <header class="page-head">
       <div>
         <h2>服务状态</h2>
-        <p>查看 systemd 服务状态，支持重启核心服务与数据面应用/回滚。</p>
+        <p>查看 systemd 服务状态，支持重启核心服务。</p>
       </div>
       <button :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
     </header>
-
-    <div class="actions">
-      <button :disabled="!!actionLoading" @click="dataplane('reload')">重载数据面</button>
-      <button :disabled="!!actionLoading" @click="dataplane('apply')">应用配置</button>
-      <button class="danger" :disabled="!!actionLoading" @click="dataplane('rollback')">回滚配置</button>
-    </div>
 
     <div v-if="message" class="message">{{ message }}</div>
     <div v-if="error" class="error">{{ error }}</div>

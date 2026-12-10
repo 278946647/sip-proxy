@@ -4,9 +4,9 @@ import "testing"
 
 func TestParsePublicIPBody(t *testing.T) {
 	cases := []struct {
-		body   string
-		label  bool
-		want   string
+		body  string
+		label bool
+		want  string
 	}{
 		{"103.78.41.17\n", false, "103.78.41.17"},
 		{"IP: 103.78.41.17 来自: 中国, 香港", true, "103.78.41.17"},

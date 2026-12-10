@@ -22,7 +22,7 @@ func TestNormalizeDefaultAction(t *testing.T) {
 
 func TestBuildOverlayChainNFTDefaultAction(t *testing.T) {
 	build := func(action string) string {
-		text, err := buildOverlayChainNFT(nil, nil, Env{ProxyMode: "gateway", DefaultAction: action}, "br-lan", "eth0", "0x00002023")
+		text, err := buildOverlayChainNFT(nil, nil, Env{ProxyMode: "gateway", DefaultAction: action}, "br-lan", "eth0", "0x00002023", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

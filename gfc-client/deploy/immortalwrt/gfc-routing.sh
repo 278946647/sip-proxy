@@ -83,7 +83,7 @@ if [ -f "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" ]; then
 fi
 BUNDLE="${GFC_LIB:-/etc/gfc-client/lib}/state/config_bundle.json"
 AWG_IFACE="${GFC_AWG_IFACE:-awg0}"
-AWG_MSS="${GFC_AWG_MSS:-1360}"
+AWG_MSS="${GFC_AWG_MSS:-1240}"
 
 json_path() {
 	local f="$1" p="$2" key

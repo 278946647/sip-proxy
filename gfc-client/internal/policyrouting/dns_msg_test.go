@@ -66,8 +66,8 @@ func TestParseDNSReplyCNAMEAdditionalA(t *testing.T) {
 	msg := make([]byte, 12)
 	binary.BigEndian.PutUint16(msg[0:], 0x1234)
 	binary.BigEndian.PutUint16(msg[2:], 0x8180)
-	binary.BigEndian.PutUint16(msg[4:], 1) // QD
-	binary.BigEndian.PutUint16(msg[6:], 1) // AN = CNAME
+	binary.BigEndian.PutUint16(msg[4:], 1)  // QD
+	binary.BigEndian.PutUint16(msg[6:], 1)  // AN = CNAME
 	binary.BigEndian.PutUint16(msg[10:], 1) // AR = A
 	msg = writeDNSName(msg, "platform.linkedin.com")
 	msg = append(msg, 0, 1, 0, 1) // QTYPE A QCLASS IN

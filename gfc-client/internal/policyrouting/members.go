@@ -34,9 +34,6 @@ func normalizeMembers(kind string, raw []string) ([]string, error) {
 			out = append(out, val)
 		}
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("组成员不能为空")
-	}
 	return out, nil
 }
 

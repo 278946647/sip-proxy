@@ -2,8 +2,33 @@
 // 所有分流决策在 nft 完成：命中组 → 打 mark 0x2023 → ip rule → table 2022 → 隧道。
 
 export type GroupKind = 'src_cidr' | 'dst_cidr' | 'domain' | 'geoip'
-export type PolicyAction = 'direct' | 'proxy'
+export type PolicyAction = 'direct' | 'proxy' | 'tunnel'
 export type DefaultAction = 'system' | 'direct' | 'proxy'
+
+// 统一对象库：对象由组引用，组由策略引用。
+export type ObjectType = 'subnet' | 'range' | 'fqdn' | 'country'
+
+// 本地应用库：一条记录 = 一组域名 + 一组网段，策略按「目的 IP ∈ 网段 或 域名命中」匹配。
+export interface PRApp {
+  id: string
+  name: string
+  category?: string
+  description?: string
+  domains?: string[]
+  subnets?: string[]
+  source?: string
+  ref_count?: number
+}
+
+export interface PRObject {
+  id: string
+  name: string
+  type: ObjectType
+  value: string
+  description?: string
+  source?: string
+  ref_count?: number
+}
 
 // 默认方向：system=沿用系统 split/global；direct=反向模式（默认直连）；proxy=默认全部代理
 export interface PRSettings {
@@ -14,6 +39,8 @@ export interface PRGroup {
   id: string
   name: string
   kind: GroupKind
+  // 新数据：引用对象库的 ID；members 为旧版内联原始值（只读展示）。
+  member_ids?: string[]
   members: string[]
   description?: string
   ref_count?: number
@@ -47,7 +74,9 @@ export interface PRPolicy {
   match_src_group_id?: string
   match_dst_group_id?: string
   match_domain_group_id?: string
+  match_app_id?: string
   action: PolicyAction
+  tunnel_id?: string
   overrides_system?: boolean
   danger_ack?: boolean
   notes?: string
@@ -106,6 +135,8 @@ export interface PRProbeHop {
   id?: string
   name?: string
   action?: string
+  tunnel_id?: string
+  tunnel_name?: string
   matched: boolean
   reason: string
 }
@@ -140,6 +171,164 @@ export interface PRSystemRule {
   layer: string
   covered_by?: string
   covered_by_name?: string
+}
+
+// —— 自定义隧道（线路 / 出站） ——
+export type TunnelType = 'wireguard' | 'amneziawg' | 'system' | 'gre'
+
+export interface PRTunnelPeer {
+  public_key: string
+  preshared_key?: string
+  endpoint_host?: string
+  endpoint_port?: number
+  allowed_ips: string[]
+  persistent_keepalive?: number
+}
+
+export interface PRAwgParams {
+  jc?: number
+  jmin?: number
+  jmax?: number
+  s1?: number
+  s2?: number
+  s3?: number
+  s4?: number
+  h1?: string
+  h2?: string
+  h3?: string
+  h4?: string
+}
+
+export interface PRTunnelStatus {
+  link_up: boolean
+  last_handshake?: number
+}
+
+export interface PRTunnel {
+  id: string
+  name: string
+  type: TunnelType
+  if_name: string
+  mark: string
+  table: string
+  pref: number
+  enabled: boolean
+  addresses: string[]
+  listen_port?: number
+  peers: PRTunnelPeer[]
+  awg?: PRAwgParams
+  description?: string
+  source?: string
+  public_key?: string
+  private_key?: string
+  status?: PRTunnelStatus
+}
+
+export interface PRTunnelKeypair {
+  private_key: string
+  public_key: string
+  fingerprint: string
+}
+
+export interface PROverviewUserPolicy {
+  id: string
+  name: string
+  enabled: boolean
+  rank: number
+  action: string
+  tunnel_id?: string
+  src_group?: string
+  dst_group?: string
+  domain_group?: string
+  app?: string
+  status?: string
+  reason?: string
+}
+
+export interface PROverviewFirewall {
+  id: string
+  name: string
+  enabled: boolean
+  rank: number
+  action: string
+  nat?: string
+  src_zones?: string[]
+  dst_zones?: string[]
+  src_cidrs?: string[]
+  dst_cidrs?: string[]
+  services?: string[]
+  comment?: string
+}
+
+export interface PRNFTRule {
+  handle: number
+  expr: string
+  comment?: string
+  kind: 'user' | 'system' | 'firewall'
+  policy_id?: string
+  policy_name?: string
+}
+
+export interface PRNFTChain {
+  table: string
+  name: string
+  type?: string
+  hook?: string
+  priority?: string
+  policy?: string
+  rules: PRNFTRule[]
+}
+
+export interface PRNFTSet {
+  name: string
+  type?: string
+  flags?: string
+  count: number
+}
+
+export interface PRNFTTable {
+  name: string
+  chains: PRNFTChain[]
+  sets: PRNFTSet[]
+}
+
+export interface PRIPRule {
+  priority: number
+  fwmark?: string
+  lookup?: string
+  raw: string
+}
+
+export interface PRRouteTable {
+  table: string
+  lines: string[]
+}
+
+export interface PRDataplane {
+  available: boolean
+  tables: PRNFTTable[]
+  ip_rules: PRIPRule[]
+  routes: PRRouteTable[]
+  error?: string
+  generated_at: string
+}
+
+export interface PRPolicyOverview {
+  safety: PRSystemRule[]
+  system_rules: PRSystemRule[]
+  user_policy: PROverviewUserPolicy[]
+  firewall: PROverviewFirewall[]
+  dataplane: PRDataplane
+  system: {
+    default_action: DefaultAction
+    proxy_mode: string
+    routing_mode: string
+    mark_path: string
+    dataplane_applied: boolean
+    dataplane_note: string
+  }
+  dns: { domestic: number; international: number; block: number }
+  meta: { generated_at: string; readonly: boolean }
 }
 
 export interface PRSystemRules {
