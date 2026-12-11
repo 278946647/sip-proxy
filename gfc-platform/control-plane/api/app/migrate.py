@@ -88,6 +88,9 @@ def _migrate_sync(sync_conn: Connection) -> None:
     user_cols = {
         "password_hash": "ALTER TABLE platform_users ADD COLUMN password_hash VARCHAR(255)",
     }
+    flow_stat_cols = {
+        "iface": "ALTER TABLE flow_stats ADD COLUMN iface VARCHAR(32)",
+    }
 
     if _table_exists(sync_conn, "nodes"):
         existing = _cols(sync_conn, "nodes")
@@ -126,6 +129,12 @@ def _migrate_sync(sync_conn: Connection) -> None:
     if _table_exists(sync_conn, "platform_users"):
         existing = _cols(sync_conn, "platform_users")
         for col, sql in user_cols.items():
+            if col not in existing:
+                sync_conn.execute(text(sql))
+
+    if _table_exists(sync_conn, "flow_stats"):
+        existing = _cols(sync_conn, "flow_stats")
+        for col, sql in flow_stat_cols.items():
             if col not in existing:
                 sync_conn.execute(text(sql))
 

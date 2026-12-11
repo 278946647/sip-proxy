@@ -6,7 +6,19 @@ import { TrafficChart, flowRateMBps, formatBytes, formatRateMBps } from "./Traff
 type Props = {
   stats: FlowStat[];
   updatedAt: string;
+  iface?: string | null;
+  transport?: string;
 };
+
+function egressMeta(iface: string | null | undefined, transport: string | undefined) {
+  if (iface === "mixed") return { proto: "出口切换", iface: "awg0 / gfctun" };
+  if (iface && iface.startsWith("awg")) return { proto: "AWG", iface };
+  if (iface === "gfctun") return { proto: "VLESS", iface };
+  // 老数据没有 iface 字段，按线路传输方式回退显示。
+  return transport === "awg"
+    ? { proto: "AWG", iface: "awg0" }
+    : { proto: "VLESS", iface: "gfctun" };
+}
 
 function formatTrafficTotal(stats: FlowStat[]) {
   const total = stats.reduce((sum, s) => sum + s.bytesIn + s.bytesOut, 0);
@@ -24,13 +36,16 @@ function lastRateMBps(stats: FlowStat[]) {
   return flowRateMBps(last.bytesIn, last.bytesOut, last.windowSeconds);
 }
 
-export function TrafficStatsPanel({ stats, updatedAt }: Props) {
+export function TrafficStatsPanel({ stats, updatedAt, iface, transport }: Props) {
+  const egress = egressMeta(iface, transport);
   return (
     <div className="traffic-stats-panel">
       <div className="traffic-stats-summary">
         <div className="traffic-stats-title">
           <LineChartOutlined />
-          <span>gfctun 代理流量（最近 24 小时）</span>
+          <span>
+            代理流量（{egress.proto} · {egress.iface}，最近 24 小时）
+          </span>
         </div>
         <div className="traffic-stats-metrics">
           <span>

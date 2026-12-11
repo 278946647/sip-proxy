@@ -291,6 +291,7 @@ export type FlowStat = {
   bytesIn: number;
   bytesOut: number;
   activeConns: number;
+  iface: string | null;
 };
 
 export type NodeTrafficOverview = {

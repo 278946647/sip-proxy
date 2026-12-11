@@ -1610,6 +1610,7 @@ def _bucket_flow_stats(rows: list[FlowStat], *, max_points: int = 120) -> list[F
                 bytes_in=f.bytes_in,
                 bytes_out=f.bytes_out,
                 active_conns=f.active_conns,
+                iface=f.iface,
             )
             for f in rows
         ]
@@ -1625,12 +1626,13 @@ def _bucket_flow_stats(rows: list[FlowStat], *, max_points: int = 120) -> list[F
     acc_in = 0
     acc_out = 0
     acc_conns = 0
+    cur_iface: str | None = None
     first_id = rows[0].id
     node_id = rows[0].node_id
     line_id = rows[0].line_id
 
     def flush() -> None:
-        nonlocal acc_in, acc_out, acc_conns, first_id
+        nonlocal acc_in, acc_out, acc_conns, first_id, cur_iface
         buckets.append(
             FlowStatOut(
                 id=first_id,
@@ -1641,11 +1643,13 @@ def _bucket_flow_stats(rows: list[FlowStat], *, max_points: int = 120) -> list[F
                 bytes_in=acc_in,
                 bytes_out=acc_out,
                 active_conns=acc_conns,
+                iface=cur_iface,
             )
         )
         acc_in = 0
         acc_out = 0
         acc_conns = 0
+        cur_iface = None
 
     for f in rows:
         ts = ensure_utc(f.window_start) or f.window_start
@@ -1659,6 +1663,11 @@ def _bucket_flow_stats(rows: list[FlowStat], *, max_points: int = 120) -> list[F
         acc_in += int(f.bytes_in or 0)
         acc_out += int(f.bytes_out or 0)
         acc_conns = max(acc_conns, int(f.active_conns or 0))
+        if f.iface:
+            if cur_iface is None:
+                cur_iface = f.iface
+            elif cur_iface != f.iface:
+                cur_iface = "mixed"
 
     if acc_in or acc_out or acc_conns or not buckets:
         flush()

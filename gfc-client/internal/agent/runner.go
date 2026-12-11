@@ -215,9 +215,16 @@ func (r *Runner) tick() {
 
 	reachable := client.CheckReachable()
 	m := metrics.Collect(r.cfg, client.ActiveServer(), reachable)
+	sampleIface := config.TunInterface
+	if egress, ok := m["egress"].(map[string]any); ok {
+		// 按实际出口网卡采样：AWG 出口读 awg0，VLESS 出口读 gfctun。
+		if iface, _ := egress["actual_iface"].(string); iface != "" {
+			sampleIface = iface
+		}
+	}
 	if r.engine.IsDirectMode() {
 		stats.ResetTunnelSampler()
-	} else if tunnel := stats.SampleTunnel(config.TunInterface, r.cfg.PollSeconds); tunnel != nil {
+	} else if tunnel := stats.SampleTunnel(sampleIface, r.cfg.PollSeconds); tunnel != nil {
 		m["tunnel_traffic"] = tunnel
 	}
 	m["agent_state"] = "active"

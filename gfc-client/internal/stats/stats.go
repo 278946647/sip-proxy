@@ -176,6 +176,7 @@ func CollectExtended(cfg *config.Config, controlPlaneURL string, reachable bool)
 		"system":                  System(),
 		"tun":                     TunStatus(config.TunInterface),
 		"dns":                     DNSProbe("127.0.0.1", config.DefaultMosDNS),
+		"egress":                  EgressStatus(cfg),
 	}
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		var ips []string

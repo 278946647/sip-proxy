@@ -18,10 +18,11 @@ var tunnelSampler = &tunnelCounter{}
 
 type tunnelCounter struct {
 	mu      sync.Mutex
-	lastRx  uint64
-	lastTx  uint64
-	lastAt  time.Time
-	hasLast bool
+	lastRx   uint64
+	lastTx   uint64
+	lastAt   time.Time
+	lastIface string
+	hasLast  bool
 }
 
 func SampleTunnel(iface string, windowSeconds int) map[string]any {
@@ -38,6 +39,12 @@ func SampleTunnel(iface string, windowSeconds int) map[string]any {
 
 	tunnelSampler.mu.Lock()
 	defer tunnelSampler.mu.Unlock()
+
+	// 出口在 awg0 / gfctun 之间切换时，两套计数器没有可比性，重建基线避免出现巨幅假峰值。
+	if tunnelSampler.lastIface != iface {
+		tunnelSampler.lastIface = iface
+		tunnelSampler.hasLast = false
+	}
 
 	now := time.Now()
 	bytesIn, bytesOut, windowSec, gapReset := tunnelSampleDelta(
@@ -117,6 +124,7 @@ func ResetTunnelSampler() {
 	tunnelSampler.lastRx = 0
 	tunnelSampler.lastTx = 0
 	tunnelSampler.lastAt = time.Time{}
+	tunnelSampler.lastIface = ""
 }
 
 func ifaceBytes(iface string) (rx, tx uint64, ok bool) {

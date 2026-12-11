@@ -391,6 +391,8 @@ class FlowStat(Base):
     bytes_in: Mapped[int] = mapped_column(Integer, default=0)
     bytes_out: Mapped[int] = mapped_column(Integer, default=0)
     active_conns: Mapped[int] = mapped_column(Integer, default=0)
+    # 采样网卡：awg0（AWG 出口）或 gfctun（VLESS 出口）
+    iface: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class NodeTrafficSample(Base):

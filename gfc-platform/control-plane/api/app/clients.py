@@ -310,6 +310,7 @@ async def _record_tunnel_flow(
         bytes_out = int(tunnel.get("bytes_out") or 0)
         window_seconds = int(tunnel.get("window_seconds") or 10)
         active_conns = int(tunnel.get("active_conns") or 0)
+        iface = str(tunnel.get("iface") or "").strip()[:32] or None
     except (TypeError, ValueError):
         return
     if bytes_in < 0 or bytes_out < 0:
@@ -331,6 +332,7 @@ async def _record_tunnel_flow(
             bytes_in=bytes_in,
             bytes_out=bytes_out,
             active_conns=active_conns,
+            iface=iface,
         )
     )
     cutoff = now - dt.timedelta(hours=25)

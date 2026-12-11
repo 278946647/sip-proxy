@@ -457,6 +457,7 @@ class FlowStatOut(BaseModel):
     bytes_in: int
     bytes_out: int
     active_conns: int
+    iface: str | None = None
 
 
 class NodeTrafficBillingIn(BaseModel):

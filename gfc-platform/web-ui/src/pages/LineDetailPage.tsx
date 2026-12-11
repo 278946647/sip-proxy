@@ -44,6 +44,7 @@ function mapFlowRows(flow: Record<string, unknown>[]) {
     bytesIn: x.bytes_in as number,
     bytesOut: x.bytes_out as number,
     activeConns: x.active_conns as number,
+    iface: (x.iface as string) || null,
   }));
 }
 
@@ -357,7 +358,12 @@ export function LineDetailPage() {
 
       {line.lineType === "client" && (
         <Card title="代理流量" size="small" style={{ marginBottom: 16 }}>
-          <TrafficStatsPanel stats={flowStats} updatedAt={flowUpdatedAt} />
+          <TrafficStatsPanel
+            stats={flowStats}
+            updatedAt={flowUpdatedAt}
+            iface={flowStats.length > 0 ? flowStats[flowStats.length - 1].iface : null}
+            transport={line.transport}
+          />
         </Card>
       )}
 
