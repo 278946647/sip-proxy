@@ -23,12 +23,22 @@ if ! command -v logrotate >/dev/null 2>&1; then
   apt-get install -y -qq logrotate
 fi
 
+install_hourly_timer() {
+  install -m 755 "$DEPLOY_ROOT/logrotate/gfc-logrotate-once.sh" /usr/local/bin/gfc-logrotate-once
+  install -m 644 "$DEPLOY_ROOT/logrotate/gfc-logrotate.service" /etc/systemd/system/gfc-logrotate.service
+  install -m 644 "$DEPLOY_ROOT/logrotate/gfc-logrotate.timer" /etc/systemd/system/gfc-logrotate.timer
+  systemctl daemon-reload
+  systemctl enable --now gfc-logrotate.timer >/dev/null 2>&1 || true
+  echo "OK gfc-logrotate.timer -> hourly, 7-day retention, max 10M per file"
+}
+
 install_control() {
   local dir="$1"
   mkdir -p "$dir"
   sed "s|@LOG_DIR@|${dir}|g" "$DEPLOY_ROOT/logrotate/gfc-control-plane.conf" \
     >/etc/logrotate.d/gfc-control-plane
-  echo "OK logrotate control plane -> $dir (*.log, ~1 day, max 50M per file before rotate)"
+  install_hourly_timer
+  echo "OK logrotate control plane -> $dir (hourly, keep 7 days, max 10M per file)"
 }
 
 install_forward() {
@@ -40,7 +50,8 @@ install_forward() {
   install -d -m 755 /etc/systemd/journald.conf.d
   cp "$DEPLOY_ROOT/journald/gfc-forward-node.conf" /etc/systemd/journald.conf.d/gfc-forward-node.conf
   systemctl restart systemd-journald 2>/dev/null || true
-  echo "OK logrotate forward node -> $dir + journald MaxRetentionSec=1day SystemMaxUse=300M"
+  install_hourly_timer
+  echo "OK logrotate forward node -> $dir (hourly, keep 7 days, max 10M per file) + journald MaxRetentionSec=1day SystemMaxUse=300M"
 }
 
 case "$MODE" in

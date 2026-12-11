@@ -1,0 +1,6 @@
+[Unit]
+Description=GFC hourly logrotate (7-day retention, size capped)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gfc-logrotate-once

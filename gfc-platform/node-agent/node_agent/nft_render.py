@@ -53,6 +53,10 @@ table inet gfc {{{bypass_block}
     type filter hook prerouting priority mangle; policy accept;
     meta mark {TPROXY_MARK} return
     ip daddr {{ {RFC1918} }} return
+    # Loop guard (ingress): any client reaching the node's own IP on the tproxy
+    # port would be re-injected into sing-box and loop. Drop + count instead.
+    ip daddr @bypass_ip tcp dport {tproxy_port} counter drop
+    ip daddr @bypass_ip udp dport {tproxy_port} counter drop
     ip daddr @bypass_ip return
     iifname "{wan_iface}" return
 {awg_guard}    iifname "{tproxy_iface}" meta l4proto tcp meta mark set {TPROXY_MARK} tproxy ip to :{tproxy_port} accept
@@ -67,8 +71,8 @@ table inet gfc {{{bypass_block}
     # Loop guard: never dial the node's own public IP / upstream SOCKS hosts on the
     # local tproxy port. sing-box "direct" hairpinning to it caused an endless
     # self-loop (16k TIME-WAIT, CPU 200%, 670MB/day log).
-    ip daddr @bypass_ip tcp dport {tproxy_port} drop
-    ip daddr @bypass_ip udp dport {tproxy_port} drop
+    ip daddr @bypass_ip tcp dport {tproxy_port} counter drop
+    ip daddr @bypass_ip udp dport {tproxy_port} counter drop
     ip daddr @bypass_ip return
     meta mark set {LOCAL_EGRESS_MARK}
     ct mark set meta mark
