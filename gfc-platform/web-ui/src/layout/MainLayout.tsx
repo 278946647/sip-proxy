@@ -14,9 +14,9 @@ import {
   KeyOutlined,
   DatabaseOutlined,
 } from "@ant-design/icons";
-import { Layout, Menu, Tag, Button, Space, theme, Modal, Form, Input, message, Dropdown } from "antd";
+import { Layout, Menu, Tag, Button, Space, theme, Modal, Form, Input, message, Dropdown, FloatButton } from "antd";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { clearAuth, getUser } from "../api/auth";
 import { apiPost } from "../api/client";
 import { canMenu, roleLabel } from "../utils/permissions";
@@ -49,6 +49,11 @@ export function MainLayout() {
   const selected = menuItems.find((m) =>
     m.key === "/" ? loc.pathname === "/" : loc.pathname.startsWith(m.key)
   )?.key ?? menuItems[0]?.key ?? "/";
+
+  // 切换菜单时重置内容区滚动位置，避免新页面停留在上一页的滚动深度
+  useEffect(() => {
+    document.getElementById("gfc-content")?.scrollTo({ top: 0 });
+  }, [loc.pathname]);
 
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdForm] = Form.useForm();
@@ -125,10 +130,17 @@ export function MainLayout() {
             </Space>
           </Dropdown>
         </Header>
-        <Content style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 24 }}>
+        <Content id="gfc-content" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 24 }}>
           <Outlet />
         </Content>
       </Layout>
+
+      <FloatButton.BackTop
+        target={() => document.getElementById("gfc-content") ?? document.body}
+        visibilityHeight={240}
+        tooltip="回到顶部"
+        style={{ right: 32, bottom: 32 }}
+      />
 
       <Modal
         title="修改密码"
