@@ -325,6 +325,7 @@ class AlertOut(BaseModel):
     id: int
     node_id: int | None
     line_id: int | None
+    device_id: int | None = None
     level: str
     type: str
     message: str
@@ -591,7 +592,10 @@ class ClientDeviceDetailOut(ClientDeviceListItem):
     metrics: dict[str, Any] | None = None
     line_name: str | None = None
     line_country: str | None = None
+    line_transport: str | None = None
     node_name: str | None = None
+    # 出口漂移起始时间（期望出口与实际策略路由不一致时记录）
+    egress_drift_since: dt.datetime | None = None
     ssh_connect_url: str | None = None
     web_remote_url: str | None = None
     flash_remote_url: str | None = None

@@ -187,6 +187,9 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "subscribed_object_group_ids": (
             "ALTER TABLE client_devices ADD COLUMN subscribed_object_group_ids TEXT"
         ),
+        "egress_drift_since": (
+            "ALTER TABLE client_devices ADD COLUMN egress_drift_since DATETIME"
+        ),
     }
     if _table_exists(sync_conn, "client_devices"):
         existing = _cols(sync_conn, "client_devices")

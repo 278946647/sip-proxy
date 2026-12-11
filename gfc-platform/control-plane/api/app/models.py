@@ -205,6 +205,10 @@ class ClientDevice(Base):
         DateTime(timezone=True), nullable=True
     )
     last_metrics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 期望出口与实际策略路由不一致的起始时间；恢复一致或 agent 未上报时清空。
+    egress_drift_since: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)

@@ -7,7 +7,7 @@ import {
 } from "@ant-design/icons";
 import { Button, Card, Col, Row, Space, Statistic, Table, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import { formatApiTime } from "../utils/datetime";
 import { apiGet } from "../api/client";
 import { alertCategory, mapDashboard, type AlertEvent, type NodeRow } from "../types";
@@ -16,6 +16,7 @@ function alertTypeLabel(type: string): string {
   if (type.startsWith("socks_down_")) return "SOCKS 故障";
   if (type.startsWith("service_down_")) return `服务 ${type.replace("service_down_", "")}`;
   if (type === "node_offline") return "节点离线";
+  if (type === "client_egress_drift") return "出口漂移";
   if (type === "config_apply_failed") return "配置失败";
   return type;
 }
@@ -74,6 +75,7 @@ export function DashboardPage() {
         id: x.id as number,
         nodeId: x.node_id as number | null,
         lineId: x.line_id as number | null,
+        deviceId: (x.device_id as number | null) ?? null,
         level: x.level as string,
         type: x.type as string,
         message: x.message as string,
@@ -238,12 +240,23 @@ export function DashboardPage() {
                   width: 100,
                   render: (t: string) => {
                     const cat = alertCategory(t);
-                    return (
-                      <Tag color={cat === "socks" ? "volcano" : cat === "node" ? "blue" : "default"}>
-                        {alertTypeLabel(t)}
-                      </Tag>
-                    );
+                    const color =
+                      cat === "socks"
+                        ? "volcano"
+                        : cat === "node"
+                          ? "blue"
+                          : cat === "client"
+                            ? "gold"
+                            : "default";
+                    return <Tag color={color}>{alertTypeLabel(t)}</Tag>;
                   },
+                },
+                {
+                  title: "设备",
+                  dataIndex: "deviceId",
+                  width: 72,
+                  render: (v: number | null) =>
+                    v ? <Link to={`/client-devices/${v}`}>#{v}</Link> : "-",
                 },
                 { title: "消息", dataIndex: "message", ellipsis: true },
                 {

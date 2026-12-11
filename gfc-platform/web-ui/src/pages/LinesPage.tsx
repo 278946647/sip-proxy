@@ -12,13 +12,12 @@ import {
   Typography,
   message,
 } from "antd";
-import { PlusOutlined, EyeOutlined, DeleteOutlined } from "@ant-design/icons";
+import { PlusOutlined, EyeOutlined } from "@ant-design/icons";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { formatApiTime } from "../utils/datetime";
-import { apiDelete, apiGet, apiPatch, apiPost } from "../api/client";
+import { apiGet, apiPatch, apiPost } from "../api/client";
 import { confirmLineEnableChange } from "../utils/lineEnableConfirm";
-import { confirmDeleteLine } from "../utils/dangerousConfirm";
 import {
   mapLineItem,
   mapNode,
@@ -29,10 +28,42 @@ import {
 } from "../types";
 import { mapSocks } from "../types";
 import { getUser } from "../api/auth";
-import { canWrite, permissionsFromUser } from "../utils/permissions";
+import { canWrite } from "../utils/permissions";
 import { SocksProfileSelect } from "../components/SocksProfileSelect";
 
 const LABEL_PRESETS = ["直播", "电商", "VIP", "测试", "临时"];
+
+const COLUMN_STORAGE_KEY = "gfc_lines_visible_columns";
+
+// 可选的展示列：默认只保留运维高频项，其余按需勾选，避免表格过于纷杂。
+const OPTIONAL_COLUMNS = [
+  { key: "lineType", label: "类型" },
+  { key: "nodeName", label: "节点" },
+  { key: "country", label: "国家" },
+  { key: "bandwidthMbps", label: "带宽" },
+  { key: "transport", label: "传输" },
+  { key: "clientDeviceName", label: "客户端" },
+  { key: "labels", label: "标签" },
+  { key: "remark", label: "备注" },
+  { key: "isEnabled", label: "启用" },
+  { key: "createdAt", label: "创建时间" },
+] as const;
+
+const DEFAULT_VISIBLE_COLUMNS = ["lineType", "nodeName", "clientDeviceName", "labels", "isEnabled"];
+
+function loadVisibleColumns(): string[] {
+  try {
+    const raw = localStorage.getItem(COLUMN_STORAGE_KEY);
+    if (!raw) return DEFAULT_VISIBLE_COLUMNS;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_VISIBLE_COLUMNS;
+    return parsed.filter(
+      (k): k is string => typeof k === "string" && OPTIONAL_COLUMNS.some((c) => c.key === k)
+    );
+  } catch {
+    return DEFAULT_VISIBLE_COLUMNS;
+  }
+}
 
 const LINE_TYPE_META: Record<string, { label: string; color: string; hint: string }> = {
   client: { label: "盒子线路", color: "blue", hint: "GFC 盒子通过线路码激活接入" },
@@ -47,11 +78,11 @@ export function LinesPage() {
   const [socks, setSocks] = useState<SocksProfile[]>([]);
   const [countries, setCountries] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(loadVisibleColumns);
   const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
   const transportValue = Form.useWatch("transport", form);
   const lineTypeValue = Form.useWatch("lineType", form);
-  const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
   const openvpnNodes = nodes.filter((n) => n.connectMode === "openvpn");
 
@@ -134,6 +165,15 @@ export function LinesPage() {
     }
   };
 
+  const updateVisibleColumns = (keys: string[]) => {
+    setVisibleColumns(keys);
+    try {
+      localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(keys));
+    } catch {
+      /* 隐私模式下忽略存储失败 */
+    }
+  };
+
   return (
     <div>
       <div className="gfc-content-header" style={{ display: "flex", justifyContent: "space-between" }}>
@@ -156,6 +196,15 @@ export function LinesPage() {
 
       <div className="gfc-filter-bar">
         <Space wrap>
+          <Select
+            mode="multiple"
+            placeholder="显示项"
+            style={{ minWidth: 200, maxWidth: 300 }}
+            maxTagCount="responsive"
+            value={visibleColumns}
+            onChange={(v) => updateVisibleColumns(v as string[])}
+            options={OPTIONAL_COLUMNS.map((c) => ({ label: c.label, value: c.key }))}
+          />
           <Select
             placeholder="节点"
             allowClear
@@ -234,6 +283,7 @@ export function LinesPage() {
         }}
         columns={[
           {
+            key: "name",
             title: "线路",
             dataIndex: "name",
             render: (name: string, r) => (
@@ -248,6 +298,7 @@ export function LinesPage() {
             ),
           },
           {
+            key: "lineType",
             title: "类型",
             dataIndex: "lineType",
             width: 110,
@@ -256,14 +307,16 @@ export function LinesPage() {
               return <Tag color={meta.color}>{meta.label}</Tag>;
             },
           },
-          { title: "节点", dataIndex: "nodeName" },
-          { title: "国家", dataIndex: "country" },
+          { key: "nodeName", title: "节点", dataIndex: "nodeName" },
+          { key: "country", title: "国家", dataIndex: "country" },
           {
+            key: "bandwidthMbps",
             title: "带宽",
             dataIndex: "bandwidthMbps",
             render: (v: number) => <Tag color="purple">{v}Mbps</Tag>,
           },
           {
+            key: "transport",
             title: "传输",
             dataIndex: "transport",
             render: (t: string, r) => (
@@ -280,6 +333,7 @@ export function LinesPage() {
             ),
           },
           {
+            key: "clientDeviceName",
             title: "客户端",
             dataIndex: "clientDeviceName",
             render: (name: string | null, r) =>
@@ -290,6 +344,7 @@ export function LinesPage() {
               ),
           },
           {
+            key: "labels",
             title: "标签",
             dataIndex: "labels",
             width: 170,
@@ -306,8 +361,9 @@ export function LinesPage() {
                 <Typography.Text type="secondary">-</Typography.Text>
               ),
           },
-          { title: "备注", dataIndex: "remark", ellipsis: true },
+          { key: "remark", title: "备注", dataIndex: "remark", ellipsis: true },
           {
+            key: "isEnabled",
             title: "启用",
             dataIndex: "isEnabled",
             render: (v: boolean, r) => (
@@ -329,37 +385,30 @@ export function LinesPage() {
             ),
           },
           {
+            key: "createdAt",
             title: "创建时间",
             dataIndex: "createdAt",
             render: (v: string) => formatApiTime(v),
           },
           {
+            key: "operation",
             title: "操作",
+            width: 64,
             render: (_, r) => (
-              <Space>
-                <Button type="link" icon={<EyeOutlined />} onClick={() => nav(`/lines/${r.id}`)} />
-                {perms.canDeleteStructural && (
-                <Button
-                  type="link"
-                  danger
-                  icon={<DeleteOutlined />}
-                  onClick={() =>
-                    confirmDeleteLine(
-                      r.tid,
-                      async () => {
-                        await apiDelete(`/admin/lines/${r.id}`);
-                        message.success("已删除");
-                        void load();
-                      },
-                      { boundDeviceName: r.clientDeviceName }
-                    )
-                  }
-                />
-                )}
-              </Space>
+              <Button
+                type="link"
+                icon={<EyeOutlined />}
+                title="查看线路详情"
+                onClick={() => nav(`/lines/${r.id}`)}
+              />
             ),
           },
-        ]}
+        ].filter(
+          (c) =>
+            c.key === "name" ||
+            c.key === "operation" ||
+            visibleColumns.includes(String(c.key))
+        )}
       />
 
       <Modal

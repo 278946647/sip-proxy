@@ -5,20 +5,44 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from .models import Node, SocksProfile
+from .models import ClientDevice, Node, SocksProfile
 from .node_online import node_is_online
 from .node_traffic import (
     TRAFFIC_QUOTA_CRITICAL_PERCENT,
     TRAFFIC_QUOTA_WARN_PERCENT,
     build_node_traffic_overview,
 )
+from .settings import settings
 from .socks_parse import format_socks_address
-from .timeutil import ensure_utc, utc_now
+from .timeutil import ensure_utc, seconds_ago, utc_now
+
+# 出口漂移需持续该时长才告警，过滤切换 awg/vless 时的短暂抖动。
+EGRESS_DRIFT_ALERT_SECONDS = 120
 
 
-def _alert_id(alert_type: str, node_id: int | None = None, line_id: int | None = None) -> int:
-    key = f"{alert_type}:{node_id}:{line_id}"
+def egress_drift_alert_minutes(
+    drift_since: dt.datetime | None,
+    *,
+    now: dt.datetime | None = None,
+) -> int | None:
+    """返回已持续分钟数；未达到告警阈值（或尚未开始漂移）返回 None。"""
+    if drift_since is None:
+        return None
+    elapsed = seconds_ago(drift_since, now=now)
+    if elapsed is None or elapsed < EGRESS_DRIFT_ALERT_SECONDS:
+        return None
+    return int(elapsed // 60)
+
+
+def _alert_id(
+    alert_type: str,
+    node_id: int | None = None,
+    line_id: int | None = None,
+    device_id: int | None = None,
+) -> int:
+    key = f"{alert_type}:{node_id}:{line_id}:{device_id}"
     return abs(hash(key)) % 2_000_000_000
 
 
@@ -121,6 +145,58 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
                         "created_at": now,
                     }
                 )
+
+    devices = (
+        await session.execute(
+            select(ClientDevice)
+            .where(ClientDevice.is_active.is_(True))
+            .options(selectinload(ClientDevice.line))
+        )
+    ).scalars().all()
+    for device in devices:
+        if device.egress_drift_since is None:
+            continue
+        seen_ago = seconds_ago(device.last_seen_at)
+        if seen_ago is None or seen_ago > settings.client_offline_threshold_seconds:
+            # 离线设备不产生漂移告警（离线已有独立状态）
+            continue
+        line = device.line
+        if line is None or not line.is_enabled or line.transport != "awg":
+            # 仅 AWG 出口线路存在期望/实际出口的概念
+            continue
+        drift_minutes = egress_drift_alert_minutes(device.egress_drift_since, now=now)
+        if drift_minutes is None:
+            continue
+        egress: dict[str, Any] = {}
+        if device.last_metrics_json:
+            try:
+                raw_metrics = json.loads(device.last_metrics_json)
+            except json.JSONDecodeError:
+                raw_metrics = None
+            if isinstance(raw_metrics, dict) and isinstance(raw_metrics.get("egress"), dict):
+                egress = raw_metrics["egress"]
+        desired = str(egress.get("desired_iface") or egress.get("desired") or "-")
+        actual = str(egress.get("actual_iface") or egress.get("actual") or "")
+        detail = (
+            f"期望 {desired} / 实际 {actual}"
+            if actual
+            else f"期望 {desired} / 未取到策略路由默认路由"
+        )
+        out.append(
+            {
+                "id": _alert_id("client_egress_drift", device_id=device.id),
+                "node_id": line.node_id,
+                "line_id": line.id,
+                "device_id": device.id,
+                "level": "warn",
+                "type": "client_egress_drift",
+                "message": (
+                    f"设备 {device.name}(#{device.id}) 出口漂移 "
+                    f"{drift_minutes} 分钟：{detail}"
+                ),
+                "created_at": now,
+            }
+        )
 
     socks_rows = (await session.execute(select(SocksProfile).order_by(SocksProfile.id))).scalars().all()
     for sp in socks_rows:

@@ -295,6 +295,16 @@ async def activate_client(
     )
 
 
+def _egress_reports_drift(metrics: dict[str, Any] | None) -> bool:
+    """agent 心跳里的出口漂移标记；老版本无 egress 字段时按无漂移处理。"""
+    if not isinstance(metrics, dict):
+        return False
+    egress = metrics.get("egress")
+    if not isinstance(egress, dict):
+        return False
+    return bool(egress.get("drift"))
+
+
 async def _record_tunnel_flow(
     session: AsyncSession,
     device: ClientDevice,
@@ -415,6 +425,11 @@ async def client_heartbeat(
 
     if body.metrics is not None:
         device.last_metrics_json = json.dumps(body.metrics, ensure_ascii=False)
+        if _egress_reports_drift(body.metrics):
+            if device.egress_drift_since is None:
+                device.egress_drift_since = utc_now()
+        else:
+            device.egress_drift_since = None
         await _record_tunnel_flow(session, device, body.metrics)
     session.add(device)
     await session.commit()

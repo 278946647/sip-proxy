@@ -89,6 +89,23 @@ function metricDashPercent(n: number | undefined) {
   return pct(n) ?? 0;
 }
 
+function egressTargetLabel(target: string | null | undefined) {
+  if (target === "awg") return "AWG";
+  if (target === "vless") return "VLESS";
+  if (target === "unknown") return "未知";
+  return target || "-";
+}
+
+function formatDriftDuration(since: string) {
+  const start = new Date(since).getTime();
+  if (Number.isNaN(start)) return "-";
+  const sec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  if (sec < 60) return `${sec} 秒`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} 分钟`;
+  return `${Math.floor(min / 60)} 小时 ${min % 60} 分钟`;
+}
+
 export function ClientDeviceDetailPage() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -286,6 +303,36 @@ export function ClientDeviceDetailPage() {
     confirmClientLineUnbind(device.name, currentLineLabel, () => applyLineChange(null));
   };
 
+  const deleteBoundLine = () => {
+    if (!device || !device.lineId || !id) return;
+    const lineId = device.lineId;
+    const lineLabel = device.lineTid || `#${lineId}`;
+    Modal.confirm({
+      title: `删除线路 ${lineLabel}？`,
+      width: 520,
+      content:
+        "将先解除与当前设备的绑定，再删除该线路记录与线路码。\n\n" +
+        "设备会回到「托管·待分配」，需重新分配线路后才能恢复代理。此操作不可恢复。",
+      okText: "确认删除",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          await apiPatch(
+            `/admin/client-devices/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`,
+            { line_id: null }
+          );
+          await apiDelete(`/admin/lines/${lineId}`);
+          message.success("线路已删除，设备已回到待分配状态");
+          await load();
+        } catch (e) {
+          message.error(String(e));
+          throw e;
+        }
+      },
+    });
+  };
+
   const saveRoutingScheme = () => {
     if (!device || !id) return;
     if (routingDraft === device.routingScheme) return;
@@ -441,7 +488,63 @@ export function ClientDeviceDetailPage() {
                   ) : null}
                 </>
               ) : null}
+              {device.lineId && perms.canDeleteStructural ? (
+                <Button size="small" danger type="link" style={{ padding: 0 }} onClick={deleteBoundLine}>
+                  删除线路
+                </Button>
+              ) : null}
             </Space>
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={12}>
+          <Card title="出口状态">
+            {device.lineTransport !== "awg" ? (
+              <Typography.Text type="secondary">
+                {device.lineTransport === "reality"
+                  ? "当前线路为 Reality/VLESS 直连出口，没有期望/实际出口切换。"
+                  : "未绑定 AWG 线路，无出口状态。"}
+              </Typography.Text>
+            ) : !device.egress ? (
+              <Typography.Text type="secondary">
+                设备 Agent 未上报出口状态（需 agent 2.1.1 及以上）。
+              </Typography.Text>
+            ) : (
+              <Descriptions column={1} size="small">
+                <Descriptions.Item label="期望出口">
+                  <Tag color="geekblue">{egressTargetLabel(device.egress.desired)}</Tag>
+                  {device.egress.desiredIface ? (
+                    <Typography.Text type="secondary">{device.egress.desiredIface}</Typography.Text>
+                  ) : null}
+                </Descriptions.Item>
+                <Descriptions.Item label="实际出口">
+                  {device.egress.actualIface || device.egress.actual ? (
+                    <>
+                      <Tag color="blue">{egressTargetLabel(device.egress.actual)}</Tag>
+                      <Typography.Text type="secondary">
+                        {device.egress.actualIface || device.egress.actual}
+                      </Typography.Text>
+                    </>
+                  ) : (
+                    <Tag color="orange">未取到策略路由默认路由</Tag>
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="一致性">
+                  {device.egress.drift ? (
+                    <Space size={8}>
+                      <Tag color="orange">漂移</Tag>
+                      <Typography.Text type="secondary">
+                        {device.egressDriftSince
+                          ? `已持续 ${formatDriftDuration(device.egressDriftSince)}`
+                          : "等待累计持续时长"}
+                      </Typography.Text>
+                    </Space>
+                  ) : (
+                    <Tag color="green">一致</Tag>
+                  )}
+                </Descriptions.Item>
+              </Descriptions>
+            )}
           </Card>
         </Col>
 

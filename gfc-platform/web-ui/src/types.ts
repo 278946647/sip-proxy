@@ -107,11 +107,35 @@ export type ClientDeviceDetail = ClientDeviceListItem & {
   metrics: ClientDeviceMetrics | null;
   lineName: string | null;
   lineCountry: string | null;
+  lineTransport: string | null;
   nodeName: string | null;
+  /** 期望出口与实际策略路由不一致的起始时间 */
+  egressDriftSince: string | null;
+  egress: DeviceEgress | null;
   sshConnectUrl: string | null;
   webRemoteUrl: string | null;
   flashRemoteUrl: string | null;
 };
+
+export type DeviceEgress = {
+  desired: string | null;
+  desiredIface: string | null;
+  actual: string | null;
+  actualIface: string | null;
+  drift: boolean;
+};
+
+export function normalizeDeviceEgress(raw: unknown): DeviceEgress | null {
+  if (!raw || typeof raw !== "object") return null;
+  const x = raw as Record<string, unknown>;
+  return {
+    desired: (x.desired as string | undefined) ?? null,
+    desiredIface: (x.desired_iface as string | undefined) ?? null,
+    actual: (x.actual as string | undefined) ?? null,
+    actualIface: (x.actual_iface as string | undefined) ?? null,
+    drift: Boolean(x.drift),
+  };
+}
 
 export type ClientDeviceMetrics = {
   cpuPercent?: number;
@@ -226,6 +250,7 @@ export type AlertEvent = {
   id: number;
   nodeId: number | null;
   lineId: number | null;
+  deviceId: number | null;
   level: string;
   type: string;
   message: string;
@@ -388,7 +413,10 @@ export function mapClientDeviceDetail(raw: Record<string, unknown>): ClientDevic
     metrics: normalizeClientDeviceMetrics(rawMetrics),
     lineName: (raw.line_name as string | null) ?? null,
     lineCountry: (raw.line_country as string | null) ?? null,
+    lineTransport: (raw.line_transport as string | null) ?? null,
     nodeName: (raw.node_name as string | null) ?? null,
+    egressDriftSince: (raw.egress_drift_since as string | null) ?? null,
+    egress: normalizeDeviceEgress(rawMetrics?.egress),
     sshConnectUrl: (raw.ssh_connect_url as string | null) ?? null,
     webRemoteUrl: (raw.web_remote_url as string | null) ?? null,
     flashRemoteUrl: (raw.flash_remote_url as string | null) ?? null,
@@ -466,8 +494,9 @@ export function mapDashboard(raw: Record<string, unknown>): Dashboard {
   };
 }
 
-export function alertCategory(type: string): "socks" | "node" | "other" {
+export function alertCategory(type: string): "socks" | "node" | "client" | "other" {
   if (type.startsWith("socks_down_")) return "socks";
+  if (type === "client_egress_drift") return "client";
   if (
     type.startsWith("service_down_") ||
     type === "node_offline" ||
