@@ -73,10 +73,14 @@ watch(
 <style scoped>
 .sidebar {
   width: 232px;
+  height: 100vh;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
   background: #17202b;
   color: #d7dee8;
   border-right: 1px solid #0f172a;
-  overflow: auto;
+  overflow: hidden;
   transition: width .16s ease;
 }
 
@@ -86,6 +90,7 @@ watch(
 
 .brand {
   min-height: 52px;
+  flex-shrink: 0;
   padding: 12px 10px 12px 14px;
   font-size: 15px;
   font-weight: 700;
@@ -107,6 +112,9 @@ watch(
 
 .nav-tree {
   padding: 6px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .nav-group {
