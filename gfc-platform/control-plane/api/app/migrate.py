@@ -322,6 +322,44 @@ def _migrate_sync(sync_conn: Connection) -> None:
             )
         )
 
+    if not _table_exists(sync_conn, "node_health_samples"):
+        sync_conn.execute(
+            text(
+                """
+                CREATE TABLE node_health_samples (
+                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    node_id INTEGER NOT NULL,
+                    sampled_at DATETIME NOT NULL,
+                    cpu_percent FLOAT,
+                    mem_percent FLOAT,
+                    swap_percent FLOAT,
+                    disk_percent FLOAT,
+                    inode_percent FLOAT,
+                    load1 FLOAT,
+                    mem_used_bytes INTEGER,
+                    mem_total_bytes INTEGER,
+                    disk_used_bytes INTEGER,
+                    disk_total_bytes INTEGER,
+                    uptime_seconds INTEGER,
+                    FOREIGN KEY(node_id) REFERENCES nodes (id) ON DELETE CASCADE
+                )
+                """
+            )
+        )
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_node_health_node_ts "
+                "ON node_health_samples(node_id, sampled_at)"
+            )
+        )
+    elif _table_exists(sync_conn, "node_health_samples"):
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_node_health_node_ts "
+                "ON node_health_samples(node_id, sampled_at)"
+            )
+        )
+
     if not _table_exists(sync_conn, "released_reverse_ports"):
         sync_conn.execute(
             text(

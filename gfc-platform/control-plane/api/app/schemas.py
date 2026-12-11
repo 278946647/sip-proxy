@@ -376,6 +376,35 @@ class NodeTrafficOverviewOut(BaseModel):
     last_sample_at: dt.datetime | None
 
 
+class NodeHealthThresholdsIn(BaseModel):
+    enabled: bool = True
+    cpu_warn_percent: int = Field(default=85, ge=1, le=100)
+    cpu_critical_percent: int = Field(default=95, ge=1, le=100)
+    mem_warn_percent: int = Field(default=85, ge=1, le=100)
+    mem_critical_percent: int = Field(default=95, ge=1, le=100)
+    disk_warn_percent: int = Field(default=85, ge=1, le=100)
+    disk_critical_percent: int = Field(default=92, ge=1, le=100)
+    inode_warn_percent: int = Field(default=85, ge=1, le=100)
+    inode_critical_percent: int = Field(default=95, ge=1, le=100)
+    sustain_samples: int = Field(default=3, ge=1, le=10)
+
+
+class NodeHealthSampleOut(BaseModel):
+    id: int
+    sampled_at: dt.datetime
+    cpu_percent: float | None = None
+    mem_percent: float | None = None
+    swap_percent: float | None = None
+    disk_percent: float | None = None
+    inode_percent: float | None = None
+    load1: float | None = None
+    mem_used_bytes: int | None = None
+    mem_total_bytes: int | None = None
+    disk_used_bytes: int | None = None
+    disk_total_bytes: int | None = None
+    uptime_seconds: int | None = None
+
+
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1)

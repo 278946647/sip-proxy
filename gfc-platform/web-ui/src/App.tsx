@@ -24,6 +24,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { SettingsSecurityPage } from "./pages/SettingsSecurityPage";
 import { SettingsEmailPage } from "./pages/SettingsEmailPage";
 import { SettingsArtifactsPage } from "./pages/SettingsArtifactsPage";
+import { SettingsNodeHealthPage } from "./pages/SettingsNodeHealthPage";
 import { UpgradeCenterPage } from "./pages/UpgradeCenterPage";
 import { getToken } from "./api/auth";
 import "antd/dist/reset.css";
@@ -64,6 +65,7 @@ export function App() {
               <Route path="settings/security" element={<SettingsSecurityPage />} />
               <Route path="settings/email" element={<SettingsEmailPage />} />
               <Route path="settings/artifacts" element={<SettingsArtifactsPage />} />
+              <Route path="settings/node-health" element={<SettingsNodeHealthPage />} />
               <Route path="settings/upgrade" element={<UpgradeCenterPage />} />
               <Route path="logs" element={<LogsPage />} />
               <Route path="help" element={<HelpPage />} />

@@ -1,4 +1,4 @@
-import { MailOutlined, SafetyOutlined, CloudUploadOutlined, RightOutlined, BranchesOutlined } from "@ant-design/icons";
+import { MailOutlined, SafetyOutlined, CloudUploadOutlined, RightOutlined, BranchesOutlined, DashboardOutlined } from "@ant-design/icons";
 import { Card, Col, Row, Typography, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
 import { getUser } from "../api/auth";
@@ -34,6 +34,13 @@ const ITEMS: HubItem[] = [
     desc: "上传 runtime 包与整机固件镜像，按通道维护版本与底包要求。",
     path: "/settings/artifacts",
     icon: <CloudUploadOutlined style={{ fontSize: 22 }} />,
+  },
+  {
+    key: "node-health",
+    title: "节点健康",
+    desc: "CPU、内存、磁盘与 inode 告警阈值，连续超阈判定与恢复策略。",
+    path: "/settings/node-health",
+    icon: <DashboardOutlined style={{ fontSize: 22 }} />,
   },
   {
     key: "upgrade",

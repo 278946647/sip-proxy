@@ -40,6 +40,7 @@ from .models import (
     FlowStat,
     Line,
     Node,
+    NodeHealthSample,
     ObjectGroup,
     OperationLog,
     PlatformUser,
@@ -79,6 +80,7 @@ from .timeutil import ensure_utc, parse_json_field, seconds_ago, utc_now
 from .metrics_util import sanitize_last_metrics
 from .node_online import node_is_online
 from .node_config import build_node_payload
+from .node_health_settings import load_health_thresholds, save_health_thresholds
 from .node_traffic import build_node_traffic_overview, ensure_billing_defaults
 from .schemas import (
     AlertOut,
@@ -92,6 +94,8 @@ from .schemas import (
     ReapplyAwgIn,
     NodeTrafficBillingIn,
     NodeTrafficOverviewOut,
+    NodeHealthSampleOut,
+    NodeHealthThresholdsIn,
     NodeUpdateIn,
     NodeVpnConfigIn,
     OperationLogOut,
@@ -1761,6 +1765,71 @@ async def list_flow_stats(
             active_conns=f.active_conns,
         )
         for f in rows
+    ]
+
+
+@router.get("/settings/node-health")
+async def get_node_health_settings(
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    return await load_health_thresholds(session, use_cache=False)
+
+
+@router.put("/settings/node-health", dependencies=[Depends(require_action("write_critical"))])
+async def update_node_health_settings(
+    body: NodeHealthThresholdsIn,
+    session: AsyncSession = Depends(get_session),
+    operator: str = Query("admin"),
+) -> dict[str, Any]:
+    resolved = await save_health_thresholds(session, body.model_dump())
+    await _log_op(
+        session,
+        operator,
+        "update_node_health_settings",
+        "node_health_thresholds",
+        json.dumps(resolved, ensure_ascii=False),
+    )
+    await session.commit()
+    return resolved
+
+
+@router.get("/nodes/{node_id}/health-samples", response_model=list[NodeHealthSampleOut])
+async def node_health_samples(
+    node_id: int,
+    hours: int = Query(24, ge=1, le=168),
+    limit: int = Query(500, ge=1, le=2000),
+    session: AsyncSession = Depends(get_session),
+) -> list[NodeHealthSampleOut]:
+    node = await session.get(Node, node_id)
+    if not node:
+        raise HTTPException(404, "node not found")
+    since = utc_now() - dt.timedelta(hours=hours)
+    rows = (
+        await session.execute(
+            select(NodeHealthSample)
+            .where(NodeHealthSample.node_id == node_id)
+            .where(NodeHealthSample.sampled_at >= since)
+            .order_by(NodeHealthSample.sampled_at.asc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    return [
+        NodeHealthSampleOut(
+            id=r.id,
+            sampled_at=r.sampled_at,
+            cpu_percent=r.cpu_percent,
+            mem_percent=r.mem_percent,
+            swap_percent=r.swap_percent,
+            disk_percent=r.disk_percent,
+            inode_percent=r.inode_percent,
+            load1=r.load1,
+            mem_used_bytes=r.mem_used_bytes,
+            mem_total_bytes=r.mem_total_bytes,
+            disk_used_bytes=r.disk_used_bytes,
+            disk_total_bytes=r.disk_total_bytes,
+            uptime_seconds=r.uptime_seconds,
+        )
+        for r in rows
     ]
 
 

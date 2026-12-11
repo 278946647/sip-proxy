@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 _last_iface_counters: dict[str, tuple[int, int]] = {}
+_last_cpu_sample: tuple[float, float] | None = None
 
 
 def _systemd_active(unit: str) -> dict[str, Any]:
@@ -120,6 +121,129 @@ def sample_network_traffic(config_dir: Path | None, window_seconds: int) -> dict
     return out
 
 
+def _read_cpu_percent() -> float | None:
+    """CPU 使用率：两次 /proc/stat 采样差分，首次调用返回 None。"""
+    global _last_cpu_sample
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            parts = f.readline().split()
+        values = [float(x) for x in parts[1:]]
+    except (OSError, ValueError, IndexError):
+        return None
+    if len(values) < 4:
+        return None
+    idle = values[3] + (values[4] if len(values) > 4 else 0.0)
+    total = sum(values)
+    prev = _last_cpu_sample
+    _last_cpu_sample = (total, idle)
+    if prev is None:
+        return None
+    d_total = total - prev[0]
+    d_idle = idle - prev[1]
+    if d_total <= 0:
+        return None
+    return round(max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0)), 1)
+
+
+def _read_meminfo() -> dict[str, float]:
+    out: dict[str, float] = {}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                key, _, rest = line.partition(":")
+                if not rest:
+                    continue
+                try:
+                    out[key.strip()] = float(rest.strip().split()[0]) * 1024.0
+                except (ValueError, IndexError):
+                    continue
+    except OSError:
+        return {}
+    return out
+
+
+def _disk_usage(path: str) -> dict[str, Any] | None:
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
+    total = float(st.f_blocks * st.f_frsize)
+    free = float(st.f_bavail * st.f_frsize)
+    used = max(0.0, total - free)
+    inode_total = float(st.f_files)
+    inode_free = float(st.f_ffree)
+    return {
+        "path": path,
+        "total_bytes": int(total),
+        "used_bytes": int(used),
+        "percent": round(used / total * 100.0, 1) if total > 0 else None,
+        "inode_percent": (
+            round((inode_total - inode_free) / inode_total * 100.0, 1)
+            if inode_total > 0
+            else None
+        ),
+    }
+
+
+def collect_system_metrics() -> dict[str, Any] | None:
+    """采集 CPU/内存/Swap/负载/根分区与 /var 磁盘及 inode 使用率（仅标准库）。"""
+    meminfo = _read_meminfo()
+    mem_total = meminfo.get("MemTotal")
+    if not mem_total:
+        return None
+    mem_avail = meminfo.get("MemAvailable")
+    if mem_avail is None:
+        mem_avail = (
+            meminfo.get("MemFree", 0.0)
+            + meminfo.get("Buffers", 0.0)
+            + meminfo.get("Cached", 0.0)
+        )
+    mem_used = max(0.0, mem_total - mem_avail)
+    swap_total = meminfo.get("SwapTotal", 0.0)
+    swap_used = max(0.0, swap_total - meminfo.get("SwapFree", 0.0))
+
+    loads: list[float] = []
+    try:
+        with open("/proc/loadavg", "r", encoding="utf-8") as f:
+            loads = [float(x) for x in f.read().split()[:3]]
+    except (OSError, ValueError):
+        loads = []
+
+    uptime_seconds: int | None = None
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            uptime_seconds = int(float(f.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        uptime_seconds = None
+
+    root = _disk_usage("/")
+    var = _disk_usage("/var")
+    if (
+        root
+        and var
+        and root.get("total_bytes") == var.get("total_bytes")
+        and root.get("used_bytes") == var.get("used_bytes")
+    ):
+        var = None  # /var 与 / 同一分区时去重
+
+    return {
+        "cpu_percent": _read_cpu_percent(),
+        "cpu_count": os.cpu_count(),
+        "load1": loads[0] if len(loads) > 0 else None,
+        "load5": loads[1] if len(loads) > 1 else None,
+        "load15": loads[2] if len(loads) > 2 else None,
+        "mem_total_bytes": int(mem_total),
+        "mem_used_bytes": int(mem_used),
+        "mem_percent": round(mem_used / mem_total * 100.0, 1) if mem_total else None,
+        "swap_total_bytes": int(swap_total),
+        "swap_used_bytes": int(swap_used),
+        "swap_percent": round(swap_used / swap_total * 100.0, 1) if swap_total > 0 else None,
+        "disk_root": root,
+        "disk_var": var,
+        "uptime_seconds": uptime_seconds,
+    }
+
+
 def collect_metrics(
     server_url: str,
     client_reachable: bool,
@@ -143,6 +267,9 @@ def collect_metrics(
         "control_plane_reachable": client_reachable,
         "services": services,
     }
+    system = collect_system_metrics()
+    if system is not None:
+        out["system"] = system
     net = sample_network_traffic(config_dir, poll_seconds)
     if net is not None:
         out["network_traffic"] = net

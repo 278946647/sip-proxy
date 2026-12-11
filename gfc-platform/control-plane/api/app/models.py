@@ -5,6 +5,7 @@ import datetime as dt
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -493,6 +494,25 @@ class NodeTrafficSample(Base):
     bytes_in: Mapped[int] = mapped_column(Integer, default=0)
     bytes_out: Mapped[int] = mapped_column(Integer, default=0)
     iface: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class NodeHealthSample(Base):
+    __tablename__ = "node_health_samples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), index=True)
+    sampled_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), index=True)
+    cpu_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    mem_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    swap_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    disk_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    inode_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    load1: Mapped[float | None] = mapped_column(Float, nullable=True)
+    mem_used_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mem_total_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    disk_used_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    disk_total_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uptime_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class PlatformUser(Base):

@@ -4,11 +4,12 @@ import datetime as dt
 import json
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .alerts import notify_alert, send_email
-from .models import AlertEvent, Node
+from .models import AlertEvent, Node, NodeHealthSample
+from .node_health_settings import load_health_thresholds
 from .node_traffic import (
     TRAFFIC_QUOTA_CRITICAL_PERCENT,
     TRAFFIC_QUOTA_WARN_PERCENT,
@@ -16,7 +17,185 @@ from .node_traffic import (
     record_node_network_traffic,
 )
 from .settings import settings
-from .timeutil import utc_now
+from .timeutil import ensure_utc, utc_now
+
+# 健康采样落库间隔与保留时长（趋势图用，10 分钟粒度保留 7 天）
+HEALTH_SAMPLE_INTERVAL_SECONDS = 600
+HEALTH_RETENTION_DAYS = 7
+
+# 连续超阈计数：避免 CPU 瞬时毛刺触发告警
+_resource_streaks: dict[tuple[int, str], int] = {}
+
+
+def _as_float(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        if value is None:
+            return None
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _disk_peaks(system: dict[str, Any]) -> tuple[float | None, float | None, str | None]:
+    """取根分区与 /var 中更高的磁盘/inode 使用率，返回 (disk%, inode%, 磁盘挂载点)。"""
+    best_disk: float | None = None
+    best_inode: float | None = None
+    disk_label: str | None = None
+    for key, default_path in (("disk_root", "/"), ("disk_var", "/var")):
+        disk = system.get(key)
+        if not isinstance(disk, dict):
+            continue
+        pct = _as_float(disk.get("percent"))
+        if pct is not None and (best_disk is None or pct > best_disk):
+            best_disk = pct
+            disk_label = str(disk.get("path") or default_path)
+        inode = _as_float(disk.get("inode_percent"))
+        if inode is not None and (best_inode is None or inode > best_inode):
+            best_inode = inode
+    return best_disk, best_inode, disk_label
+
+
+def _reset_streaks(node_id: int) -> None:
+    for key in [k for k in _resource_streaks if k[0] == node_id]:
+        _resource_streaks.pop(key, None)
+
+
+async def _record_health_sample(
+    session: AsyncSession,
+    node: Node,
+    system: dict[str, Any],
+) -> None:
+    now = utc_now()
+    last = (
+        await session.execute(
+            select(func.max(NodeHealthSample.sampled_at)).where(
+                NodeHealthSample.node_id == node.id
+            )
+        )
+    ).scalar_one_or_none()
+    last_at = ensure_utc(last) if last is not None else None
+    if last_at is not None and (now - last_at).total_seconds() < HEALTH_SAMPLE_INTERVAL_SECONDS:
+        return
+
+    disk_pct, inode_pct, _ = _disk_peaks(system)
+    root = system.get("disk_root") if isinstance(system.get("disk_root"), dict) else {}
+    session.add(
+        NodeHealthSample(
+            node_id=node.id,
+            sampled_at=now,
+            cpu_percent=_as_float(system.get("cpu_percent")),
+            mem_percent=_as_float(system.get("mem_percent")),
+            swap_percent=_as_float(system.get("swap_percent")),
+            disk_percent=disk_pct,
+            inode_percent=inode_pct,
+            load1=_as_float(system.get("load1")),
+            mem_used_bytes=_as_int(system.get("mem_used_bytes")),
+            mem_total_bytes=_as_int(system.get("mem_total_bytes")),
+            disk_used_bytes=_as_int(root.get("used_bytes")),
+            disk_total_bytes=_as_int(root.get("total_bytes")),
+            uptime_seconds=_as_int(system.get("uptime_seconds")),
+        )
+    )
+    cutoff = now - dt.timedelta(days=HEALTH_RETENTION_DAYS)
+    await session.execute(
+        delete(NodeHealthSample).where(NodeHealthSample.sampled_at < cutoff)
+    )
+
+
+async def _check_resource_alerts(
+    session: AsyncSession,
+    node: Node,
+    system: dict[str, Any],
+) -> None:
+    thresholds = await load_health_thresholds(session)
+    if not thresholds.get("enabled", True):
+        _reset_streaks(node.id)
+        return
+
+    disk_pct, inode_pct, disk_label = _disk_peaks(system)
+    checks: list[tuple[str, str, float | None, int, int, str]] = [
+        (
+            "cpu",
+            "CPU",
+            _as_float(system.get("cpu_percent")),
+            int(thresholds["cpu_warn_percent"]),
+            int(thresholds["cpu_critical_percent"]),
+            "",
+        ),
+        (
+            "mem",
+            "内存",
+            _as_float(system.get("mem_percent")),
+            int(thresholds["mem_warn_percent"]),
+            int(thresholds["mem_critical_percent"]),
+            "",
+        ),
+        (
+            "disk",
+            "磁盘",
+            disk_pct,
+            int(thresholds["disk_warn_percent"]),
+            int(thresholds["disk_critical_percent"]),
+            f"（{disk_label}）" if disk_label else "",
+        ),
+        (
+            "inode",
+            "inode",
+            inode_pct,
+            int(thresholds["inode_warn_percent"]),
+            int(thresholds["inode_critical_percent"]),
+            "",
+        ),
+    ]
+    sustain = int(thresholds.get("sustain_samples") or 3)
+
+    for key, label, value, warn, critical, suffix in checks:
+        if value is None:
+            continue
+        if value >= critical:
+            level = "critical"
+        elif value >= warn:
+            level = "warn"
+        else:
+            level = None
+
+        streak_key = (node.id, key)
+        if level is None:
+            _resource_streaks[streak_key] = 0
+            continue
+        streak = _resource_streaks.get(streak_key, 0) + 1
+        _resource_streaks[streak_key] = streak
+        if streak < sustain:
+            continue
+
+        threshold = critical if level == "critical" else warn
+        severity = "严重" if level == "critical" else "警告"
+        alert_type = f"node_{key}_{level}"
+        msg = (
+            f"Node {node.name}(#{node.id}) {label}使用率 {value:.1f}%{suffix}，"
+            f"连续 {streak} 次心跳超过{severity}阈值 {threshold}%"
+        )
+        created = await emit_alert(
+            session,
+            node_id=node.id,
+            level=level,
+            alert_type=alert_type,
+            message=msg,
+        )
+        if created:
+            notify_alert(
+                subject=f"[GFC] Node {level}: {node.name} {label} {value:.0f}%",
+                body=msg,
+            )
 
 
 async def _check_traffic_quota_alerts(session: AsyncSession, node: Node) -> None:
@@ -103,6 +282,11 @@ async def process_heartbeat_metrics(
 
     await record_node_network_traffic(session, node, metrics.get("network_traffic"))
     await _check_traffic_quota_alerts(session, node)
+
+    system = metrics.get("system")
+    if isinstance(system, dict):
+        await _record_health_sample(session, node, system)
+        await _check_resource_alerts(session, node, system)
 
     services = metrics.get("services") or {}
     for svc, info in services.items():

@@ -25,6 +25,7 @@ import { getUser } from "../api/auth";
 import { canWrite, permissionsFromUser } from "../utils/permissions";
 import { formatApiTime } from "../utils/datetime";
 import { copyToClipboard } from "../utils/clipboard";
+import { formatBytes } from "../components/TrafficChart";
 import { trafficUsageLabel, trafficUsageTagColor } from "../types";
 import type { StaticRoute } from "../types";
 
@@ -42,6 +43,93 @@ type VpnSummary = {
   hasStaticKey: boolean;
 };
 
+type SystemDisk = {
+  path?: string;
+  total_bytes?: number;
+  used_bytes?: number;
+  percent?: number | null;
+  inode_percent?: number | null;
+};
+
+type SystemMetrics = {
+  cpu_percent?: number | null;
+  cpu_count?: number | null;
+  load1?: number | null;
+  load5?: number | null;
+  load15?: number | null;
+  mem_percent?: number | null;
+  mem_used_bytes?: number | null;
+  mem_total_bytes?: number | null;
+  swap_percent?: number | null;
+  disk_root?: SystemDisk | null;
+  disk_var?: SystemDisk | null;
+  uptime_seconds?: number | null;
+};
+
+type HealthSample = {
+  id: number;
+  sampledAt: string;
+  cpuPercent: number | null;
+  memPercent: number | null;
+  diskPercent: number | null;
+};
+
+const AGENT_HEALTH_MIN_VERSION = "0.4.0";
+const AGENT_UPDATE_CMD =
+  "cd /opt/sip-proxy && sudo git pull && cd gfc-platform && sudo bash deploy/node/install.sh --yes --skip-verify";
+
+function usageColor(pct?: number | null) {
+  if (pct == null) return "default";
+  if (pct >= 95) return "red";
+  if (pct >= 85) return "orange";
+  return "green";
+}
+
+function usageText(pct?: number | null) {
+  return pct == null ? "未上报" : `${Math.round(pct)}%`;
+}
+
+function agentNeedsUpgrade(version: string | null) {
+  if (!version) return false;
+  const cur = version.split(".").map((x) => Number(x) || 0);
+  const min = AGENT_HEALTH_MIN_VERSION.split(".").map((x) => Number(x) || 0);
+  for (let i = 0; i < min.length; i += 1) {
+    const c = cur[i] ?? 0;
+    const m = min[i] ?? 0;
+    if (c > m) return false;
+    if (c < m) return true;
+  }
+  return false;
+}
+
+function Sparkline({ values, color }: { values: (number | null)[]; color: string }) {
+  const points = values.filter((v): v is number => v != null);
+  if (points.length < 2) {
+    return <Typography.Text type="secondary">数据不足（每 10 分钟采样一次，至少需要 2 个点）</Typography.Text>;
+  }
+  const w = 560;
+  const h = 80;
+  const pad = 4;
+  const path = points
+    .map((v, i) => {
+      const x = pad + (i / (points.length - 1)) * (w - 2 * pad);
+      const y = h - pad - (Math.min(100, Math.max(0, v)) / 100) * (h - 2 * pad);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <svg
+      width="100%"
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      style={{ background: "#fafafa", borderRadius: 6, display: "block" }}
+    >
+      <line x1={pad} y1={h / 2} x2={w - pad} y2={h / 2} stroke="#eee" strokeWidth={1} />
+      <polyline fill="none" stroke={color} strokeWidth={2} points={path} />
+    </svg>
+  );
+}
+
 type NodeRow = {
   id: number;
   nodeKey: string;
@@ -57,7 +145,10 @@ type NodeRow = {
   lastSeenAt: string | null;
   createdAt: string | null;
   staticRoutes: StaticRoute[];
-  lastMetrics: { services?: Record<string, { active: boolean; status: string }> } | null;
+  lastMetrics: {
+    services?: Record<string, { active: boolean; status: string; message?: string | null }>;
+    system?: SystemMetrics;
+  } | null;
   monthlyQuotaGb: number | null;
   quotaUsedPercent: number | null;
 };
@@ -93,6 +184,9 @@ export function NodesPage() {
   const [current, setCurrent] = useState<NodeRow | null>(null);
   const [pkiLoading, setPkiLoading] = useState(false);
   const [staticKeyLoading, setStaticKeyLoading] = useState(false);
+  const [healthNode, setHealthNode] = useState<NodeRow | null>(null);
+  const [healthSamples, setHealthSamples] = useState<HealthSample[]>([]);
+  const [healthLoading, setHealthLoading] = useState(false);
   const [form] = Form.useForm();
   const [vpnForm] = Form.useForm();
   const [routesForm] = Form.useForm();
@@ -200,8 +294,31 @@ export function NodesPage() {
     ].join(" && ");
   };
 
-  const load = async () => {
-    const rows = await apiGet<Record<string, unknown>[]>("/admin/nodes");
+  const openHealthTrend = async (r: NodeRow) => {
+    setHealthNode(r);
+    setHealthLoading(true);
+    setHealthSamples([]);
+    try {
+      const res = await apiGet<Record<string, unknown>[]>(
+        `/admin/nodes/${r.id}/health-samples?hours=24&limit=500`
+      );
+      setHealthSamples(
+        res.map((x) => ({
+          id: x.id as number,
+          sampledAt: x.sampled_at as string,
+          cpuPercent: (x.cpu_percent as number | null) ?? null,
+          memPercent: (x.mem_percent as number | null) ?? null,
+          diskPercent: (x.disk_percent as number | null) ?? null,
+        }))
+      );
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setHealthLoading(false);
+    }
+  };
+
+  const load = async () => {    const rows = await apiGet<Record<string, unknown>[]>("/admin/nodes");
     setNodes(
       rows.map((r) => ({
         id: r.id as number,
@@ -423,6 +540,43 @@ export function NodesPage() {
               },
             },
             {
+              title: "资源",
+              width: 230,
+              render: (_, r) => {
+                const sys = r.lastMetrics?.system;
+                if (!sys) {
+                  return (
+                    <Tooltip title="节点 Agent 未上报系统指标，需升级到 0.4.0 及以上">
+                      <Tag>未上报</Tag>
+                    </Tooltip>
+                  );
+                }
+                return (
+                  <Space size={4} wrap>
+                    <Tooltip title={`负载 ${sys.load1 ?? "-"} · 核心 ${sys.cpu_count ?? "-"}`}>
+                      <Tag color={usageColor(sys.cpu_percent)}>CPU {usageText(sys.cpu_percent)}</Tag>
+                    </Tooltip>
+                    <Tooltip
+                      title={`${formatBytes(sys.mem_used_bytes ?? 0)} / ${formatBytes(
+                        sys.mem_total_bytes ?? 0
+                      )}`}
+                    >
+                      <Tag color={usageColor(sys.mem_percent)}>内存 {usageText(sys.mem_percent)}</Tag>
+                    </Tooltip>
+                    <Tooltip
+                      title={`${sys.disk_root?.path ?? "/"} ${formatBytes(
+                        sys.disk_root?.used_bytes ?? 0
+                      )} / ${formatBytes(sys.disk_root?.total_bytes ?? 0)}`}
+                    >
+                      <Tag color={usageColor(sys.disk_root?.percent)}>
+                        磁盘 {usageText(sys.disk_root?.percent)}
+                      </Tag>
+                    </Tooltip>
+                  </Space>
+                );
+              },
+            },
+            {
               title: "流量用度",
               render: (_, r) => {
                 const label = trafficUsageLabel(r);
@@ -507,6 +661,149 @@ export function NodesPage() {
             label: "健康与告警",
             children: (
               <>
+                <Card
+                  title="资源健康（CPU / 内存 / 磁盘 / inode）"
+                  style={{ marginBottom: 16 }}
+                  extra={
+                    <Typography.Text type="secondary">
+                      来自 gfc-node-agent 0.4.0+ 心跳；每 10 分钟落一条趋势采样
+                    </Typography.Text>
+                  }
+                >
+                  <Table
+                    rowKey="id"
+                    dataSource={nodes}
+                    pagination={false}
+                    scroll={{ x: "max-content" }}
+                    columns={[
+                      { title: "节点", dataIndex: "name" },
+                      {
+                        title: "连通",
+                        width: 80,
+                        render: (_, r) =>
+                          r.online ? <Tag color="green">在线</Tag> : <Tag color="red">离线</Tag>,
+                      },
+                      {
+                        title: "CPU",
+                        width: 90,
+                        render: (_, r) => (
+                          <Tag color={usageColor(r.lastMetrics?.system?.cpu_percent)}>
+                            {usageText(r.lastMetrics?.system?.cpu_percent)}
+                          </Tag>
+                        ),
+                      },
+                      {
+                        title: "内存",
+                        width: 150,
+                        render: (_, r) => {
+                          const s = r.lastMetrics?.system;
+                          if (!s) return "未上报";
+                          return (
+                            <Space direction="vertical" size={0}>
+                              <Tag color={usageColor(s.mem_percent)}>{usageText(s.mem_percent)}</Tag>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                {formatBytes(s.mem_used_bytes ?? 0)} /{" "}
+                                {formatBytes(s.mem_total_bytes ?? 0)}
+                              </Typography.Text>
+                            </Space>
+                          );
+                        },
+                      },
+                      {
+                        title: "磁盘 /",
+                        width: 150,
+                        render: (_, r) => {
+                          const d = r.lastMetrics?.system?.disk_root;
+                          if (!d) return "未上报";
+                          return (
+                            <Space direction="vertical" size={0}>
+                              <Tag color={usageColor(d.percent)}>{usageText(d.percent)}</Tag>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                {formatBytes(d.used_bytes ?? 0)} / {formatBytes(d.total_bytes ?? 0)}
+                              </Typography.Text>
+                            </Space>
+                          );
+                        },
+                      },
+                      {
+                        title: "磁盘 /var",
+                        width: 150,
+                        render: (_, r) => {
+                          const d = r.lastMetrics?.system?.disk_var;
+                          if (!d) return "-";
+                          return (
+                            <Space direction="vertical" size={0}>
+                              <Tag color={usageColor(d.percent)}>{usageText(d.percent)}</Tag>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                {formatBytes(d.used_bytes ?? 0)} / {formatBytes(d.total_bytes ?? 0)}
+                              </Typography.Text>
+                            </Space>
+                          );
+                        },
+                      },
+                      {
+                        title: "inode",
+                        width: 90,
+                        render: (_, r) => {
+                          const s = r.lastMetrics?.system;
+                          const root = s?.disk_root?.inode_percent;
+                          const varInode = s?.disk_var?.inode_percent;
+                          const maxInode =
+                            root == null && varInode == null
+                              ? null
+                              : Math.max(root ?? -1, varInode ?? -1);
+                          return <Tag color={usageColor(maxInode)}>{usageText(maxInode)}</Tag>;
+                        },
+                      },
+                      {
+                        title: "负载",
+                        width: 90,
+                        render: (_, r) => {
+                          const v = r.lastMetrics?.system?.load1;
+                          return v == null ? "-" : v.toFixed(2);
+                        },
+                      },
+                      {
+                        title: "Agent",
+                        width: 120,
+                        render: (_, r) => (
+                          <Space direction="vertical" size={0}>
+                            <span>{r.agentVersion || "-"}</span>
+                            {agentNeedsUpgrade(r.agentVersion) ? (
+                              <Tag color="orange">需升级</Tag>
+                            ) : null}
+                          </Space>
+                        ),
+                      },
+                      {
+                        title: "操作",
+                        width: 90,
+                        render: (_, r) => (
+                          <Button type="link" onClick={() => void openHealthTrend(r)}>
+                            24h 趋势
+                          </Button>
+                        ),
+                      },
+                    ]}
+                    locale={{ emptyText: "暂无节点" }}
+                  />
+                  <Alert
+                    style={{ marginTop: 12 }}
+                    type="info"
+                    showIcon
+                    message={`Agent 升级（CPU/内存/磁盘指标需要 ${AGENT_HEALTH_MIN_VERSION}+）`}
+                    description={
+                      <div>
+                        <Typography.Paragraph type="secondary" style={{ marginBottom: 6 }}>
+                          在节点服务器执行以下命令后，约 10 秒内即可在列表看到资源数据：
+                        </Typography.Paragraph>
+                        <Typography.Text code copyable>
+                          {AGENT_UPDATE_CMD}
+                        </Typography.Text>
+                      </div>
+                    }
+                  />
+                </Card>
                 <Card
                   title="节点探活（2 分钟内有心跳视为在线）"
                   style={{ marginBottom: 16 }}
@@ -1160,6 +1457,42 @@ export function NodesPage() {
           以下为根据当前节点与线路生成的 VyOS CLI 参考，需在骨干路由器上手工调整证书路径后 commit。
         </Typography.Paragraph>
         <Input.TextArea value={vyosText} rows={18} readOnly style={{ fontFamily: "monospace" }} />
+      </Modal>
+      <Modal
+        title={`资源趋势（24h）— ${healthNode?.name ?? ""} (#${healthNode?.id ?? "-"})`}
+        open={healthNode != null}
+        onCancel={() => setHealthNode(null)}
+        footer={null}
+        width={680}
+      >
+        {healthLoading ? (
+          <Typography.Text type="secondary">加载中…</Typography.Text>
+        ) : (
+          <Space direction="vertical" size={18} style={{ width: "100%" }}>
+            <div>
+              <Typography.Text strong>
+                CPU（当前 {usageText(healthNode?.lastMetrics?.system?.cpu_percent)}）
+              </Typography.Text>
+              <Sparkline values={healthSamples.map((s) => s.cpuPercent)} color="#1677ff" />
+            </div>
+            <div>
+              <Typography.Text strong>
+                内存（当前 {usageText(healthNode?.lastMetrics?.system?.mem_percent)}）
+              </Typography.Text>
+              <Sparkline values={healthSamples.map((s) => s.memPercent)} color="#52c41a" />
+            </div>
+            <div>
+              <Typography.Text strong>
+                磁盘（当前 {usageText(healthNode?.lastMetrics?.system?.disk_root?.percent)}）
+              </Typography.Text>
+              <Sparkline values={healthSamples.map((s) => s.diskPercent)} color="#faad14" />
+            </div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              采样点 {healthSamples.length} 个，数据保留 7 天；升级 Agent 后需积累约 20
+              分钟才会出现趋势。
+            </Typography.Text>
+          </Space>
+        )}
       </Modal>
     </div>
   );

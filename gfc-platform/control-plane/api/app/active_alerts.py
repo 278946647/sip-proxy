@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .models import ClientDevice, Node, SocksProfile
+from .node_health_settings import load_health_thresholds
 from .node_online import node_is_online
 from .node_traffic import (
     TRAFFIC_QUOTA_CRITICAL_PERCENT,
@@ -46,10 +47,103 @@ def _alert_id(
     return abs(hash(key)) % 2_000_000_000
 
 
+def _resource_alert_items(
+    node: Node,
+    system: dict[str, Any],
+    thresholds: dict[str, Any],
+    now: dt.datetime,
+) -> list[dict[str, Any]]:
+    """当前 CPU/内存/磁盘/inode 超过阈值的实时告警（用于告警中心展示）。"""
+
+    def num(value: Any) -> float | None:
+        try:
+            return None if value is None else float(value)
+        except (TypeError, ValueError):
+            return None
+
+    disk_pct: float | None = None
+    inode_pct: float | None = None
+    disk_label: str | None = None
+    for key, default_path in (("disk_root", "/"), ("disk_var", "/var")):
+        disk = system.get(key)
+        if not isinstance(disk, dict):
+            continue
+        pct = num(disk.get("percent"))
+        if pct is not None and (disk_pct is None or pct > disk_pct):
+            disk_pct = pct
+            disk_label = str(disk.get("path") or default_path)
+        inode = num(disk.get("inode_percent"))
+        if inode is not None and (inode_pct is None or inode > inode_pct):
+            inode_pct = inode
+
+    checks = [
+        (
+            "cpu",
+            "CPU",
+            num(system.get("cpu_percent")),
+            int(thresholds["cpu_warn_percent"]),
+            int(thresholds["cpu_critical_percent"]),
+            "",
+        ),
+        (
+            "mem",
+            "内存",
+            num(system.get("mem_percent")),
+            int(thresholds["mem_warn_percent"]),
+            int(thresholds["mem_critical_percent"]),
+            "",
+        ),
+        (
+            "disk",
+            "磁盘",
+            disk_pct,
+            int(thresholds["disk_warn_percent"]),
+            int(thresholds["disk_critical_percent"]),
+            f"（{disk_label}）" if disk_label else "",
+        ),
+        (
+            "inode",
+            "inode",
+            inode_pct,
+            int(thresholds["inode_warn_percent"]),
+            int(thresholds["inode_critical_percent"]),
+            "",
+        ),
+    ]
+
+    items: list[dict[str, Any]] = []
+    for key, label, value, warn, critical, suffix in checks:
+        if value is None:
+            continue
+        if value >= critical:
+            level, threshold = "critical", critical
+        elif value >= warn:
+            level, threshold = "warn", warn
+        else:
+            continue
+        alert_type = f"node_{key}_{level}"
+        items.append(
+            {
+                "id": _alert_id(alert_type, node.id),
+                "node_id": node.id,
+                "line_id": None,
+                "level": level,
+                "type": alert_type,
+                "message": (
+                    f"Node {node.name}(#{node.id}) {label}使用率 {value:.1f}%{suffix} "
+                    f"超过阈值 {threshold}%"
+                ),
+                "created_at": now,
+            }
+        )
+    return items
+
+
 async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
     """Return alerts for faults that exist right now (not historical log)."""
     now = utc_now()
     out: list[dict[str, Any]] = []
+    health_thresholds = await load_health_thresholds(session)
 
     nodes = (await session.execute(select(Node).order_by(Node.id))).scalars().all()
     for node in nodes:
@@ -109,6 +203,10 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
                     "created_at": now,
                 }
             )
+
+        system = metrics.get("system")
+        if isinstance(system, dict) and health_thresholds.get("enabled", True):
+            out.extend(_resource_alert_items(node, system, health_thresholds, now))
 
         traffic = await build_node_traffic_overview(session, node)
         quota_gb = traffic.get("monthly_quota_gb")
