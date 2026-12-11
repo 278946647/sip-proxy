@@ -64,6 +64,11 @@ table inet gfc {{{bypass_block}
     meta mark != 0x00000000 return
     tcp dport 212 return
     ip daddr {{ {OUTPUT_LOCAL} }} return
+    # Loop guard: never dial the node's own public IP / upstream SOCKS hosts on the
+    # local tproxy port. sing-box "direct" hairpinning to it caused an endless
+    # self-loop (16k TIME-WAIT, CPU 200%, 670MB/day log).
+    ip daddr @bypass_ip tcp dport {tproxy_port} drop
+    ip daddr @bypass_ip udp dport {tproxy_port} drop
     ip daddr @bypass_ip return
     meta mark set {LOCAL_EGRESS_MARK}
     ct mark set meta mark

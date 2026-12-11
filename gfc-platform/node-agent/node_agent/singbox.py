@@ -114,6 +114,8 @@ def _collect_bypass_cidrs(
 def _prepend_bypass_rules(
     route_rules: list[dict[str, Any]],
     bypass_cidrs: list[str],
+    *,
+    tproxy_port: int | None = None,
 ) -> None:
     if not bypass_cidrs:
         return
@@ -121,6 +123,14 @@ def _prepend_bypass_rules(
         0,
         {"ip_cidr": bypass_cidrs, "outbound": "direct"},
     )
+    if tproxy_port:
+        # Loop guard: traffic destined to the node's own public IP on the local
+        # tproxy port must be rejected, otherwise "direct" hairpins back into
+        # tproxy-in and self-loops (see nft_render.py output chain guard).
+        route_rules.insert(
+            0,
+            {"ip_cidr": bypass_cidrs, "port": [int(tproxy_port)], "action": "reject"},
+        )
 
 
 def _vless_auth_user_route(
@@ -329,7 +339,11 @@ def render_singbox_config(
         # Hijack DNS from TPROXY instead of SOCKS UDP ASSOCIATE (often unsupported).
         route_rules.insert(1, {"protocol": "dns", "action": "hijack-dns"})
 
-    _prepend_bypass_rules(route_rules, _collect_bypass_cidrs(dataplane, client_ingress))
+    _prepend_bypass_rules(
+        route_rules,
+        _collect_bypass_cidrs(dataplane, client_ingress),
+        tproxy_port=tproxy_port,
+    )
 
     route_block: dict[str, Any] = {
         "rules": route_rules,
@@ -339,7 +353,7 @@ def render_singbox_config(
     }
 
     cfg: dict[str, Any] = {
-        "log": {"level": "info"},
+        "log": {"level": "warn"},
         "inbounds": [
             {
                 "type": "tproxy",
@@ -470,10 +484,14 @@ def _render_client_ingress_only(
         )
         route_rules.insert(0, {"inbound": "tproxy-in", "action": "sniff"})
 
-    _prepend_bypass_rules(route_rules, _collect_bypass_cidrs(dataplane, client_ingress))
+    _prepend_bypass_rules(
+        route_rules,
+        _collect_bypass_cidrs(dataplane, client_ingress),
+        tproxy_port=tproxy_port,
+    )
 
     cfg: dict[str, Any] = {
-        "log": {"level": "info"},
+        "log": {"level": "warn"},
         "inbounds": inbounds,
         "outbounds": outbounds,
         "route": _client_ingress_route_block(route_rules),

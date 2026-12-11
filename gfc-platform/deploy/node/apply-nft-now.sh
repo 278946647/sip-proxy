@@ -45,6 +45,8 @@ table inet gfc {
     meta mark != 0x00000000 return
     tcp dport 212 return
     ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/8 } return
+    ip daddr @bypass_ip tcp dport ${PORT} drop
+    ip daddr @bypass_ip udp dport ${PORT} drop
     ip daddr @bypass_ip return
     meta mark set 0x00000001
     ct mark set meta mark
@@ -57,7 +59,7 @@ fi
 ip rule del fwmark 0x1 lookup 100 2>/dev/null || true
 ip rule add fwmark 0x100 lookup 100 2>/dev/null || true
 ip route replace local 0.0.0.0/0 dev lo table 100 2>/dev/null || true
-ip rule add fwmark 0x1 lookup 1 2>/dev/null || true
+ip rule show 2>/dev/null | grep -q 'fwmark 0x1 lookup 1' || ip rule add fwmark 0x1 lookup 1 2>/dev/null || true
 ip route replace default dev "$WAN_IFACE" table 1 2>/dev/null || true
 echo "OK nft gfc table tproxy=${TPROXY_IFACE} wan=${WAN_IFACE} -> :${PORT}"
 nft list table inet gfc

@@ -40,7 +40,11 @@ if [[ -n "${GFC_TPROXY_IFACE:-}" ]] && command -v ip >/dev/null 2>&1; then
     WAN_IF="$(ip -4 route show default 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") print $(i+1)}' | head -1)"
   fi
   if [[ -n "$WAN_IF" ]]; then
-    ip rule add fwmark 0x1 lookup 1 2>/dev/null || true
+    # Idempotent: an unconditional add duplicates the rule on every restart
+    # (152k restarts left 7 stale fwmark 0x1 rules behind on hk-node-5).
+    if ! ip rule show 2>/dev/null | grep -q 'fwmark 0x1 lookup 1'; then
+      ip rule add fwmark 0x1 lookup 1 2>/dev/null || true
+    fi
     ip route replace default dev "$WAN_IF" table 1 2>/dev/null || true
   fi
 fi
