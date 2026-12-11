@@ -167,6 +167,9 @@ class SocksProfileOut(BaseModel):
     remark: str | None = None
     address_display: str = ""
     is_healthy: bool = True
+    last_probe_at: dt.datetime | None = None
+    last_probe_ms: int | None = None
+    last_exit_ip: str | None = None
     line_binding_count: int = 0
     created_at: dt.datetime | None = None
 

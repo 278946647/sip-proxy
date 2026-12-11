@@ -269,6 +269,9 @@ export type SocksProfile = {
   remark: string | null;
   addressDisplay: string;
   isHealthy: boolean;
+  lastProbeAt: string | null;
+  lastProbeMs: number | null;
+  lastExitIp: string | null;
   lineBindingCount: number;
   createdAt: string | null;
 };
@@ -581,6 +584,9 @@ export function mapSocks(raw: Record<string, unknown>): SocksProfile {
     remark: raw.remark as string | null,
     addressDisplay: (raw.address_display as string) || "",
     isHealthy: raw.is_healthy as boolean,
+    lastProbeAt: (raw.last_probe_at as string | null) ?? null,
+    lastProbeMs: (raw.last_probe_ms as number | null) ?? null,
+    lastExitIp: (raw.last_exit_ip as string | null) ?? null,
     lineBindingCount: (raw.line_binding_count as number) ?? 0,
     createdAt: raw.created_at as string | null,
   };

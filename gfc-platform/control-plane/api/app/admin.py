@@ -383,6 +383,9 @@ def _socks_to_out(sp: SocksProfile, *, line_binding_count: int = 0) -> SocksProf
         remark=sp.remark,
         address_display=format_socks_address(sp.host, sp.port, sp.username, sp.password),
         is_healthy=sp.is_healthy,
+        last_probe_at=sp.last_probe_at,
+        last_probe_ms=sp.last_probe_ms,
+        last_exit_ip=sp.last_exit_ip,
         line_binding_count=line_binding_count,
         created_at=sp.created_at,
     )
@@ -1496,6 +1499,57 @@ async def update_socks(
     return _socks_to_out(sp)
 
 
+@router.post("/socks/probe-all", dependencies=[Depends(require_action("write_safe"))])
+async def probe_all_socks(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    rows = (
+        await session.execute(select(SocksProfile).order_by(SocksProfile.id.asc()))
+    ).scalars().all()
+    if not rows:
+        return {"total": 0, "online": 0, "offline": 0, "results": []}
+    probes = await asyncio.gather(
+        *[
+            asyncio.to_thread(
+                probe_socks,
+                sp.host,
+                sp.port,
+                sp.username,
+                sp.password,
+                probe_url=settings.socks_probe_url,
+                timeout_seconds=settings.socks_probe_timeout_seconds,
+            )
+            for sp in rows
+        ]
+    )
+    now = utc_now()
+    results: list[dict[str, Any]] = []
+    online = 0
+    for sp, (ok, detail, exit_ip, latency_ms) in zip(rows, probes):
+        sp.is_healthy = ok
+        sp.last_probe_at = now
+        sp.last_probe_ms = latency_ms
+        sp.last_exit_ip = exit_ip
+        session.add(sp)
+        if ok:
+            online += 1
+        results.append(
+            {
+                "id": sp.id,
+                "name": sp.name,
+                "ok": ok,
+                "detail": detail,
+                "exit_ip": exit_ip,
+                "latency_ms": latency_ms,
+            }
+        )
+    await session.commit()
+    return {
+        "total": len(rows),
+        "online": online,
+        "offline": len(rows) - online,
+        "results": results,
+    }
+
+
 @router.post("/socks/{socks_id}/probe", dependencies=[Depends(require_action("write_safe"))])
 async def probe_socks_profile(
     socks_id: int,
@@ -1504,7 +1558,7 @@ async def probe_socks_profile(
     sp = await session.get(SocksProfile, socks_id)
     if not sp:
         raise HTTPException(404, "socks not found")
-    ok, detail = await asyncio.to_thread(
+    ok, detail, exit_ip, latency_ms = await asyncio.to_thread(
         probe_socks,
         sp.host,
         sp.port,
@@ -1514,9 +1568,18 @@ async def probe_socks_profile(
         timeout_seconds=settings.socks_probe_timeout_seconds,
     )
     sp.is_healthy = ok
+    sp.last_probe_at = utc_now()
+    sp.last_probe_ms = latency_ms
+    sp.last_exit_ip = exit_ip
     session.add(sp)
     await session.commit()
-    return {"ok": ok, "detail": detail, "profile": _socks_to_out(sp).model_dump()}
+    return {
+        "ok": ok,
+        "detail": detail,
+        "exit_ip": exit_ip,
+        "latency_ms": latency_ms,
+        "profile": _socks_to_out(sp).model_dump(),
+    }
 
 
 @router.delete("/socks/{socks_id}", dependencies=[Depends(require_action("delete"))])

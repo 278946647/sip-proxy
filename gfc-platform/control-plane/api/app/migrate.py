@@ -76,6 +76,9 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "channel": "ALTER TABLE socks_profiles ADD COLUMN channel VARCHAR(128)",
         "is_healthy": "ALTER TABLE socks_profiles ADD COLUMN is_healthy BOOLEAN DEFAULT 1",
         "created_at": "ALTER TABLE socks_profiles ADD COLUMN created_at DATETIME",
+        "last_probe_at": "ALTER TABLE socks_profiles ADD COLUMN last_probe_at DATETIME",
+        "last_probe_ms": "ALTER TABLE socks_profiles ADD COLUMN last_probe_ms INTEGER",
+        "last_exit_ip": "ALTER TABLE socks_profiles ADD COLUMN last_exit_ip VARCHAR(64)",
     }
     alert_cols = {
         "line_id": "ALTER TABLE alert_events ADD COLUMN line_id INTEGER",

@@ -100,6 +100,11 @@ class SocksProfile(Base):
     channel: Mapped[str | None] = mapped_column(String(128), nullable=True)
     remark: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_healthy: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_probe_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_probe_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_exit_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
     )
