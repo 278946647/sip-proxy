@@ -60,8 +60,8 @@ export function MainLayout() {
   };
 
   return (
-    <Layout style={{ minHeight: "100vh" }}>
-      <Sider width={220} theme="dark">
+    <Layout style={{ height: "100vh", overflow: "hidden" }}>
+      <Sider width={220} theme="dark" style={{ height: "100vh", overflowY: "auto" }}>
         <div className="gfc-logo">
           <GlobalOutlined style={{ marginRight: 8 }} />
           GFC管理平台
@@ -74,7 +74,14 @@ export function MainLayout() {
           onClick={({ key }) => nav(key)}
         />
       </Sider>
-      <Layout>
+      <Layout
+        style={{
+          height: "100vh",
+          display: "flex",
+          flexDirection: "column",
+          minWidth: 0,
+        }}
+      >
         <Header
           style={{
             background: token.colorBgContainer,
@@ -83,6 +90,7 @@ export function MainLayout() {
             alignItems: "center",
             justifyContent: "flex-end",
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
+            flex: "0 0 auto",
           }}
         >
           <Button
@@ -117,7 +125,7 @@ export function MainLayout() {
             </Space>
           </Dropdown>
         </Header>
-        <Content style={{ margin: 24, minHeight: 280 }}>
+        <Content style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 24 }}>
           <Outlet />
         </Content>
       </Layout>
