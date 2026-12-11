@@ -1,4 +1,4 @@
-import { MailOutlined, SafetyOutlined, CloudUploadOutlined, RightOutlined } from "@ant-design/icons";
+import { MailOutlined, SafetyOutlined, CloudUploadOutlined, RightOutlined, BranchesOutlined } from "@ant-design/icons";
 import { Card, Col, Row, Typography, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
 import { getUser } from "../api/auth";
@@ -31,9 +31,16 @@ const ITEMS: HubItem[] = [
   {
     key: "artifacts",
     title: "升级制品",
-    desc: "上传 GFC 客户端 runtime 包（tar.gz），供设备详情页单设备下发 OTA。",
+    desc: "上传 runtime 包与整机固件镜像，按通道维护版本与底包要求。",
     path: "/settings/artifacts",
     icon: <CloudUploadOutlined style={{ fontSize: 22 }} />,
+  },
+  {
+    key: "upgrade",
+    title: "固件与版本",
+    desc: "版本矩阵、依赖桥接与升级路径推演：判断能否直接 OTA 或需先刷底包。",
+    path: "/settings/upgrade",
+    icon: <BranchesOutlined style={{ fontSize: 22 }} />,
   },
 ];
 

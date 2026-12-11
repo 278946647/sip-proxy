@@ -284,6 +284,7 @@ func (s *Server) buildRouter(mode string) *gin.Engine {
 
 		v1.GET("/upgrade/status", s.getUpgradeStatus)
 		v1.GET("/upgrade/artifacts", s.listUpgradeArtifacts)
+		v1.GET("/upgrade/plan", s.getUpgradePlan)
 		v1.POST("/upgrade/check", s.checkUpgrade)
 		v1.POST("/upgrade/apply-remote", s.applyRemoteUpgrade)
 		v1.POST("/upgrade/apply-local", s.applyLocalUpgrade)
@@ -1404,6 +1405,8 @@ func (s *Server) getUpgradeStatus(c *gin.Context) {
 	latest, avail, checked, _ := upgrade.CachedPlatform()
 	out := map[string]any{
 		"current":          upgrade.LocalVersion(),
+		"base_version":     upgrade.BaseVersion(),
+		"board_model":      upgrade.BoardModel(),
 		"latest":           latest,
 		"platform_latest":  latest,
 		"update_available": avail,
@@ -1441,8 +1444,21 @@ func (s *Server) listUpgradeArtifacts(c *gin.Context) {
 	})
 }
 
-func (s *Server) checkUpgrade(c *gin.Context) {
-	var body struct {
+func (s *Server) getUpgradePlan(c *gin.Context) {
+	client, err := s.controlPlaneClient()
+	if err != nil {
+		s.fail(c, 400, err.Error())
+		return
+	}
+	plan, err := client.UpgradePlan(c.Query("target_version"))
+	if err != nil {
+		s.fail(c, 502, err.Error())
+		return
+	}
+	s.ok(c, plan)
+}
+
+func (s *Server) checkUpgrade(c *gin.Context) {	var body struct {
 		ManifestURL string `json:"manifest_url"`
 	}
 	_ = c.BindJSON(&body)

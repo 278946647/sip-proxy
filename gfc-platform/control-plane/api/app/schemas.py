@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -494,6 +494,9 @@ class ClientHeartbeatRequest(BaseModel):
     metrics: dict[str, Any] | None = None
     device_name: str | None = Field(default=None, max_length=128)
     agent_version: str | None = None
+    base_version: str | None = Field(default=None, max_length=64)
+    board_model: str | None = Field(default=None, max_length=64)
+    arch: str | None = Field(default=None, max_length=16)
     reverse_ssh_port: int | None = None
     reverse_http_port: int | None = None
     ssh_public_key: str | None = None
@@ -586,8 +589,14 @@ class ClientDeviceListItem(BaseModel):
     line_enabled: bool | None = None
     last_seen_at: dt.datetime | None
     agent_version: str | None
+    base_version: str | None = None
+    board_model: str | None = None
+    device_arch: str | None = None
+    recommended_version: str | None = None
     created_at: dt.datetime
     subscribed_object_group_ids: list[int] | None = None
+    # 所属设备分组 id（多对多）；平台组织维度，不下发盒子。
+    group_ids: list[int] = Field(default_factory=list)
 
 
 class ClientDeviceDetailOut(ClientDeviceListItem):
@@ -640,6 +649,61 @@ class ClientDeviceTombstonePurgeIn(BaseModel):
     confirm: bool = False
 
 
+class ClientDeviceGroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=512)
+    color: str | None = Field(default=None, pattern="^#[0-9a-fA-F]{6}$")
+
+
+class ClientDeviceGroupUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=512)
+    color: str | None = Field(default=None, pattern="^#[0-9a-fA-F]{6}$")
+
+
+class ClientDeviceGroupOut(BaseModel):
+    id: int
+    name: str
+    description: str | None = None
+    color: str | None = None
+    member_count: int = 0
+    online_count: int = 0
+    offline_count: int = 0
+    degraded_count: int = 0
+    suspended_count: int = 0
+    routing_counts: dict[str, int] = Field(default_factory=dict)
+    version_counts: dict[str, int] = Field(default_factory=dict)
+    created_by: str | None = None
+    created_at: dt.datetime | None = None
+    updated_at: dt.datetime | None = None
+
+
+class ClientDeviceGroupDetailOut(ClientDeviceGroupOut):
+    items: list[ClientDeviceListItem] = Field(default_factory=list)
+
+
+class ClientDeviceGroupMembersIn(BaseModel):
+    device_ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class ClientDeviceBatchIn(BaseModel):
+    device_ids: list[int] = Field(min_length=1, max_length=500)
+    # 三档代理模式：split 规则分流 / global 全局代理 / direct 直连
+    routing_scheme: str | None = Field(default=None, pattern="^(split|global|direct)$")
+    object_group_ids: list[int] | None = None
+    object_group_mode: Literal["append", "remove", "replace"] = "append"
+
+
+class ClientDeviceBatchResult(BaseModel):
+    ok: bool = True
+    updated: int = 0
+    unchanged: int = 0
+    missing: list[int] = Field(default_factory=list)
+    routing_scheme: str | None = None
+    object_group_mode: str | None = None
+    message: str = ""
+
+
 class RuntimeArtifactOut(BaseModel):
     id: int
     version: str
@@ -647,6 +711,11 @@ class RuntimeArtifactOut(BaseModel):
     filename: str
     sha256: str
     size_bytes: int
+    kind: str = "runtime"
+    product_version: str | None = None
+    release_tag: str | None = None
+    channel: str = "stable"
+    requires_base: str | None = None
     notes: str | None = None
     is_enabled: bool = True
     created_by: str = "admin"
@@ -663,6 +732,60 @@ class RuntimeArtifactMetaOut(BaseModel):
 class RuntimeArtifactUpdateIn(BaseModel):
     notes: str | None = None
     is_enabled: bool | None = None
+    kind: str | None = Field(default=None, pattern="^(runtime|firmware|base)$")
+    product_version: str | None = None
+    release_tag: str | None = None
+    channel: str | None = Field(default=None, pattern="^(stable|beta|lab)$")
+    requires_base: str | None = None
+
+
+class VersionReleaseOut(BaseModel):
+    id: int
+    version: str
+    status: str
+    git_tag: str | None = None
+    released: str | None = None
+    components: dict[str, Any] = Field(default_factory=dict)
+    floors: dict[str, Any] = Field(default_factory=dict)
+    upgrade_path: dict[str, Any] = Field(default_factory=dict)
+    channels: dict[str, Any] = Field(default_factory=dict)
+    requires_base: str | None = None
+    is_recommended: bool = False
+    source: str = "imported"
+    notes: str | None = None
+    updated_at: dt.datetime | None = None
+    updated_by: str | None = None
+
+
+class VersionReleaseUpdateIn(BaseModel):
+    status: str | None = Field(default=None, pattern="^(current|supported|planned|eol)$")
+    channels: dict[str, Any] | None = None
+    requires_base: str | None = None
+    is_recommended: bool | None = None
+    notes: str | None = None
+
+
+class UpgradePlanStepOut(BaseModel):
+    from_version: str
+    to_version: str
+    # ota = 可直接运行时升级；firmware = 必须刷固件/底包；manual = 缺制品需人工
+    mode: str
+    artifact_id: int | None = None
+    requires_base: bool = False
+    firmware_artifact_id: int | None = None
+    firmware_download_path: str | None = None
+    reason: str | None = None
+
+
+class UpgradePlanOut(BaseModel):
+    from_version: str
+    to_version: str
+    allowed: bool
+    reason: str | None = None
+    steps: list[UpgradePlanStepOut] = Field(default_factory=list)
+    firmware_required: bool = False
+    base_version: str | None = None
+    arch: str | None = None
 
 
 class ClientDeviceUpgradeIn(BaseModel):

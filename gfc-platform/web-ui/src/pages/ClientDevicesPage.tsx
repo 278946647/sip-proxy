@@ -4,6 +4,7 @@ import {
   Dropdown,
   Input,
   Modal,
+  Select,
   Space,
   Table,
   Tabs,
@@ -24,8 +25,10 @@ import { confirmHardRetire } from "../utils/dangerousConfirm";
 import {
   lineBindingLabel,
   mapClientDevice,
+  mapDeviceGroup,
   mapLineItem,
   type ClientDeviceListItem,
+  type DeviceGroup,
   type LineListItem,
 } from "../types";
 import { getUser } from "../api/auth";
@@ -48,6 +51,7 @@ const COLUMN_STORAGE_KEY = "gfc_client_devices_visible_columns";
 // 可勾选的列（顺序即展示顺序）
 const COLUMN_OPTIONS = [
   { key: "name", label: "设备名称" },
+  { key: "group", label: "设备分组" },
   { key: "management", label: "管控状态" },
   { key: "service", label: "业务状态" },
   { key: "line", label: "关联线路" },
@@ -57,7 +61,15 @@ const COLUMN_OPTIONS = [
   { key: "actions", label: "操作" },
 ] as const;
 
-const DEFAULT_VISIBLE_COLUMNS = ["name", "management", "service", "line", "lastSeen", "actions"];
+const DEFAULT_VISIBLE_COLUMNS = [
+  "name",
+  "group",
+  "management",
+  "service",
+  "line",
+  "lastSeen",
+  "actions",
+];
 
 function loadVisibleColumns(): string[] {
   try {
@@ -164,6 +176,8 @@ export function ClientDevicesPage() {
   const nav = useNavigate();
   const [items, setItems] = useState<ClientDeviceListItem[]>([]);
   const [lines, setLines] = useState<LineListItem[]>([]);
+  const [groups, setGroups] = useState<DeviceGroup[]>([]);
+  const [groupFilter, setGroupFilter] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [lastRefresh, setLastRefresh] = useState(nowDisplay());
   const [activeTab, setActiveTab] = useState<DeviceTab>("all");
@@ -202,6 +216,8 @@ export function ClientDevicesPage() {
         "/admin/lines?page_size=200"
       );
       setLines(lineRes.items.map(mapLineItem));
+      const groupRes = await apiGet<Record<string, unknown>[]>("/admin/device-groups");
+      setGroups(groupRes.map(mapDeviceGroup));
       setLastRefresh(nowDisplay());
     } catch (e) {
       message.error(String(e));
@@ -282,17 +298,36 @@ export function ClientDevicesPage() {
     return () => window.clearInterval(timer);
   }, [load]);
 
+  const scopedItems = useMemo(
+    () =>
+      groupFilter == null
+        ? items
+        : items.filter((item) => item.groupIds.includes(groupFilter)),
+    [items, groupFilter]
+  );
+
   const counts = useMemo(() => {
-    const attention = items.filter((i) => matchesTab(i, "attention")).length;
-    const active = items.filter((i) => matchesTab(i, "active")).length;
-    const suspended = items.filter((i) => matchesTab(i, "suspended")).length;
-    return { attention, active, suspended, all: items.length };
-  }, [items]);
+    const attention = scopedItems.filter((i) => matchesTab(i, "attention")).length;
+    const active = scopedItems.filter((i) => matchesTab(i, "active")).length;
+    const suspended = scopedItems.filter((i) => matchesTab(i, "suspended")).length;
+    return { attention, active, suspended, all: scopedItems.length };
+  }, [scopedItems]);
 
   const visibleItems = useMemo(
-    () => items.filter((item) => matchesTab(item, activeTab)),
-    [items, activeTab]
+    () => scopedItems.filter((item) => matchesTab(item, activeTab)),
+    [scopedItems, activeTab]
   );
+
+  const groupById = useMemo(
+    () => new Map<number, DeviceGroup>(groups.map((g) => [g.id, g])),
+    [groups]
+  );
+
+  useEffect(() => {
+    if (groupFilter != null && groups.length && !groups.some((g) => g.id === groupFilter)) {
+      setGroupFilter(null);
+    }
+  }, [groups, groupFilter]);
 
   const deleteRow = async (row: ClientDeviceListItem) => {
     try {
@@ -356,6 +391,27 @@ export function ClientDevicesPage() {
           <Typography.Text strong>{row.name}</Typography.Text>
         </Link>
       ),
+    },
+    {
+      key: "group",
+      title: "设备分组",
+      render: (_, row) => {
+        const names = row.groupIds
+          .map((id) => groupById.get(id)?.name)
+          .filter((name): name is string => Boolean(name));
+        if (!names.length) {
+          return <Typography.Text type="secondary">—</Typography.Text>;
+        }
+        return (
+          <Space wrap size={4}>
+            {names.map((name) => (
+              <Tag key={name} color="geekblue">
+                {name}
+              </Tag>
+            ))}
+          </Space>
+        );
+      },
     },
     {
       key: "management",
@@ -490,7 +546,8 @@ export function ClientDevicesPage() {
       />
 
       <div style={{ marginBottom: 12, color: "#64748b", fontSize: 13 }}>
-        上次刷新：{lastRefresh.format("HH:mm:ss")} | 共 {items.length} 台设备
+        上次刷新：{lastRefresh.format("HH:mm:ss")} | 共 {scopedItems.length} 台设备
+        {groupFilter != null ? "（已按分组筛选）" : ""}
       </div>
 
       <Tabs
@@ -519,6 +576,14 @@ export function ClientDevicesPage() {
             style={{ width: 280 }}
             value={queryDraft}
             onChange={(e) => setQueryDraft(e.target.value)}
+          />
+          <Select
+            allowClear
+            placeholder="全部分组"
+            style={{ width: 200 }}
+            value={groupFilter ?? undefined}
+            onChange={(value) => setGroupFilter(value ?? null)}
+            options={groups.map((g) => ({ value: g.id, label: g.name }))}
           />
         </Space>
       </div>

@@ -45,6 +45,7 @@ from .schemas import (
     ReverseSSHCommandOut,
     ReverseSSHPortsOut,
     RuntimeArtifactOut,
+    UpgradePlanOut,
 )
 from .reverse_ssh import (
     build_reverse_ssh_command,
@@ -371,6 +372,12 @@ async def client_heartbeat(
 
     if body.agent_version:
         device.agent_version = body.agent_version
+    if body.base_version:
+        device.base_version = body.base_version.strip()[:64]
+    if body.board_model:
+        device.board_model = body.board_model.strip()[:64]
+    if body.arch:
+        device.device_arch = body.arch.strip().lower()[:16]
     if body.proxy_mode:
         device.proxy_mode = body.proxy_mode
 
@@ -420,8 +427,17 @@ async def client_heartbeat(
                     },
                     ensure_ascii=False,
                 )
-                if ack_status in ("ok", "applied", "success") and pending.get("version"):
-                    device.agent_version = str(pending.get("version"))
+                # 版本以盒子心跳上报为准（读 /gfc-client/app/VERSION），
+                # 不再用目标版本乐观覆盖，避免平台显示与设备实际不一致。
+                plan_target = str(pending.get("planTarget") or "").strip()
+                if plan_target and ack_status in ("ok", "applied", "success"):
+                    from .upgrade_center import norm_version, queue_plan_step
+
+                    if norm_version(device.agent_version) != norm_version(
+                        str(pending.get("version") or "")
+                    ):
+                        # 仅当版本真的前进后续跑，旧 agent 版本不变时不死循环。
+                        await queue_plan_step(session, device, plan_target)
 
     if body.metrics is not None:
         device.last_metrics_json = json.dumps(body.metrics, ensure_ascii=False)
@@ -488,6 +504,9 @@ async def list_client_artifacts(
     stmt = (
         select(RuntimeArtifact)
         .where(RuntimeArtifact.is_enabled.is_(True))
+        .where(
+            (RuntimeArtifact.kind.is_(None)) | (RuntimeArtifact.kind == "runtime")
+        )
         .order_by(RuntimeArtifact.id.desc())
     )
     if arch:
@@ -511,7 +530,20 @@ async def download_client_artifact(
     path = artifacts_root() / row.storage_name
     if not path.is_file():
         raise HTTPException(404, "artifact file missing on disk")
-    return FileResponse(path, filename=row.filename, media_type="application/gzip")
+    return FileResponse(path, filename=row.filename, media_type="application/octet-stream")
+
+
+@router.get("/me/upgrade-plan", response_model=UpgradePlanOut)
+async def client_upgrade_plan(
+    target_version: str | None = Query(None),
+    session: AsyncSession = Depends(get_session),
+    authorization: str | None = Header(default=None),
+) -> UpgradePlanOut:
+    """盒子检查更新：平台按版本矩阵 + 设备底包/架构推演升级路径。"""
+    device = await _auth_client(session, authorization)
+    from .upgrade_center import plan_for_device
+
+    return await plan_for_device(session, device, target_version)
 
 
 @router.patch("/me/runtime")

@@ -178,7 +178,7 @@ func (r *Runner) tick() {
 		}
 		mac := metrics.MACAddress()
 		deviceID := metrics.DeviceIDFromMAC(mac)
-		st, err := client.Activate(code, r.cfg.DeviceName, mac, deviceID, r.cfg.ProxyMode, config.Version)
+		st, err := client.Activate(code, r.cfg.DeviceName, mac, deviceID, r.cfg.ProxyMode, upgrade.LocalVersion())
 		if err != nil {
 			fmt.Printf("activate error: %v\n", err)
 			r.writeIdle("激活失败: "+err.Error())
@@ -232,7 +232,7 @@ func (r *Runner) tick() {
 	_ = metrics.WriteStatus(r.cfg.Paths.StatusFile, m, device)
 
 	pubKey, _ := r.revSSH.EnsureKeypair()
-	hb, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, pubKey, nil, proxymode.CommittedMode(r.cfg), config.Version, nil)
+	hb, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, pubKey, nil, proxymode.CommittedMode(r.cfg), upgrade.LocalVersion(), upgrade.BaseVersion(), upgrade.BoardModel(), upgrade.RuntimeArch(), nil)
 	r.pendingReverseSSH = false
 	if err != nil {
 		fmt.Printf("heartbeat: %v\n", err)
@@ -269,7 +269,7 @@ func (r *Runner) tick() {
 		if active {
 			status["active"] = true
 		}
-		if _, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, "", status, proxymode.CommittedMode(r.cfg), config.Version, deviceCmdAck); err != nil {
+		if _, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, "", status, proxymode.CommittedMode(r.cfg), upgrade.LocalVersion(), upgrade.BaseVersion(), upgrade.BoardModel(), upgrade.RuntimeArch(), deviceCmdAck); err != nil {
 			fmt.Printf("heartbeat status: %v\n", err)
 		}
 		// 仅在状态变化时打印，避免默认关闭状态下每 3 秒刷一条日志。

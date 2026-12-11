@@ -284,7 +284,7 @@ export function LinesPage() {
             key: "name",
             title: "线路",
             dataIndex: "name",
-            render: (name: string, r) => (
+            render: (name: string, r: LineListItem) => (
               <Space direction="vertical" size={0}>
                 <Link to={`/lines/${r.id}`}>
                   <Typography.Text strong>{name || r.tid}</Typography.Text>
@@ -317,7 +317,7 @@ export function LinesPage() {
             key: "transport",
             title: "传输",
             dataIndex: "transport",
-            render: (t: string, r) => (
+            render: (t: string, r: LineListItem) => (
               <Space size={4}>
                 <Tag color={t === "awg" ? "geekblue" : "default"}>
                   {t === "awg" ? "AWG" : "Reality"}
@@ -334,7 +334,7 @@ export function LinesPage() {
             key: "clientDeviceName",
             title: "客户端",
             dataIndex: "clientDeviceName",
-            render: (name: string | null, r) =>
+            render: (name: string | null, r: LineListItem) =>
               r.clientDeviceId ? (
                 <Link to={`/client-devices/${r.clientDeviceId}`}>{name || `#${r.clientDeviceId}`}</Link>
               ) : (
@@ -364,7 +364,7 @@ export function LinesPage() {
             key: "isEnabled",
             title: "启用",
             dataIndex: "isEnabled",
-            render: (v: boolean, r) => (
+            render: (v: boolean, r: LineListItem) => (
               <Switch
                 checked={v}
                 size="small"
@@ -392,7 +392,7 @@ export function LinesPage() {
             key: "operation",
             title: "操作",
             width: 64,
-            render: (_, r) => (
+            render: (_: unknown, r: LineListItem) => (
               <Button
                 type="link"
                 icon={<EyeOutlined />}

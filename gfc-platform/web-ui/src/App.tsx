@@ -6,6 +6,7 @@ import { RequirePasswordChange } from "./components/RequirePasswordChange";
 import { MainLayout } from "./layout/MainLayout";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ClientDevicesPage } from "./pages/ClientDevicesPage";
+import { DeviceGroupsPage } from "./pages/DeviceGroupsPage";
 import { ClientDeviceDetailPage } from "./pages/ClientDeviceDetailPage";
 import { ClientWebSSHPage } from "./pages/ClientWebSSHPage";
 import { LineDetailPage } from "./pages/LineDetailPage";
@@ -23,6 +24,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { SettingsSecurityPage } from "./pages/SettingsSecurityPage";
 import { SettingsEmailPage } from "./pages/SettingsEmailPage";
 import { SettingsArtifactsPage } from "./pages/SettingsArtifactsPage";
+import { UpgradeCenterPage } from "./pages/UpgradeCenterPage";
 import { getToken } from "./api/auth";
 import "antd/dist/reset.css";
 import "./styles/global.css";
@@ -52,6 +54,7 @@ export function App() {
               <Route path="lines/:id" element={<LineDetailPage />} />
               <Route path="client-devices" element={<ClientDevicesPage />} />
               <Route path="client-devices/:id" element={<ClientDeviceDetailPage />} />
+              <Route path="device-groups" element={<DeviceGroupsPage />} />
               <Route path="traffic" element={<TrafficPage />} />
               <Route path="health" element={<Navigate to="/nodes" replace />} />
               <Route path="proxies" element={<ProxiesPage />} />
@@ -61,6 +64,7 @@ export function App() {
               <Route path="settings/security" element={<SettingsSecurityPage />} />
               <Route path="settings/email" element={<SettingsEmailPage />} />
               <Route path="settings/artifacts" element={<SettingsArtifactsPage />} />
+              <Route path="settings/upgrade" element={<UpgradeCenterPage />} />
               <Route path="logs" element={<LogsPage />} />
               <Route path="help" element={<HelpPage />} />
               <Route path="*" element={<Navigate to="/lines" replace />} />

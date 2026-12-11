@@ -133,6 +133,25 @@ def _migrate_sync(sync_conn: Connection) -> None:
             if col not in existing:
                 sync_conn.execute(text(sql))
 
+    artifact_cols = {
+        "kind": "ALTER TABLE runtime_artifacts ADD COLUMN kind VARCHAR(16) DEFAULT 'runtime'",
+        "product_version": (
+            "ALTER TABLE runtime_artifacts ADD COLUMN product_version VARCHAR(32)"
+        ),
+        "release_tag": "ALTER TABLE runtime_artifacts ADD COLUMN release_tag VARCHAR(32)",
+        "channel": (
+            "ALTER TABLE runtime_artifacts ADD COLUMN channel VARCHAR(16) DEFAULT 'stable'"
+        ),
+        "requires_base": (
+            "ALTER TABLE runtime_artifacts ADD COLUMN requires_base VARCHAR(64)"
+        ),
+    }
+    if _table_exists(sync_conn, "runtime_artifacts"):
+        existing = _cols(sync_conn, "runtime_artifacts")
+        for col, sql in artifact_cols.items():
+            if col not in existing:
+                sync_conn.execute(text(sql))
+
     # P3: 移除 hy2 / 直播目录能力，清理遗留表与字段（数据已备份为 JSON）。
     for table in (
         "live_resolve_results",
@@ -190,6 +209,15 @@ def _migrate_sync(sync_conn: Connection) -> None:
         ),
         "egress_drift_since": (
             "ALTER TABLE client_devices ADD COLUMN egress_drift_since DATETIME"
+        ),
+        "base_version": (
+            "ALTER TABLE client_devices ADD COLUMN base_version VARCHAR(64)"
+        ),
+        "board_model": (
+            "ALTER TABLE client_devices ADD COLUMN board_model VARCHAR(64)"
+        ),
+        "device_arch": (
+            "ALTER TABLE client_devices ADD COLUMN device_arch VARCHAR(16)"
         ),
     }
     if _table_exists(sync_conn, "client_devices"):
@@ -455,6 +483,55 @@ def _migrate_sync(sync_conn: Connection) -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS idx_object_groups_enabled "
                 "ON object_groups(is_enabled)"
+            )
+        )
+
+
+    # --- ClientDeviceGroup (平台侧设备分组，多对多) ---
+    if not _table_exists(sync_conn, "client_device_groups"):
+        sync_conn.execute(
+            text(
+                """
+                CREATE TABLE client_device_groups (
+                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    name VARCHAR(64) NOT NULL UNIQUE,
+                    description VARCHAR(512),
+                    color VARCHAR(16),
+                    created_by VARCHAR(64),
+                    created_at DATETIME,
+                    updated_at DATETIME
+                )
+                """
+            )
+        )
+
+    if not _table_exists(sync_conn, "client_device_group_members"):
+        sync_conn.execute(
+            text(
+                """
+                CREATE TABLE client_device_group_members (
+                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    group_id INTEGER NOT NULL,
+                    device_id INTEGER NOT NULL,
+                    added_by VARCHAR(64),
+                    added_at DATETIME,
+                    FOREIGN KEY(group_id) REFERENCES client_device_groups (id) ON DELETE CASCADE,
+                    FOREIGN KEY(device_id) REFERENCES client_devices (id) ON DELETE CASCADE,
+                    UNIQUE (group_id, device_id)
+                )
+                """
+            )
+        )
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_device_group_members_group "
+                "ON client_device_group_members(group_id)"
+            )
+        )
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_device_group_members_device "
+                "ON client_device_group_members(device_id)"
             )
         )
 

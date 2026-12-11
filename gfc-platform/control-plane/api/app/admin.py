@@ -35,6 +35,7 @@ from .models import (
     AlertEvent,
     AwgPeer,
     ClientDevice,
+    ClientDeviceGroupMember,
     ClientDeviceTombstone,
     FlowStat,
     Line,
@@ -94,6 +95,8 @@ from .schemas import (
     NodeUpdateIn,
     NodeVpnConfigIn,
     OperationLogOut,
+    ClientDeviceBatchIn,
+    ClientDeviceBatchResult,
     ClientDeviceDetailOut,
     ClientDeviceListItem,
     ClientDeviceReclaimIn,
@@ -2052,7 +2055,9 @@ def _reverse_session_out(device: ClientDevice) -> ReverseSSHSessionOut:
     )
 
 
-def _client_device_list_item(device: ClientDevice) -> ClientDeviceListItem:
+def _client_device_list_item(
+    device: ClientDevice, *, group_ids: list[int] | None = None
+) -> ClientDeviceListItem:
     line = device.line
     management_state, service_state, service_reason, line_enabled = _derive_client_device_states(device)
     last_upgrade = None
@@ -2092,9 +2097,35 @@ def _client_device_list_item(device: ClientDevice) -> ClientDeviceListItem:
         line_enabled=line_enabled,
         last_seen_at=device.last_seen_at,
         agent_version=device.agent_version,
+        base_version=device.base_version,
+        board_model=device.board_model,
+        device_arch=device.device_arch,
         created_at=device.created_at,
         subscribed_object_group_ids=subscribed_ids,
+        group_ids=group_ids or [],
     )
+
+
+async def _device_group_map(
+    session: AsyncSession, device_ids: list[int]
+) -> dict[int, list[int]]:
+    """device_id -> 所属分组 id 列表（多对多）。"""
+    if not device_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                ClientDeviceGroupMember.device_id,
+                ClientDeviceGroupMember.group_id,
+            )
+            .where(ClientDeviceGroupMember.device_id.in_(device_ids))
+            .order_by(ClientDeviceGroupMember.group_id)
+        )
+    ).all()
+    out: dict[int, list[int]] = {}
+    for device_id, group_id in rows:
+        out.setdefault(int(device_id), []).append(int(group_id))
+    return out
 
 
 @router.get("/client-devices", response_model=PaginatedClientDevices)
@@ -2122,7 +2153,10 @@ async def list_client_devices(
         count_base = count_base.where(filt)
 
     rows = (await session.execute(stmt.order_by(ClientDevice.id.desc()))).scalars().all()
-    items = [_client_device_list_item(d) for d in rows]
+    group_map = await _device_group_map(session, [d.id for d in rows])
+    items = [
+        _client_device_list_item(d, group_ids=group_map.get(d.id)) for d in rows
+    ]
     if online is not None:
         items = [i for i in items if i.online == online]
     total = len(items)
@@ -2291,7 +2325,12 @@ async def get_client_device(
     if not device:
         raise HTTPException(404, "client device not found")
 
-    base = _client_device_list_item(device)
+    group_map = await _device_group_map(session, [device.id])
+    base = _client_device_list_item(device, group_ids=group_map.get(device.id))
+    # 推荐版本由升级中心按版本矩阵 + 设备底包/架构计算（平台为事实源）。
+    from .upgrade_center import recommend_for_device
+
+    base.recommended_version = await recommend_for_device(session, device)
     metrics = None
     if device.last_metrics_json:
         try:
@@ -2387,6 +2426,121 @@ async def update_client_device(
     await _log_op(session, operator.username, "update_client_device", device.device_key)
     await session.commit()
     return await get_client_device(device_id, session)
+
+
+@router.post(
+    "/client-devices/batch",
+    response_model=ClientDeviceBatchResult,
+    dependencies=[Depends(require_action("write_safe"))],
+)
+async def batch_update_client_devices(
+    body: ClientDeviceBatchIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> ClientDeviceBatchResult:
+    """批量改代理模式 / 对象组订阅。只改平台字段，盒子下次轮询（约 3s）生效。"""
+    if body.routing_scheme is None and body.object_group_ids is None:
+        raise HTTPException(400, "no fields to update")
+
+    # 复用单台设备的字段级权限：operator 只能改 routing_scheme。
+    probe: dict[str, Any] = {}
+    if body.routing_scheme is not None:
+        probe["routing_scheme"] = body.routing_scheme
+    if body.object_group_ids is not None:
+        probe["subscribed_object_group_ids"] = body.object_group_ids
+    filter_client_device_update(operator.role, ClientDeviceUpdateIn(**probe))
+
+    target_group_ids: list[int] | None = None
+    if body.object_group_ids is not None:
+        target_group_ids = sorted({int(i) for i in body.object_group_ids})
+        if body.object_group_mode in ("append", "replace") and target_group_ids:
+            existing = set(
+                (
+                    await session.execute(
+                        select(ObjectGroup.id).where(
+                            ObjectGroup.id.in_(target_group_ids)
+                        )
+                    )
+                ).scalars().all()
+            )
+            missing_groups = [i for i in target_group_ids if i not in existing]
+            if missing_groups:
+                raise HTTPException(400, f"object group(s) not found: {missing_groups}")
+
+    wanted_ids = list(dict.fromkeys(int(i) for i in body.device_ids))
+    rows = (
+        await session.execute(select(ClientDevice).where(ClientDevice.id.in_(wanted_ids)))
+    ).scalars().all()
+    found_ids = {d.id for d in rows}
+    missing_devices = [i for i in wanted_ids if i not in found_ids]
+
+    updated = 0
+    unchanged = 0
+    for device in rows:
+        changed = False
+        if (
+            body.routing_scheme is not None
+            and (device.routing_scheme or "split") != body.routing_scheme
+        ):
+            device.routing_scheme = body.routing_scheme
+            changed = True
+
+        if target_group_ids is not None:
+            try:
+                current = (
+                    [int(i) for i in json.loads(device.subscribed_object_group_ids)]
+                    if device.subscribed_object_group_ids
+                    else []
+                )
+            except (json.JSONDecodeError, ValueError, TypeError):
+                current = []
+            if body.object_group_mode == "replace":
+                next_ids = target_group_ids
+            elif body.object_group_mode == "remove":
+                removed = set(target_group_ids)
+                next_ids = [i for i in current if i not in removed]
+            else:
+                next_ids = list(dict.fromkeys(current + target_group_ids))
+            if next_ids != current:
+                device.subscribed_object_group_ids = json.dumps(next_ids)
+                changed = True
+
+        if changed:
+            session.add(device)
+            updated += 1
+        else:
+            unchanged += 1
+
+    detail_parts: list[str] = []
+    if body.routing_scheme is not None:
+        detail_parts.append(f"routing_scheme={body.routing_scheme}")
+    if target_group_ids is not None:
+        detail_parts.append(
+            f"object_groups[{body.object_group_mode}]={target_group_ids}"
+        )
+    detail_parts.append(f"updated={updated}/{len(rows)}")
+    await _log_op(
+        session,
+        operator.username,
+        "batch_update_client_devices",
+        f"devices={len(wanted_ids)}",
+        "; ".join(detail_parts),
+    )
+    await session.commit()
+
+    msg = f"已更新 {updated} 台设备，{unchanged} 台无需变更。"
+    if missing_devices:
+        msg += f" {len(missing_devices)} 台设备不存在已跳过。"
+    return ClientDeviceBatchResult(
+        updated=updated,
+        unchanged=unchanged,
+        missing=missing_devices,
+        routing_scheme=body.routing_scheme,
+        object_group_mode=(
+            body.object_group_mode if target_group_ids is not None else None
+        ),
+        message=msg,
+    )
 
 
 @router.post(
@@ -2520,6 +2674,12 @@ async def delete_client_device(
         session.add(existing_tomb)
 
     await _log_op(session, operator.username, "hard_retire_client_device", label, f"id={device_id}")
+    # SQLite 默认不强制外键级联，硬退库时显式清理分组归属，避免孤儿成员。
+    await session.execute(
+        delete(ClientDeviceGroupMember).where(
+            ClientDeviceGroupMember.device_id == device_id
+        )
+    )
     await session.delete(device)
     await session.commit()
     await sync_authorized_keys(session)

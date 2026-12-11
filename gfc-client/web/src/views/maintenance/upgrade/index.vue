@@ -21,11 +21,31 @@ type Progress = {
   busy?: boolean
 }
 
+type PlanStep = {
+  from_version: string
+  to_version: string
+  mode: string
+  artifact_id?: number
+  requires_base?: boolean
+  firmware_download_path?: string
+  reason?: string
+}
+
+type UpgradePlan = {
+  from_version?: string
+  to_version?: string
+  allowed?: boolean
+  reason?: string
+  steps?: PlanStep[]
+  firmware_required?: boolean
+}
+
 const loading = ref(false)
 const checking = ref(false)
 const applying = ref(false)
 const error = ref('')
 const current = ref('-')
+const baseVersion = ref('-')
 const latest = ref('-')
 const updateAvailable = ref(false)
 const artifacts = ref<Artifact[]>([])
@@ -33,8 +53,15 @@ const selectedId = ref<number | undefined>()
 const localPath = ref('')
 const progress = ref<Progress>({})
 const lastResult = ref('')
+const plan = ref<UpgradePlan | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 let pollTimer: number | undefined
+
+const modeLabel: Record<string, string> = {
+  ota: '可 OTA',
+  firmware: '需刷固件/底包',
+  manual: '需人工上传制品',
+}
 
 const statusText = computed(() => {
   const p = progress.value
@@ -56,6 +83,7 @@ const percent = computed(() => Number(progress.value.percent || 0))
 
 function applyStatus(d: Record<string, unknown>) {
   current.value = String(d.current || '-')
+  baseVersion.value = String(d.base_version || '-')
   latest.value = String(d.platform_latest || d.latest || '-')
   updateAvailable.value = Boolean(d.update_available)
   const p = (d.progress as Progress) || {
@@ -125,11 +153,34 @@ async function check() {
   try {
     const res = await maintenanceApi.upgradeCheck('')
     if (res.ok) applyStatus(res.data as Record<string, unknown>)
+    await loadPlan()
   } catch (err) {
     error.value = String(err)
   } finally {
     checking.value = false
   }
+}
+
+async function loadPlan() {
+  try {
+    const res = await fetch(`${API_BASE}/upgrade/plan`)
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error || body?.message || res.statusText)
+    plan.value = (body.data || body) as UpgradePlan
+  } catch (err) {
+    plan.value = null
+    void err
+  }
+}
+
+async function applyPlanStep() {
+  const step = plan.value?.steps?.find((s) => s.mode === 'ota' && s.artifact_id)
+  if (!step?.artifact_id) {
+    error.value = '当前路径没有可直接 OTA 的步骤，请按提示先刷固件或上传制品'
+    return
+  }
+  selectedId.value = step.artifact_id
+  await applyRemote()
 }
 
 async function applyRemote() {
@@ -199,7 +250,7 @@ async function onFileChange(ev: Event) {
 }
 
 onMounted(() => {
-  void load().then(loadArtifacts)
+  void load().then(loadArtifacts).then(loadPlan)
 })
 onUnmounted(stopPoll)
 </script>
@@ -216,8 +267,30 @@ onUnmounted(stopPoll)
 
     <div class="cards">
       <StatCard label="当前版本" :value="textValue(current)" />
+      <StatCard label="底包版本" :value="textValue(baseVersion)" />
       <StatCard label="平台最新" :value="textValue(latest)" />
       <StatCard label="升级状态" :value="statusText" />
+    </div>
+
+    <div v-if="plan" class="card">
+      <h3>升级路径（平台推演）</h3>
+      <p class="hint">
+        {{ plan.allowed ? `${plan.from_version} → ${plan.to_version}` : '不可直接升级' }}
+        <span v-if="!plan.allowed"> — {{ plan.reason }}</span>
+      </p>
+      <ol v-if="plan.steps && plan.steps.length" class="steps">
+        <li v-for="(s, i) in plan.steps" :key="i">
+          {{ s.from_version }} → {{ s.to_version }}
+          <span class="tag" :class="s.mode">{{ modeLabel[s.mode] || s.mode }}</span>
+          <span v-if="s.reason" class="hint"> — {{ s.reason }}</span>
+          <span v-if="s.mode === 'firmware'" class="hint">（固件镜像请在平台制品库下载）</span>
+        </li>
+      </ol>
+      <div class="row">
+        <button class="primary" :disabled="applying || !plan.allowed" @click="applyPlanStep">
+          {{ applying ? '升级中...' : '按路径升级' }}
+        </button>
+      </div>
     </div>
 
     <div class="card">
@@ -280,6 +353,11 @@ button:disabled{opacity:.6;cursor:not-allowed}
 .bar-fill{height:100%;background:var(--brand);transition:width .2s}
 .bar-fill.local{background:#16a34a}
 .hint{font-size:13px}
+.steps{margin:0;padding-left:18px;display:grid;gap:6px;font-size:13px}
+.tag{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;background:#e2e8f0;color:#334155}
+.tag.ota{background:#dcfce7;color:#166534}
+.tag.firmware{background:#fee2e2;color:#991b1b}
+.tag.manual{background:#fef3c7;color:#92400e}
 .result{white-space:pre-wrap;background:#0f172a08;padding:10px;border-radius:8px;max-height:220px;overflow:auto;font-size:12px}
 .error{color:var(--danger)}.ok{color:#16a34a}.file{margin-top:4px}
 </style>

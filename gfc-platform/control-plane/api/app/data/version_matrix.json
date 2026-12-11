@@ -1,0 +1,478 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "upgrade": "same_major_only",
+    "support_window_minors": 99,
+    "forbid_retag": true,
+    "require_changelog": true,
+    "deploy_order_default": ["control_plane", "forward_node", "client"]
+  },
+  "product": {
+    "current": "2.1.0",
+    "major": 2,
+    "ota_baseline": "1.1.0",
+    "ota_baseline_notes": "Boxes without Runtime OTA must bootstrap via install.sh / OEM image, then use platform OTA. Cross-major 1.x→2.0.0 is firmware/manual (not Runtime OTA Patch)."
+  },
+  "releases": [
+    {
+      "version": "2.1.0",
+      "status": "current",
+      "git_tag": "v2.1.0",
+      "released": "2026-08-31",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "2.1.0-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.0.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 2.1.0-r1 when OEM image claim",
+        "docs/USER_POLICY_ROUTING.md contains §2.3",
+        "git rev-parse v2.1.0"
+      ],
+      "notes": "Minor: Fortinet-like one-level wildcard FQDN (*.example.com, apex excluded) via UDP/53 snoop into usr_dom_*; no nft/unbound/sing-box generator change. Last policy-routing FQDN snapshot before transparent mode."
+    },
+    {
+      "version": "2.0.1",
+      "status": "supported",
+      "git_tag": "v2.0.1",
+      "released": "2026-08-28",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "2.0.1-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.0.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 2.0.1-r1 when OEM image claim",
+        "docs/CLIENT_STATE.md exists",
+        "uci get dhcp.@dnsmasq[0].dns_redirect == 0",
+        "nft list tables has no inet dnsmasq",
+        "git rev-parse v2.0.1"
+      ],
+      "notes": "Patch: persist OpenWrt GFC_LIB under /etc/gfc-client/lib; keep last-good TUN when bundle missing; LuCI policy-routing errors + firewall UCI stub; dnsmasq dns_redirect=0 (no redirect to :0)."
+    },
+    {
+      "version": "2.0.0",
+      "status": "supported",
+      "git_tag": "v2.0.0",
+      "released": "2026-08-25",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "2.0.0-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.0.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "firmware",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 2.0.0-r1 when OEM image claim",
+        "docs/BYPASS_MODE.md exists",
+        "nft list chain inet gfc output_mangle_route contains customer_hosts when proxy_mode=bypass",
+        "git rev-parse v2.0.0"
+      ],
+      "notes": "Major / Dataplane-Arch: first shipping bypass Option B (device Web, public customer_hosts DNS). Default remains gateway. 1.x must go via v1.1.9 then firmware/manual — no same-major OTA hop to 2.0.0."
+    },
+    {
+      "version": "1.1.9",
+      "status": "supported",
+      "git_tag": "v1.1.9",
+      "released": "2026-08-20",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r23",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r23 when OEM image claim",
+        "docs/NFT_ARCHITECTURE.md contains §9.3 Bypass Option B",
+        "git rev-parse v1.1.9"
+      ],
+      "notes": "Checkpoint before bypass-mode implementation: ratify NFT §9.3 Option B + handoff; no PKG_RELEASE bump."
+    },
+    {
+      "version": "1.1.8",
+      "status": "supported",
+      "git_tag": "v1.1.8",
+      "released": "2026-07-21",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r23",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r23 when OEM image claim",
+        "grep GFC_VGA_CONSOLE_LAST target/linux/x86/image/Makefile",
+        "zcat *combined*efi*.img.gz | strings | grep 'console=ttyS0.*console=tty1'"
+      ],
+      "notes": "Patch: ImmortalWrt 24.10 always appends ttyS0 last; inject console=tty1 after it (r22 GRUB_SERIAL was a no-op)."
+    },
+    {
+      "version": "1.1.7",
+      "status": "supported",
+      "git_tag": "v1.1.7",
+      "released": "2026-07-21",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r22",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r22 when OEM image claim",
+        "grep CONFIG_GRUB_SERIAL .config → is not set",
+        "VMware VGA shows login after init without serial port"
+      ],
+      "notes": "Patch: OEM GRUB VGA-only (disable serial-last console) so VMware is not stuck after init. INEFFECTIVE on 24.10 — superseded by 1.1.8."
+    },
+    {
+      "version": "1.1.6",
+      "status": "supported",
+      "git_tag": "v1.1.6",
+      "released": "2026-07-20",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r21",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r21 when OEM image claim",
+        "grep -E 'CONFIG_PACKAGE_luci-light' .config | grep -v 'is not set' must be empty",
+        "opkg list-installed | grep -E 'luci-base|luci-app-gfc' ; ! opkg list-installed | grep luci-light"
+      ],
+      "notes": "Patch: disable luci-light/luci-ssl (depend on luci-app-firewall) for GFC OEM LuCI stack."
+    },
+    {
+      "version": "1.1.5",
+      "status": "supported",
+      "git_tag": "v1.1.5",
+      "released": "2026-07-20",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r20",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r20 when OEM image claim",
+        "ls bin/targets/x86/64/packages/kernel_* on build host before package/install",
+        "opkg list-installed | grep kmod-tcp-bbr"
+      ],
+      "notes": "Patch: force kernel ipk refresh before package/install; drop Realtek oob + luci firewall i18n."
+    },
+    {
+      "version": "1.1.4",
+      "status": "supported",
+      "git_tag": "v1.1.4",
+      "released": "2026-07-20",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r19",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r19 when OEM image claim",
+        "opkg list-installed | grep -E 'luci-base|luci-app-gfc|kmod-tcp-bbr'",
+        "! opkg list-installed | grep -E 'firewall4|kmod-nft-fullcone'"
+      ],
+      "notes": "Patch: drop ImmortalWrt luci/firewall4/fullcone/r8168 from OEM image install; keep luci-base stack."
+    },
+    {
+      "version": "1.1.3",
+      "status": "supported",
+      "git_tag": "v1.1.3",
+      "released": "2026-07-20",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r18",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r18 when OEM image claim",
+        "grep downloads.immortalwrt.org /etc/opkg/distfeeds.conf",
+        "opkg list-installed | grep kmod-tcp-bbr",
+        "sysctl -n net.ipv4.tcp_congestion_control → bbr"
+      ],
+      "notes": "Patch: distfeeds via files overlay only (no base-files clash); disable default-settings/fullcone."
+    },
+    {
+      "version": "1.1.2",
+      "status": "supported",
+      "git_tag": "v1.1.2",
+      "released": "2026-07-20",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r17",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "opkg/manifest gfc-client == 1.1.0-r17 when OEM image claim",
+        "cat /etc/opkg/distfeeds.conf | grep downloads.immortalwrt.org",
+        "opkg list-installed | grep kmod-tcp-bbr",
+        "sysctl -n net.ipv4.tcp_congestion_control → bbr"
+      ],
+      "notes": "Patch: OEM opkg feeds → official ImmortalWrt 24.10.6; bake + enable TCP BBR (kmod-tcp-bbr)."
+    },
+    {
+      "version": "1.1.1",
+      "status": "supported",
+      "git_tag": "v1.1.1",
+      "released": "2026-07-19",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r16",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "GET /api/v1/upgrade/status on client",
+        "cat /var/lib/gfc-client/state/ota-result.json status=ok after OTA",
+        "opkg/manifest gfc-client == 1.1.0-r16 when OEM image claim"
+      ],
+      "notes": "Patch: OTA install no longer kills gfc-api/gfc-agent mid-install (SIGPIPE); result marker + version short-circuit ack."
+    },
+    {
+      "version": "1.1.0",
+      "status": "supported",
+      "git_tag": "v1.1.0",
+      "released": "2026-07-16",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.3.1",
+        "gfc_client": "1.1.0-r15",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "1.1.0-r14",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [1],
+        "bridge": null,
+        "migration_doc": null
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "GET /api/v1/upgrade/status on client",
+        "POST /api/v1/diagnostics/vless includes expected_ip/socks_ip",
+        "opkg/manifest gfc-client == 1.1.0-r15 when OEM image claim"
+      ],
+      "notes": "OTA phase-1 + device lifecycle + VLESS SOCKS-aware diagnostics baseline."
+    }
+  ]
+}

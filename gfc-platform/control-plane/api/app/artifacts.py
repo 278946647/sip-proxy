@@ -52,6 +52,11 @@ def _artifact_to_out(row: RuntimeArtifact) -> RuntimeArtifactOut:
         filename=row.filename,
         sha256=row.sha256,
         size_bytes=row.size_bytes or 0,
+        kind=row.kind or "runtime",
+        product_version=row.product_version,
+        release_tag=row.release_tag,
+        channel=row.channel or "stable",
+        requires_base=row.requires_base,
         notes=row.notes,
         is_enabled=bool(row.is_enabled),
         created_by=row.created_by or "admin",
@@ -99,11 +104,14 @@ async def sha256_file(path: Path) -> str:
 async def list_artifacts(
     session: AsyncSession = Depends(get_session),
     arch: str | None = Query(None),
+    kind: str | None = Query(None),
     enabled_only: bool = Query(False),
 ) -> list[RuntimeArtifactOut]:
     stmt = select(RuntimeArtifact).order_by(RuntimeArtifact.id.desc())
     if arch:
         stmt = stmt.where(RuntimeArtifact.arch == arch.strip().lower())
+    if kind:
+        stmt = stmt.where(RuntimeArtifact.kind == kind.strip().lower())
     if enabled_only:
         stmt = stmt.where(RuntimeArtifact.is_enabled.is_(True))
     rows = (await session.execute(stmt)).scalars().all()
@@ -124,18 +132,43 @@ async def upload_artifact(
     file: UploadFile = File(...),
     version: str = Form(...),
     arch: str | None = Form(None),
+    kind: str = Form("runtime"),
+    product_version: str | None = Form(None),
+    release_tag: str | None = Form(None),
+    channel: str = Form("stable"),
+    requires_base: str | None = Form(None),
     notes: str | None = Form(None),
     session: AsyncSession = Depends(get_session),
     operator: PlatformUser = Depends(get_current_user),
 ) -> RuntimeArtifactOut:
     filename = (file.filename or "package.tar.gz").strip()
-    if not filename.endswith((".tar.gz", ".tgz")):
-        raise HTTPException(400, "only .tar.gz / .tgz runtime packages are accepted")
+    kind_norm = (kind or "runtime").strip().lower()
+    if kind_norm not in ("runtime", "firmware", "base"):
+        raise HTTPException(400, "kind must be runtime | firmware | base")
+    allowed_ext = (
+        (".tar.gz", ".tgz")
+        if kind_norm == "runtime"
+        else (".tar.gz", ".tgz", ".img", ".img.gz", ".bin")
+    )
+    if not filename.lower().endswith(allowed_ext):
+        raise HTTPException(
+            400,
+            "runtime 只接受 .tar.gz/.tgz；firmware/base 还接受 .img/.img.gz/.bin",
+        )
+    chan = (channel or "stable").strip().lower()
+    if chan not in ("stable", "beta", "lab"):
+        raise HTTPException(400, "channel must be stable | beta | lab")
     ver = _sanitize_version(version)
     arch_norm = _guess_arch(filename, arch)
+    product_ver = _sanitize_version(product_version) if product_version else None
+    release = _sanitize_version(release_tag) if release_tag else None
+    min_base = _sanitize_version(requires_base) if requires_base else None
 
     root = artifacts_root()
-    storage_name = f"{ver}_{arch_norm}_{uuid.uuid4().hex[:10]}.tar.gz"
+    suffix = Path(filename).suffix.lower()
+    if filename.lower().endswith(".img.gz"):
+        suffix = ".img.gz"
+    storage_name = f"{ver}_{arch_norm}_{uuid.uuid4().hex[:10]}{suffix}"
     dest = root / storage_name
     size = 0
     try:
@@ -163,6 +196,11 @@ async def upload_artifact(
         sha256=digest,
         size_bytes=size,
         storage_name=storage_name,
+        kind=kind_norm,
+        product_version=product_ver,
+        release_tag=release,
+        channel=chan,
+        requires_base=min_base,
         notes=(notes or "").strip() or None,
         is_enabled=True,
         created_by=operator.username,

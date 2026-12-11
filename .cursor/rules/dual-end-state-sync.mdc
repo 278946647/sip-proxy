@@ -26,6 +26,7 @@ alwaysApply: false
 | 盒子上线/离线、版本 | `agent_version`、`last_seen_at` | heartbeat | 每次心跳 |
 | 反向隧道目标 | `reverse_ssh_session_targets` | `-R` 端口映射（ssh/http/web） | heartbeat `reverse_ssh_status` |
 | 出口漂移 | `egress_drift_since` | metrics.egress | heartbeat metrics |
+| 设备分组 | `client_device_groups` + `client_device_group_members`（多对多） | 无（平台组织维度，不下发；批量改模式/对象组沿用上面两行通道） | 无 |
 
 ## 三档语义唯一口径
 

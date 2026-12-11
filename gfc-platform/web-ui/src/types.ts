@@ -99,8 +99,14 @@ export type ClientDeviceListItem = {
   lineEnabled: boolean | null;
   lastSeenAt: string | null;
   agentVersion: string | null;
+  baseVersion: string | null;
+  boardModel: string | null;
+  deviceArch: string | null;
+  recommendedVersion: string | null;
   createdAt: string;
   subscribedObjectGroupIds: number[] | null;
+  /** 所属设备分组 id（多对多，平台组织维度） */
+  groupIds: number[];
 };
 
 export type ClientDeviceDetail = ClientDeviceListItem & {
@@ -115,6 +121,27 @@ export type ClientDeviceDetail = ClientDeviceListItem & {
   sshConnectUrl: string | null;
   webRemoteUrl: string | null;
   flashRemoteUrl: string | null;
+};
+
+export type DeviceGroup = {
+  id: number;
+  name: string;
+  description: string | null;
+  color: string | null;
+  memberCount: number;
+  onlineCount: number;
+  offlineCount: number;
+  degradedCount: number;
+  suspendedCount: number;
+  routingCounts: Record<string, number>;
+  versionCounts: Record<string, number>;
+  createdBy: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+};
+
+export type DeviceGroupDetail = DeviceGroup & {
+  items: ClientDeviceListItem[];
 };
 
 export type DeviceEgress = {
@@ -400,8 +427,13 @@ export function mapClientDevice(raw: Record<string, unknown>): ClientDeviceListI
     lineEnabled: (raw.line_enabled as boolean | null) ?? null,
     lastSeenAt: (raw.last_seen_at as string | null) ?? null,
     agentVersion: (raw.agent_version as string | null) ?? null,
+    baseVersion: (raw.base_version as string | null) ?? null,
+    boardModel: (raw.board_model as string | null) ?? null,
+    deviceArch: (raw.device_arch as string | null) ?? null,
+    recommendedVersion: (raw.recommended_version as string | null) ?? null,
     createdAt: raw.created_at as string,
     subscribedObjectGroupIds: (raw.subscribed_object_group_ids as number[] | null) ?? null,
+    groupIds: (raw.group_ids as number[] | null) ?? [],
   };
 }
 
@@ -421,6 +453,32 @@ export function mapClientDeviceDetail(raw: Record<string, unknown>): ClientDevic
     webRemoteUrl: (raw.web_remote_url as string | null) ?? null,
     flashRemoteUrl: (raw.flash_remote_url as string | null) ?? null,
   };
+}
+
+export function mapDeviceGroup(raw: Record<string, unknown>): DeviceGroup {
+  return {
+    id: raw.id as number,
+    name: raw.name as string,
+    description: (raw.description as string | null) ?? null,
+    color: (raw.color as string | null) ?? null,
+    memberCount: Number(raw.member_count ?? 0),
+    onlineCount: Number(raw.online_count ?? 0),
+    offlineCount: Number(raw.offline_count ?? 0),
+    degradedCount: Number(raw.degraded_count ?? 0),
+    suspendedCount: Number(raw.suspended_count ?? 0),
+    routingCounts: (raw.routing_counts as Record<string, number> | null) ?? {},
+    versionCounts: (raw.version_counts as Record<string, number> | null) ?? {},
+    createdBy: (raw.created_by as string | null) ?? null,
+    createdAt: (raw.created_at as string | null) ?? null,
+    updatedAt: (raw.updated_at as string | null) ?? null,
+  };
+}
+
+export function mapDeviceGroupDetail(raw: Record<string, unknown>): DeviceGroupDetail {
+  const items = Array.isArray(raw.items)
+    ? (raw.items as Record<string, unknown>[]).map(mapClientDevice)
+    : [];
+  return { ...mapDeviceGroup(raw), items };
 }
 
 export function mapNode(raw: Record<string, unknown>): NodeRow {

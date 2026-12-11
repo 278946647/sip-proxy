@@ -14,7 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .admin import router as admin_router
+from .device_groups import router as device_groups_router
 from .artifacts import admin_router as artifacts_admin_router
+from .upgrade_center import admin_router as upgrade_admin_router
 from .clients import router as clients_router
 from .objects import admin_router as objects_admin_router, router as objects_router
 from .auth_routes import router as auth_router
@@ -73,6 +75,12 @@ async def _lifespan(_app: FastAPI):
                 await session.commit()
         await load_smtp_settings(session)
         await ensure_platform_secrets(session)
+        from .upgrade_center import ensure_seed
+
+        try:
+            await ensure_seed(session)
+        except Exception:
+            logger.exception("version matrix seed failed (continuing)")
         try:
             ensure_webssh_keypair()
             if not identity_path().is_file() or not public_key_path().is_file():
@@ -107,8 +115,10 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(device_groups_router)
 app.include_router(objects_admin_router)
 app.include_router(artifacts_admin_router)
+app.include_router(upgrade_admin_router)
 app.include_router(clients_router)
 app.include_router(objects_router)
 app.include_router(remote_router)

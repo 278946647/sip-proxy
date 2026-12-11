@@ -27,6 +27,11 @@ type Artifact = {
   filename: string;
   sha256: string;
   size_bytes: number;
+  kind: string;
+  product_version: string | null;
+  release_tag: string | null;
+  channel: string;
+  requires_base: string | null;
   notes: string | null;
   is_enabled: boolean;
   created_by: string;
@@ -93,6 +98,11 @@ export function SettingsArtifactsPage() {
       fd.append("file", file);
       fd.append("version", v.version);
       fd.append("arch", v.arch);
+      fd.append("kind", v.kind || "runtime");
+      fd.append("channel", v.channel || "stable");
+      if (v.product_version) fd.append("product_version", v.product_version);
+      if (v.release_tag) fd.append("release_tag", v.release_tag);
+      if (v.requires_base) fd.append("requires_base", v.requires_base);
       if (v.notes) fd.append("notes", v.notes);
       const token = getToken();
       const res = await fetch("/api/admin/artifacts", {
@@ -136,12 +146,13 @@ export function SettingsArtifactsPage() {
           </Button>
         ) : null}
         <Button onClick={() => void load()}>刷新</Button>
+        <Button onClick={() => nav("/settings/upgrade")}>固件与版本 / 路径推演</Button>
       </Space>
       <Typography.Title level={4}>升级制品</Typography.Title>
       <Typography.Paragraph type="secondary">
-        上传 Ubuntu 侧 <Typography.Text code>pack-runtime.sh</Typography.Text> 产出的{" "}
+        上传 <Typography.Text code>pack-runtime.sh</Typography.Text> 产出的 runtime{" "}
         <Typography.Text code>.tar.gz</Typography.Text>
-        。在客户端详情页选择版本后可单设备下发 OTA。
+        ，或整机固件镜像。产品版本与底包要求用于「固件与版本」页的路径推演，决定设备能否直接 OTA。
         {meta?.storage_dir ? (
           <>
             {" "}
@@ -157,6 +168,31 @@ export function SettingsArtifactsPage() {
         pagination={{ pageSize: 20 }}
         columns={[
           { title: "版本", dataIndex: "version" },
+          {
+            title: "类型",
+            dataIndex: "kind",
+            render: (k: string) => (
+              <Tag color={k === "firmware" ? "red" : k === "base" ? "gold" : "blue"}>
+                {k === "firmware" ? "固件镜像" : k === "base" ? "底包" : "Runtime"}
+              </Tag>
+            ),
+          },
+          {
+            title: "产品版本",
+            dataIndex: "product_version",
+            render: (v: string | null, row) =>
+              v ? `${v}${row.release_tag ? `-${row.release_tag}` : ""}` : "—",
+          },
+          {
+            title: "通道",
+            dataIndex: "channel",
+            render: (c: string) => <Tag>{c}</Tag>,
+          },
+          {
+            title: "底包要求",
+            dataIndex: "requires_base",
+            render: (v: string | null) => v || "—",
+          },
           {
             title: "架构",
             dataIndex: "arch",
@@ -243,7 +279,7 @@ export function SettingsArtifactsPage() {
         confirmLoading={uploading}
         okText="上传"
       >
-        <Form form={form} layout="vertical" initialValues={{ arch: "amd64" }}>
+        <Form form={form} layout="vertical" initialValues={{ arch: "amd64", kind: "runtime", channel: "stable" }}>
           <Form.Item label="制品存放目录">
             <Input
               value={meta?.storage_dir || "（加载中…）"}
@@ -273,6 +309,36 @@ export function SettingsArtifactsPage() {
               ]}
             />
           </Form.Item>
+          <Form.Item name="kind" label="类型" rules={[{ required: true }]}>
+            <Select
+              options={[
+                { value: "runtime", label: "Runtime（可 OTA 的 tar.gz）" },
+                { value: "firmware", label: "固件镜像（整机刷写）" },
+                { value: "base", label: "底包 / 依赖包" },
+              ]}
+            />
+          </Form.Item>
+          <Space style={{ display: "flex" }} align="start">
+            <Form.Item name="product_version" label="产品版本">
+              <Input placeholder="如 2.1.0" style={{ width: 130 }} />
+            </Form.Item>
+            <Form.Item name="release_tag" label="发布号">
+              <Input placeholder="如 r1" style={{ width: 100 }} />
+            </Form.Item>
+            <Form.Item name="channel" label="通道">
+              <Select
+                style={{ width: 110 }}
+                options={[
+                  { value: "stable", label: "stable" },
+                  { value: "beta", label: "beta" },
+                  { value: "lab", label: "lab" },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item name="requires_base" label="最低底包">
+              <Input placeholder="如 23.05.3" style={{ width: 130 }} />
+            </Form.Item>
+          </Space>
           <Form.Item name="notes" label="备注">
             <Input.TextArea rows={2} />
           </Form.Item>

@@ -202,7 +202,12 @@ class ClientDevice(Base):
     pending_device_command_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Last runtime upgrade result: {status, version, artifact_id, message, at}
     last_upgrade_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 盒子实际安装的产品版本（读 /gfc-client/app/VERSION，由心跳上报）。
     agent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 底层固件/底包版本与硬件信息（心跳上报），用于判断能否直接 OTA。
+    base_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    board_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_arch: Mapped[str | None] = mapped_column(String(16), nullable=True)
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -242,6 +247,49 @@ class ClientDeviceTombstone(Base):
     )
 
 
+class ClientDeviceGroup(Base):
+    """Platform-side device grouping for batch operations (many-to-many).
+
+    分组只是平台的组织维度，不下发给盒子；设备可同时属于多个分组。
+    批量改代理模式 / 对象组订阅仍落在 client_devices 字段上，由盒子轮询生效。
+    """
+
+    __tablename__ = "client_device_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    description: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    color: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
+    )
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: dt.datetime.now(dt.timezone.utc),
+        onupdate=lambda: dt.datetime.now(dt.timezone.utc),
+    )
+
+
+class ClientDeviceGroupMember(Base):
+    __tablename__ = "client_device_group_members"
+    __table_args__ = (
+        UniqueConstraint("group_id", "device_id", name="uq_device_group_member"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[int] = mapped_column(
+        ForeignKey("client_device_groups.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[int] = mapped_column(
+        ForeignKey("client_devices.id", ondelete="CASCADE"), index=True
+    )
+    added_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    added_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
+    )
+
+
 class RuntimeArtifact(Base):
     """Uploaded GFC client runtime packages for OTA."""
 
@@ -257,12 +305,48 @@ class RuntimeArtifact(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     storage_name: Mapped[str] = mapped_column(String(255))  # file under artifacts_dir
+    # runtime = 可 OTA 的运行时包；firmware = 整机固件镜像（需 sysupgrade）；
+    # base = 底包/依赖包（必须先于 runtime 安装）。
+    kind: Mapped[str] = mapped_column(String(16), default="runtime")
+    # 产品版本 vX.Y.Z（用于升级路径推演），与内部构建号 version 分离。
+    product_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    release_tag: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    channel: Mapped[str] = mapped_column(String(16), default="stable")
+    # 安装该制品要求的最低底包版本；低于此值必须先刷固件。
+    requires_base: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[str] = mapped_column(String(64), default="admin")
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
     )
+
+
+class VersionRelease(Base):
+    """版本发布行（由 docs/releases/VERSION_MATRIX.json 导入，平台可覆盖运营字段）。"""
+
+    __tablename__ = "version_releases"
+    __table_args__ = (UniqueConstraint("version", name="uq_version_release_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(32), index=True)  # vX.Y.Z
+    status: Mapped[str] = mapped_column(String(16), default="supported")
+    git_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    released: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # components/floors/upgrade_path/channels 原样保存 JSON，避免矩阵升级时丢字段。
+    components_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    floors_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    upgrade_path_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    channels_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 平台可覆盖：要求的最低底包版本 / 推荐版本标记。
+    requires_base: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_recommended: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str] = mapped_column(String(16), default="imported")  # imported | manual
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class ClientToken(Base):

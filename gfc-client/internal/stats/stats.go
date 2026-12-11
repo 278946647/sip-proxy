@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
+	"github.com/278946647/sip-proxy/gfc-client/internal/upgrade"
 )
 
 func System() map[string]any {
@@ -152,7 +153,7 @@ func AgentStatus(cfg *config.Config) map[string]any {
 	status := readJSON(cfg.Paths.StatusFile)
 	metrics, _ := status["metrics"].(map[string]any)
 	return map[string]any{
-		"version":          config.Version,
+		"version":          upgrade.LocalVersion(),
 		"applied_version":  applied,
 		"bundle":           bundleVer,
 		"agent_state":      metrics["agent_state"],
@@ -169,7 +170,7 @@ func CollectExtended(cfg *config.Config, controlPlaneURL string, reachable bool)
 	m := map[string]any{
 		"ts":                      time.Now().UTC().Format(time.RFC3339),
 		"hostname":                hostname,
-		"agent_version":           config.Version,
+		"agent_version":           upgrade.LocalVersion(),
 		"control_plane_url":       controlPlaneURL,
 		"control_plane_reachable": reachable,
 		"proxy_mode":              cfg.ProxyMode,

@@ -14,6 +14,7 @@ import {
   Select,
   Space,
   Statistic,
+  Steps,
   Tag,
   Typography,
   message,
@@ -121,13 +122,40 @@ export function ClientDeviceDetailPage() {
   const [artifacts, setArtifacts] = useState<{ id: number; version: string; arch: string; is_enabled: boolean }[]>([]);
   const [upgradeArtifactId, setUpgradeArtifactId] = useState<number | undefined>();
   const [upgrading, setUpgrading] = useState(false);
+  const [plan, setPlan] = useState<{
+    from_version: string;
+    to_version: string;
+    allowed: boolean;
+    reason: string | null;
+    firmware_required: boolean;
+    steps: { from_version: string; to_version: string; mode: string; reason: string | null }[];
+  } | null>(null);
   const [objectGroups, setObjectGroups] = useState<
     { id: number; name: string; group_type: string; description: string | null; is_enabled: boolean; version: number }[]
   >([]);
   const [subscribedDraft, setSubscribedDraft] = useState<number[]>([]);
   const [savingSubscriptions, setSavingSubscriptions] = useState(false);
+  const [objectQuery, setObjectQuery] = useState("");
+  const [objectTypeFilter, setObjectTypeFilter] = useState("all");
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
+
+  const objectTypes = useMemo(
+    () => Array.from(new Set(objectGroups.map((g) => g.group_type))),
+    [objectGroups]
+  );
+
+  const filteredObjectGroups = useMemo(() => {
+    const kw = objectQuery.trim().toLowerCase();
+    return objectGroups.filter((g) => {
+      if (objectTypeFilter !== "all" && g.group_type !== objectTypeFilter) return false;
+      if (!kw) return true;
+      return (
+        g.name.toLowerCase().includes(kw) ||
+        (g.description ?? "").toLowerCase().includes(kw)
+      );
+    });
+  }, [objectGroups, objectQuery, objectTypeFilter]);
 
   const load = async () => {
     const raw = await apiGet<Record<string, unknown>>(`/admin/client-devices/${id}`);
@@ -147,9 +175,41 @@ export function ClientDeviceDetailPage() {
 
   const loadArtifacts = async () => {
     const rows = await apiGet<{ id: number; version: string; arch: string; is_enabled: boolean }[]>(
-      "/admin/artifacts?enabled_only=true"
+      "/admin/artifacts?enabled_only=true&kind=runtime"
     );
     setArtifacts(rows);
+  };
+
+  const loadPlan = async () => {
+    try {
+      setPlan(await apiGet(`/admin/upgrade/plan/device/${id}`));
+    } catch {
+      setPlan(null);
+    }
+  };
+
+  const applyPlan = async () => {
+    if (!id || !plan) return;
+    setUpgrading(true);
+    try {
+      const res = await apiPost<{ queued: boolean; done: boolean; reason: string | null }>(
+        `/admin/upgrade/plan/device/${id}/apply`,
+        { target_version: plan.to_version }
+      );
+      if (res.queued) {
+        message.success("已按路径排队下一步，设备下次心跳时执行");
+      } else if (res.done) {
+        message.info("已是最新版本");
+      } else {
+        message.warning(res.reason || "该步骤无法通过 OTA 完成");
+      }
+      await load();
+      await loadPlan();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setUpgrading(false);
+    }
   };
 
   const loadObjectGroups = async () => {
@@ -225,6 +285,7 @@ export function ClientDeviceDetailPage() {
     void load().catch((e) => message.error(String(e)));
     void loadLines().catch(() => undefined);
     void loadArtifacts().catch(() => undefined);
+    void loadPlan().catch(() => undefined);
     void loadObjectGroups().catch(() => undefined);
     const timer = window.setInterval(() => void load().catch(() => undefined), 15000);
     return () => window.clearInterval(timer);
@@ -670,19 +731,69 @@ export function ClientDeviceDetailPage() {
 
         <Col xs={24}>
           <Card title="软件版本 / 升级">
-            <Descriptions column={{ xs: 1, sm: 2 }} size="small" style={{ marginBottom: 12 }}>
-              <Descriptions.Item label="Agent 版本">{device.agentVersion || "—"}</Descriptions.Item>
+            <Descriptions column={{ xs: 1, sm: 3 }} size="small" style={{ marginBottom: 12 }}>
+              <Descriptions.Item label="产品版本">{device.agentVersion || "—"}</Descriptions.Item>
+              <Descriptions.Item label="底包版本">{device.baseVersion || "未上报"}</Descriptions.Item>
+              <Descriptions.Item label="架构">{device.deviceArch || "—"}</Descriptions.Item>
+              <Descriptions.Item label="硬件型号">{device.boardModel || "—"}</Descriptions.Item>
+              <Descriptions.Item label="推荐版本">
+                {device.recommendedVersion ? (
+                  <Tag color="green">{device.recommendedVersion}</Tag>
+                ) : (
+                  "已是最新"
+                )}
+              </Descriptions.Item>
               <Descriptions.Item label="最近升级">
                 {device.lastUpgrade
                   ? `${String(device.lastUpgrade.status || "")} · ${String(device.lastUpgrade.version || "")} · ${String(device.lastUpgrade.message || "")}`
                   : "—"}
               </Descriptions.Item>
             </Descriptions>
+            {plan ? (
+              <Alert
+                style={{ marginBottom: 12 }}
+                type={plan.allowed ? (plan.firmware_required ? "warning" : "success") : "error"}
+                showIcon
+                message={
+                  plan.allowed
+                    ? `升级路径：${plan.from_version} → ${plan.to_version}（${plan.steps.length} 步）`
+                    : "无法按当前路径升级"
+                }
+                description={plan.reason || undefined}
+              />
+            ) : null}
+            {plan && plan.steps.length > 0 ? (
+              <Steps
+                direction="vertical"
+                size="small"
+                style={{ marginBottom: 12 }}
+                current={-1}
+                items={plan.steps.map((s) => ({
+                  title: `${s.from_version} → ${s.to_version}`,
+                  description: (
+                    <Space size={6} wrap>
+                      <Tag color={s.mode === "ota" ? "green" : s.mode === "firmware" ? "red" : "gold"}>
+                        {s.mode === "ota" ? "可 OTA" : s.mode === "firmware" ? "需刷固件/底包" : "缺制品"}
+                      </Tag>
+                      {s.reason ? <Typography.Text type="secondary">{s.reason}</Typography.Text> : null}
+                    </Space>
+                  ),
+                }))}
+              />
+            ) : null}
             {writable ? (
               <Space wrap>
+                <Button
+                  type="primary"
+                  loading={upgrading}
+                  disabled={!plan || !plan.allowed}
+                  onClick={() => void applyPlan()}
+                >
+                  按路径升级
+                </Button>
                 <Select
-                  style={{ minWidth: 280 }}
-                  placeholder="选择制品版本"
+                  style={{ minWidth: 240 }}
+                  placeholder="或指定制品版本"
                   value={upgradeArtifactId}
                   onChange={setUpgradeArtifactId}
                   options={artifacts.map((a) => ({
@@ -690,16 +801,19 @@ export function ClientDeviceDetailPage() {
                     label: `${a.version} (${a.arch})`,
                   }))}
                 />
-                <Button type="primary" loading={upgrading} onClick={() => void queueUpgrade()}>
-                  下发升级
+                <Button loading={upgrading} onClick={() => void queueUpgrade()}>
+                  下发指定制品
                 </Button>
+                <Typography.Link onClick={() => window.open("/settings/upgrade", "_blank")}>
+                  路径推演
+                </Typography.Link>
                 <Typography.Link onClick={() => window.open("/settings/artifacts", "_blank")}>
                   管理制品
                 </Typography.Link>
               </Space>
             ) : null}
             <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-              一期仅支持单设备下发。设备需已安装含 OTA 能力的 Agent；老设备请先人工 install.sh 打底。
+              版本与底包均由盒子心跳上报；路径由平台版本矩阵推演，跨大版本需先刷桥接版本或固件。
             </Typography.Paragraph>
           </Card>
         </Col>
@@ -716,35 +830,104 @@ export function ClientDeviceDetailPage() {
               </Typography.Text>
             ) : (
               <>
-                <Checkbox.Group
-                  style={{ display: "flex", flexDirection: "column", gap: 8 }}
-                  value={subscribedDraft}
-                  onChange={(v) => setSubscribedDraft(v as number[])}
+                <Space wrap style={{ marginBottom: 10 }}>
+                  <Input.Search
+                    allowClear
+                    placeholder="搜索对象组名称 / 描述"
+                    style={{ width: 260 }}
+                    value={objectQuery}
+                    onChange={(e) => setObjectQuery(e.target.value)}
+                  />
+                  <Select
+                    style={{ width: 150 }}
+                    value={objectTypeFilter}
+                    onChange={(v) => setObjectTypeFilter(v)}
+                    options={[
+                      { value: "all", label: "全部类型" },
+                      ...objectTypes.map((t) => ({ value: t, label: t })),
+                    ]}
+                  />
+                  {writable ? (
+                    <Space.Compact>
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          setSubscribedDraft((prev) =>
+                            Array.from(
+                              new Set([
+                                ...prev,
+                                ...filteredObjectGroups
+                                  .filter((g) => g.is_enabled)
+                                  .map((g) => g.id),
+                              ])
+                            )
+                          )
+                        }
+                      >
+                        选中筛选结果
+                      </Button>
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          setSubscribedDraft((prev) =>
+                            prev.filter(
+                              (id) => !filteredObjectGroups.some((g) => g.id === id)
+                            )
+                          )
+                        }
+                      >
+                        取消筛选结果
+                      </Button>
+                    </Space.Compact>
+                  ) : null}
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    显示 {filteredObjectGroups.length} / {objectGroups.length} 组
+                  </Typography.Text>
+                </Space>
+                <div
+                  style={{
+                    maxHeight: 280,
+                    overflowY: "auto",
+                    border: "1px solid #f0f0f0",
+                    borderRadius: 6,
+                    padding: "8px 12px",
+                  }}
                 >
-                  {objectGroups.map((g) => (
-                    <Checkbox key={g.id} value={g.id} disabled={!g.is_enabled}>
-                      <Space>
-                        <Tag color={
-                          g.group_type === "ip" ? "blue" :
-                          g.group_type === "domain" ? "cyan" :
-                          g.group_type === "app" ? "purple" :
-                          g.group_type === "geosite" ? "orange" :
-                          g.group_type === "geoip" ? "gold" : "default"
-                        }>
-                          {g.group_type}
-                        </Tag>
-                        <Typography.Text strong>{g.name}</Typography.Text>
-                        <Tag style={{ marginLeft: 4 }}>v{g.version}</Tag>
-                        {!g.is_enabled && <Tag color="default">已禁用</Tag>}
-                        {g.description && (
-                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                            — {g.description}
-                          </Typography.Text>
-                        )}
-                      </Space>
-                    </Checkbox>
-                  ))}
-                </Checkbox.Group>
+                  <Checkbox.Group
+                    style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                    value={subscribedDraft}
+                    onChange={(v) => setSubscribedDraft(v as number[])}
+                  >
+                    {filteredObjectGroups.map((g) => (
+                      <Checkbox key={g.id} value={g.id} disabled={!g.is_enabled}>
+                        <Space>
+                          <Tag color={
+                            g.group_type === "ip" ? "blue" :
+                            g.group_type === "domain" ? "cyan" :
+                            g.group_type === "app" ? "purple" :
+                            g.group_type === "geosite" ? "orange" :
+                            g.group_type === "geoip" ? "gold" : "default"
+                          }>
+                            {g.group_type}
+                          </Tag>
+                          <Typography.Text strong>{g.name}</Typography.Text>
+                          <Tag style={{ marginLeft: 4 }}>v{g.version}</Tag>
+                          {!g.is_enabled && <Tag color="default">已禁用</Tag>}
+                          {g.description && (
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              — {g.description}
+                            </Typography.Text>
+                          )}
+                        </Space>
+                      </Checkbox>
+                    ))}
+                  </Checkbox.Group>
+                  {filteredObjectGroups.length === 0 ? (
+                    <Typography.Text type="secondary">
+                      没有匹配的对象组
+                    </Typography.Text>
+                  ) : null}
+                </div>
                 {writable && (
                   <Space style={{ marginTop: 16 }}>
                     <Button

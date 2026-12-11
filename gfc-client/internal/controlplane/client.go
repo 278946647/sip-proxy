@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -136,6 +137,7 @@ func (c *Client) Heartbeat(
 	sshPublicKey string,
 	reverseSSHStatus map[string]any,
 	proxyMode, agentVersion string,
+	baseVersion, boardModel, arch string,
 	deviceCommandAck map[string]any,
 ) (*HeartbeatResult, error) {
 	body := map[string]any{
@@ -143,6 +145,15 @@ func (c *Client) Heartbeat(
 		"device_name":   deviceName,
 		"agent_version": agentVersion,
 		"proxy_mode":    proxyMode,
+	}
+	if v := strings.TrimSpace(baseVersion); v != "" {
+		body["base_version"] = v
+	}
+	if v := strings.TrimSpace(boardModel); v != "" {
+		body["board_model"] = v
+	}
+	if v := strings.TrimSpace(arch); v != "" {
+		body["arch"] = v
 	}
 	if reverseSSHPort != nil {
 		body["reverse_ssh_port"] = *reverseSSHPort
@@ -166,8 +177,20 @@ func (c *Client) Heartbeat(
 	return &resp, nil
 }
 
-func (c *Client) PullConfig() (*ConfigBundle, error) {
-	var bundle ConfigBundle
+// UpgradePlan 拉取平台按版本矩阵 + 设备底包推演出的升级路径。
+func (c *Client) UpgradePlan(targetVersion string) (map[string]any, error) {
+	path := "/clients/me/upgrade-plan"
+	if v := strings.TrimSpace(targetVersion); v != "" {
+		path += "?target_version=" + url.QueryEscape(v)
+	}
+	var out map[string]any
+	if err := c.requestJSON("GET", path, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) PullConfig() (*ConfigBundle, error) {	var bundle ConfigBundle
 	if err := c.requestJSON("GET", "/clients/me/config", nil, true, &bundle); err != nil {
 		return nil, err
 	}
