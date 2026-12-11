@@ -10,6 +10,7 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -20,6 +21,7 @@ import { useEffect, useMemo, useState } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import { getUser } from "../api/auth";
 import { canWrite, permissionsFromUser } from "../utils/permissions";
+import { formatApiTime } from "../utils/datetime";
 import { copyToClipboard } from "../utils/clipboard";
 import { trafficUsageLabel, trafficUsageTagColor } from "../types";
 import type { StaticRoute } from "../types";
@@ -77,6 +79,9 @@ type VpnConfig = {
 
 export function NodesPage() {
   const [nodes, setNodes] = useState<NodeRow[]>([]);
+  const [alerts, setAlerts] = useState<
+    { id: number; level: string; type: string; nodeId: number | null; message: string; createdAt: string }[]
+  >([]);
   const [editOpen, setEditOpen] = useState(false);
   const [vpnOpen, setVpnOpen] = useState(false);
   const [vyosOpen, setVyosOpen] = useState(false);
@@ -202,6 +207,17 @@ export function NodesPage() {
         quotaUsedPercent: (r.quotaUsedPercent as number | null) ?? null,
       }))
     );
+    const a = await apiGet<Record<string, unknown>[]>("/admin/alerts?limit=100&active_only=true");
+    setAlerts(
+      a.map((x) => ({
+        id: x.id as number,
+        level: x.level as string,
+        type: x.type as string,
+        nodeId: x.node_id as number | null,
+        message: x.message as string,
+        createdAt: x.created_at as string,
+      }))
+    );
   };
 
   const suggestTunnelNetwork = async (nodeId: number) => {
@@ -294,6 +310,14 @@ export function NodesPage() {
           </Button>
         )}
       </div>
+      <Tabs
+        defaultActiveKey="nodes"
+        items={[
+          {
+            key: "nodes",
+            label: "节点与线路",
+            children: (
+              <>
       <Card>
         <Table
           rowKey="id"
@@ -430,6 +454,117 @@ export function NodesPage() {
           ]}
         />
       </Card>
+              </>
+            ),
+          },
+          {
+            key: "health",
+            label: "健康与告警",
+            children: (
+              <>
+                <Card
+                  title="节点探活（2 分钟内有心跳视为在线）"
+                  style={{ marginBottom: 16 }}
+                  extra={
+                    <Typography.Text type="secondary">
+                      离线只代表心跳中断，不代表转发流量异常
+                    </Typography.Text>
+                  }
+                >
+                  <Table
+                    rowKey="id"
+                    dataSource={nodes}
+                    columns={[
+                      { title: "节点", dataIndex: "name" },
+                      { title: "Region", dataIndex: "region", width: 110 },
+                      {
+                        title: "状态",
+                        width: 90,
+                        render: (_, r) =>
+                          r.online ? (
+                            <Tag color="green">在线</Tag>
+                          ) : (
+                            <Tooltip title="超过 2 分钟未收到心跳">
+                              <Tag color="red">离线</Tag>
+                            </Tooltip>
+                          ),
+                      },
+                      { title: "公网 IP", dataIndex: "publicIp", render: (v) => v || "-" },
+                      {
+                        title: "最近心跳",
+                        dataIndex: "lastSeenAt",
+                        render: (v) => formatApiTime(v),
+                      },
+                      {
+                        title: "配置版本",
+                        dataIndex: "currentConfigVersion",
+                        ellipsis: true,
+                        render: (v) => v || "-",
+                      },
+                    ]}
+                  />
+                </Card>
+                <Card
+                  title="当前告警"
+                  extra={
+                    writable ? (
+                      <Popconfirm
+                        title="清空全部历史告警？"
+                        description="仅删除数据库中的告警记录，不影响当前监控"
+                        onConfirm={async () => {
+                          try {
+                            const res = await apiDelete<{ deleted: number }>("/admin/alerts");
+                            message.success(`已清理 ${res.deleted} 条告警`);
+                            const a = await apiGet<Record<string, unknown>[]>(
+                              "/admin/alerts?limit=100&active_only=true"
+                            );
+                            setAlerts(
+                              a.map((x) => ({
+                                id: x.id as number,
+                                level: x.level as string,
+                                type: x.type as string,
+                                nodeId: x.node_id as number | null,
+                                message: x.message as string,
+                                createdAt: x.created_at as string,
+                              }))
+                            );
+                          } catch (e) {
+                            message.error(String(e));
+                          }
+                        }}
+                      >
+                        <Button danger size="small">
+                          清空历史告警
+                        </Button>
+                      </Popconfirm>
+                    ) : null
+                  }
+                >
+                  <Table
+                    rowKey="id"
+                    dataSource={alerts}
+                    columns={[
+                      {
+                        title: "级别",
+                        dataIndex: "level",
+                        render: (v: string) => (
+                          <Tag color={v === "critical" ? "red" : v === "warn" ? "orange" : "blue"}>
+                            {v}
+                          </Tag>
+                        ),
+                      },
+                      { title: "类型", dataIndex: "type" },
+                      { title: "节点 ID", dataIndex: "nodeId", render: (v) => v ?? "-" },
+                      { title: "消息", dataIndex: "message", ellipsis: true },
+                      { title: "时间", dataIndex: "createdAt", render: (v) => formatApiTime(v) },
+                    ]}
+                  />
+                </Card>
+              </>
+            ),
+          },
+        ]}
+      />
 
       <Modal
         title="添加转发节点（生成一键安装命令）"

@@ -1,7 +1,6 @@
 import {
   DashboardOutlined,
   LineChartOutlined,
-  HeartOutlined,
   CloudServerOutlined,
   ClusterOutlined,
   UserOutlined,
@@ -12,7 +11,6 @@ import {
   MobileOutlined,
   SettingOutlined,
   KeyOutlined,
-  VideoCameraOutlined,
   DatabaseOutlined,
 } from "@ant-design/icons";
 import { Layout, Menu, Tag, Button, Space, theme, Modal, Form, Input, message, Dropdown } from "antd";
@@ -28,16 +26,13 @@ const allMenuItems = [
   { key: "/", icon: <DashboardOutlined />, label: "仪表盘", perm: "dashboard" },
   { key: "/nodes", icon: <ClusterOutlined />, label: "转发节点", perm: "nodes" },
   { key: "/lines", icon: <GlobalOutlined />, label: "线路管理", perm: "lines" },
-  { key: "/live-catalog", icon: <VideoCameraOutlined />, label: "直播平台", perm: "live-catalog" },
   { key: "/client-devices", icon: <MobileOutlined />, label: "客户端管理", perm: "client-devices" },
   { key: "/traffic", icon: <LineChartOutlined />, label: "节点流量", perm: "traffic" },
-  { key: "/health", icon: <HeartOutlined />, label: "健康检查", perm: "health" },
   { key: "/proxies", icon: <CloudServerOutlined />, label: "代理配置", perm: "proxies" },
   { key: "/object-groups", icon: <DatabaseOutlined />, label: "对象目录", perm: "object-groups" },
   { key: "/settings", icon: <SettingOutlined />, label: "系统设置", perm: "settings" },
   { key: "/users", icon: <UserOutlined />, label: "用户管理", perm: "users" },
   { key: "/logs", icon: <FileTextOutlined />, label: "操作日志", perm: "logs" },
-  { key: "/help", icon: <QuestionCircleOutlined />, label: "使用说明", perm: "help" },
 ];
 
 export function MainLayout() {
@@ -88,6 +83,14 @@ export function MainLayout() {
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
+          <Button
+            type="text"
+            icon={<QuestionCircleOutlined />}
+            onClick={() => nav("/help")}
+            style={{ marginRight: 16 }}
+          >
+            使用说明
+          </Button>
           <Dropdown
             menu={{
               items: [
