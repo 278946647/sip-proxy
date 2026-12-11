@@ -54,6 +54,7 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "hy2_password": "ALTER TABLE lines ADD COLUMN hy2_password VARCHAR(128)",
         "hy2_brutal_enabled": "ALTER TABLE lines ADD COLUMN hy2_brutal_enabled BOOLEAN DEFAULT 1",
         "live_platforms_json": "ALTER TABLE lines ADD COLUMN live_platforms_json TEXT",
+        "labels_json": "ALTER TABLE lines ADD COLUMN labels_json TEXT",
         "transport": "ALTER TABLE lines ADD COLUMN transport VARCHAR(16) DEFAULT 'reality'",
         "awg_inner_ip": "ALTER TABLE lines ADD COLUMN awg_inner_ip VARCHAR(45)",
         "awg_params_version": "ALTER TABLE lines ADD COLUMN awg_params_version INTEGER",

@@ -138,6 +138,8 @@ class Line(Base):
     hy2_brutal_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # JSON array of LivePlatform.id slugs when live_mode == live_catalog.
     live_platforms_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # JSON array of free-form operational labels (客户/业务/地区/工单等).
+    labels_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Transport: reality (default) | awg. Only changeable via switch-transport API.
     transport: Mapped[str] = mapped_column(String(16), default="reality")
     awg_inner_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)

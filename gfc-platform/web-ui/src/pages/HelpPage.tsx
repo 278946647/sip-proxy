@@ -18,7 +18,7 @@ export function HelpPage() {
         <Typography.Paragraph>
           <strong>3. 创建客户线路</strong>
           <br />
-          在「线路管理」绑定节点、源 IP 段（VyOS 汇聚后可见的客户源地址）、SOCKS；保存后节点约 10 秒内拉取配置。
+          在「代理线路」创建盒子线路或骨干源 IP 线路：盒子线路绑定节点、SOCKS 与 GFC 盒子；骨干源 IP 线路绑定 OpenVPN 接入的节点、源 IP 段（VyOS 汇聚后可见的客户源地址）和 SOCKS。保存后节点约 10 秒内拉取配置。
         </Typography.Paragraph>
         <Typography.Paragraph>
           <strong>4. 数据面（转发）</strong>

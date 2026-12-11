@@ -39,6 +39,7 @@ OPERATOR_LINE_PATCH_FIELDS = frozenset(
     {
         "remark",
         "socks_remark",
+        "labels",
         "name",
         "country",
         "bandwidth_mbps",

@@ -182,6 +182,7 @@ class LineCreateIn(BaseModel):
     live_mode: str = Field(default="standard", pattern="^(standard|live_all_hy2|live_catalog)$")
     hy2_brutal_enabled: bool = True
     live_platforms: list[str] = Field(default_factory=list)
+    labels: list[str] = Field(default_factory=list)
     remark: str | None = None
     socks_remark: str | None = None
     created_by: str = "admin"
@@ -201,6 +202,7 @@ class LineUpdateIn(BaseModel):
     )
     hy2_brutal_enabled: bool | None = None
     live_platforms: list[str] | None = None
+    labels: list[str] | None = None
     country: str | None = None
     source_cidrs: list[str] | None = None
     socks_profile_id: int | None = None
@@ -223,6 +225,7 @@ class LineListItem(BaseModel):
     live_mode: str = "standard"
     hy2_brutal_enabled: bool = True
     live_platforms: list[str] = Field(default_factory=list)
+    labels: list[str] = Field(default_factory=list)
     remark: str | None
     is_enabled: bool
     status: str

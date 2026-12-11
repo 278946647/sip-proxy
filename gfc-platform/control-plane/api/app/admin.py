@@ -394,6 +394,41 @@ async def _socks_line_binding_counts(session: AsyncSession) -> dict[int, int]:
     return {int(sid): int(cnt) for sid, cnt in rows if sid is not None}
 
 
+def parse_line_labels(line: Line) -> list[str]:
+    raw = getattr(line, "labels_json", None)
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in data:
+        label = str(item).strip()
+        if label and label not in seen:
+            seen.add(label)
+            out.append(label)
+    return out
+
+
+def normalize_line_labels(labels: list[str] | None) -> str | None:
+    if labels is None:
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in labels:
+        label = str(item).strip()[:32]
+        if label and label not in seen:
+            seen.add(label)
+            out.append(label)
+        if len(out) >= 20:
+            break
+    return json.dumps(out, ensure_ascii=False) if out else None
+
+
 def _line_to_list_item(line: Line) -> LineListItem:
     device = line.client_device
     return LineListItem(
@@ -407,6 +442,7 @@ def _line_to_list_item(line: Line) -> LineListItem:
         live_mode=getattr(line, "live_mode", None) or "standard",
         hy2_brutal_enabled=bool(getattr(line, "hy2_brutal_enabled", True)),
         live_platforms=parse_line_platforms(line),
+        labels=parse_line_labels(line),
         remark=line.remark,
         is_enabled=line.is_enabled,
         status=line.status,
@@ -466,8 +502,14 @@ async def list_nodes(session: AsyncSession = Depends(get_session)) -> list[dict[
     out: list[dict[str, Any]] = []
     for n in rows:
         seen = ensure_utc(n.last_seen_at)
+        created = ensure_utc(n.created_at)
         ago = seconds_ago(n.last_seen_at)
         online = ago is not None and ago < settings.node_offline_threshold_seconds
+        # 激活时会把 last_seen_at 初始化成当前时间；只有之后真正收到心跳才会继续前进。
+        # 用 5s 容差区分「仅激活」与「已上报心跳」，供前端安装向导判断进度。
+        heartbeat_seen = bool(
+            seen and created and seen > created + dt.timedelta(seconds=5)
+        )
         traffic = await build_node_traffic_overview(session, n)
         out.append(
             {
@@ -480,6 +522,7 @@ async def list_nodes(session: AsyncSession = Depends(get_session)) -> list[dict[
                 "publicIp": n.public_ip,
                 "isActive": n.is_active,
                 "online": online,
+                "heartbeatSeen": heartbeat_seen,
                 "lastSeenAt": seen.isoformat() if seen else None,
                 "currentConfigVersion": n.current_config_version,
                 "connectMode": n.connect_mode,
@@ -814,6 +857,7 @@ async def list_lines(
     status: str | None = None,
     is_enabled: bool | None = None,
     bandwidth_mbps: int | None = None,
+    line_type: str | None = None,
     search: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
@@ -834,10 +878,17 @@ async def list_lines(
         stmt = stmt.where(Line.is_enabled == is_enabled)
     if bandwidth_mbps:
         stmt = stmt.where(Line.bandwidth_mbps == bandwidth_mbps)
+    if line_type:
+        stmt = stmt.where(Line.line_type == line_type)
     if search:
         q = f"%{search}%"
         stmt = stmt.where(
-            or_(Line.tid.ilike(q), Line.name.ilike(q), Line.remark.ilike(q))
+            or_(
+                Line.tid.ilike(q),
+                Line.name.ilike(q),
+                Line.remark.ilike(q),
+                Line.labels_json.ilike(q),
+            )
         )
 
     count_base = select(func.count(Line.id))
@@ -851,10 +902,17 @@ async def list_lines(
         count_base = count_base.where(Line.is_enabled == is_enabled)
     if bandwidth_mbps:
         count_base = count_base.where(Line.bandwidth_mbps == bandwidth_mbps)
+    if line_type:
+        count_base = count_base.where(Line.line_type == line_type)
     if search:
         q = f"%{search}%"
         count_base = count_base.where(
-            or_(Line.tid.ilike(q), Line.name.ilike(q), Line.remark.ilike(q))
+            or_(
+                Line.tid.ilike(q),
+                Line.name.ilike(q),
+                Line.remark.ilike(q),
+                Line.labels_json.ilike(q),
+            )
         )
     total = (await session.execute(count_base)).scalar_one()
 
@@ -929,6 +987,9 @@ async def create_line(
         raise HTTPException(400, "forward line requires source_cidrs")
     if line_type == "forward" and body.socks_profile_id is None:
         raise HTTPException(400, "forward line requires socks profile")
+    # 骨干源 IP 线路依赖 VyOS 侧把流量路由到节点，只有 OpenVPN 接入骨干的节点才具备该链路。
+    if line_type == "forward" and (node.connect_mode or "ethernet") != "openvpn":
+        raise HTTPException(400, "骨干源 IP 线路只能绑定 OpenVPN 接入的节点")
 
     transport = (body.transport or "awg").strip().lower()
     if transport not in ("reality", "awg"):
@@ -974,6 +1035,7 @@ async def create_line(
         live_mode=getattr(body, "live_mode", None) or "standard",
         hy2_brutal_enabled=bool(getattr(body, "hy2_brutal_enabled", True)),
         live_platforms_json=serialize_line_platforms(getattr(body, "live_platforms", None)),
+        labels_json=normalize_line_labels(body.labels),
         remark=body.remark,
         socks_remark=body.socks_remark,
         status="active",
@@ -1047,6 +1109,18 @@ async def update_line(
 
     body = filter_line_update(operator.role, body)
     data = body.model_dump(exclude_unset=True)
+    if "labels" in data:
+        data["labels_json"] = normalize_line_labels(data.pop("labels"))
+    if (
+        "node_id" in data
+        and data["node_id"] is not None
+        and (line.line_type or "client") == "forward"
+    ):
+        target = await session.get(Node, data["node_id"])
+        if not target:
+            raise HTTPException(400, "node not found")
+        if (target.connect_mode or "ethernet") != "openvpn":
+            raise HTTPException(400, "骨干源 IP 线路只能绑定 OpenVPN 接入的节点")
     if "source_cidrs" in data and data["source_cidrs"] is not None:
         data["source_cidrs"] = ",".join(data["source_cidrs"])
     if "live_platforms" in data:

@@ -32,6 +32,13 @@ import { getUser } from "../api/auth";
 import { canWrite, permissionsFromUser } from "../utils/permissions";
 import { SocksProfileSelect } from "../components/SocksProfileSelect";
 
+const LABEL_PRESETS = ["直播", "电商", "VIP", "测试", "临时"];
+
+const LINE_TYPE_META: Record<string, { label: string; color: string; hint: string }> = {
+  client: { label: "盒子线路", color: "blue", hint: "GFC 盒子通过线路码激活接入" },
+  forward: { label: "骨干源 IP", color: "orange", hint: "VyOS/骨干按源 IP 段匹配接入" },
+};
+
 export function LinesPage() {
   const nav = useNavigate();
   const [items, setItems] = useState<LineListItem[]>([]);
@@ -46,6 +53,7 @@ export function LinesPage() {
   const lineTypeValue = Form.useWatch("lineType", form);
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
+  const openvpnNodes = nodes.filter((n) => n.connectMode === "openvpn");
 
   const [filters, setFilters] = useState({
     nodeId: undefined as number | undefined,
@@ -53,6 +61,7 @@ export function LinesPage() {
     status: undefined as string | undefined,
     enabled: undefined as string | undefined,
     bandwidthMbps: undefined as number | undefined,
+    lineType: undefined as string | undefined,
     search: "",
     page: 1,
     pageSize: 50,
@@ -67,6 +76,7 @@ export function LinesPage() {
       if (filters.enabled === "enabled") q.set("is_enabled", "true");
       if (filters.enabled === "disabled") q.set("is_enabled", "false");
       if (filters.bandwidthMbps) q.set("bandwidth_mbps", String(filters.bandwidthMbps));
+      if (filters.lineType) q.set("line_type", filters.lineType);
       if (filters.search) q.set("search", filters.search);
       q.set("page", String(filters.page));
       q.set("page_size", String(filters.pageSize));
@@ -106,8 +116,8 @@ export function LinesPage() {
         socks_profile_id: v.socksProfileId ?? null,
         country: v.country,
         bandwidth_mbps: v.bandwidthMbps,
+        labels: v.labels || [],
         remark: v.remark,
-        socks_remark: v.socksRemark,
         created_by: localStorage.getItem("gfc_user") || "admin",
       });
       message.success("线路已创建");
@@ -128,7 +138,7 @@ export function LinesPage() {
     <div>
       <div className="gfc-content-header" style={{ display: "flex", justifyContent: "space-between" }}>
         <Typography.Title level={4} style={{ margin: 0 }}>
-          线路管理
+          代理线路
         </Typography.Title>
         {writable && (
         <Button
@@ -184,8 +194,19 @@ export function LinesPage() {
             value={filters.bandwidthMbps}
             onChange={(v) => setFilters((f) => ({ ...f, bandwidthMbps: v, page: 1 }))}
           />
+          <Select
+            placeholder="线路类型"
+            allowClear
+            style={{ width: 150 }}
+            options={[
+              { label: "盒子线路", value: "client" },
+              { label: "骨干源 IP 线路", value: "forward" },
+            ]}
+            value={filters.lineType}
+            onChange={(v) => setFilters((f) => ({ ...f, lineType: v, page: 1 }))}
+          />
           <Input.Search
-            placeholder="TID / 备注"
+            placeholder="TID / 名称 / 备注 / 标签"
             allowClear
             style={{ width: 220 }}
             onSearch={(v) => setFilters((f) => ({ ...f, search: v, page: 1 }))}
@@ -213,9 +234,27 @@ export function LinesPage() {
         }}
         columns={[
           {
-            title: "TID",
-            dataIndex: "tid",
-            render: (tid: string, r) => <Link to={`/lines/${r.id}`}>{tid}</Link>,
+            title: "线路",
+            dataIndex: "name",
+            render: (name: string, r) => (
+              <Space direction="vertical" size={0}>
+                <Link to={`/lines/${r.id}`}>
+                  <Typography.Text strong>{name || r.tid}</Typography.Text>
+                </Link>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {r.tid}
+                </Typography.Text>
+              </Space>
+            ),
+          },
+          {
+            title: "类型",
+            dataIndex: "lineType",
+            width: 110,
+            render: (t: string) => {
+              const meta = LINE_TYPE_META[t] ?? LINE_TYPE_META.client;
+              return <Tag color={meta.color}>{meta.label}</Tag>;
+            },
           },
           { title: "节点", dataIndex: "nodeName" },
           { title: "国家", dataIndex: "country" },
@@ -248,6 +287,23 @@ export function LinesPage() {
                 <Link to={`/client-devices/${r.clientDeviceId}`}>{name || `#${r.clientDeviceId}`}</Link>
               ) : (
                 <Typography.Text type="secondary">未绑定</Typography.Text>
+              ),
+          },
+          {
+            title: "标签",
+            dataIndex: "labels",
+            width: 170,
+            render: (labels: string[]) =>
+              labels && labels.length > 0 ? (
+                <Space size={4} wrap>
+                  {labels.map((l) => (
+                    <Tag key={l} color="cyan">
+                      {l}
+                    </Tag>
+                  ))}
+                </Space>
+              ) : (
+                <Typography.Text type="secondary">-</Typography.Text>
               ),
           },
           { title: "备注", dataIndex: "remark", ellipsis: true },
@@ -322,13 +378,19 @@ export function LinesPage() {
           <Form.Item name="lineType" label="线路类型" rules={[{ required: true }]}>
             <Select
               onChange={(v) => {
-                // AWG 只支持客户端线路：切到转发线路时回退 Reality
-                if (v === "forward") form.setFieldValue("transport", "reality");
+                // 骨干源 IP 线路只能走 Reality + OpenVPN 接入节点
+                if (v === "forward") {
+                  form.setFieldValue("transport", "reality");
+                  const current = form.getFieldValue("nodeId");
+                  if (!openvpnNodes.some((n) => n.id === current)) {
+                    form.setFieldValue("nodeId", undefined);
+                  }
+                }
               }}
               options={[
-                { label: "客户端线路", value: "client" },
+                { label: "盒子线路（GFC 盒子接入）", value: "client" },
                 {
-                  label: "转发线路 (VyOS 源 IP)",
+                  label: "骨干源 IP 线路（VyOS 路由接入）",
                   value: "forward",
                   disabled: transportValue === "awg",
                 },
@@ -355,9 +417,9 @@ export function LinesPage() {
           <Form.Item
             name="name"
             label="线路名称（可选）"
-            extra="填写则 TID=TID-日期-名称；留空则自动生成 TID-日期-随机串"
+            extra="仅作显示名称，创建后可修改；TID 由平台自动生成且不可变"
           >
-            <Input placeholder="例如 hk-us / shop-a" maxLength={48} allowClear />
+            <Input placeholder="例如 JP-Tokyo-Live-01" maxLength={48} allowClear />
           </Form.Item>
           <Form.Item noStyle shouldUpdate={(p, c) => p.lineType !== c.lineType}>
             {({ getFieldValue }) =>
@@ -368,11 +430,50 @@ export function LinesPage() {
               ) : null
             }
           </Form.Item>
-          <Form.Item name="nodeId" label="绑定节点" rules={[{ required: true }]}>
-            <Select options={nodes.map((n) => ({ label: nodeOptionLabel(n), value: n.id }))} />
+          <Form.Item
+            name="nodeId"
+            label="绑定节点"
+            rules={[{ required: true }]}
+            extra={
+              lineTypeValue === "forward"
+                ? "仅可选择 OpenVPN 接入骨干的节点；以太网直通节点没有骨干链路，无法承接骨干源 IP 流量"
+                : undefined
+            }
+          >
+            <Select
+              disabled={lineTypeValue === "forward" && openvpnNodes.length === 0}
+              placeholder={
+                lineTypeValue === "forward" && openvpnNodes.length === 0
+                  ? "当前没有 OpenVPN 接入的节点"
+                  : "选择节点"
+              }
+              options={(lineTypeValue === "forward" ? openvpnNodes : nodes).map((n) => ({
+                label: nodeOptionLabel(n),
+                value: n.id,
+              }))}
+            />
           </Form.Item>
-          <Form.Item name="socksProfileId" label="绑定 SOCKS（留空则走节点本地出口）">
+          <Form.Item
+            name="socksProfileId"
+            label={
+              lineTypeValue === "forward"
+                ? "绑定 SOCKS（骨干源 IP 线路必填）"
+                : "绑定 SOCKS（留空则走节点本地出口）"
+            }
+          >
             <SocksProfileSelect profiles={socks} />
+          </Form.Item>
+          <Form.Item
+            name="labels"
+            label="标签（可选）"
+            extra="用于列表筛选与备注，最多 20 个；可直接输入新标签"
+          >
+            <Select
+              mode="tags"
+              tokenSeparators={[",", "，"]}
+              placeholder="如：直播 / 电商 / VIP"
+              options={LABEL_PRESETS.map((l) => ({ label: l, value: l }))}
+            />
           </Form.Item>
           <Form.Item name="country" label="国家/地区">
             <Input placeholder="马来西亚" />
@@ -380,11 +481,8 @@ export function LinesPage() {
           <Form.Item name="bandwidthMbps" label="带宽 (Mbps)">
             <InputNumber min={1} max={1000} style={{ width: "100%" }} />
           </Form.Item>
-          <Form.Item name="remark" label="备注">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-          <Form.Item name="socksRemark" label="Socks5 配置备注">
-            <Input />
+          <Form.Item name="remark" label="运营备注">
+            <Input.TextArea rows={2} placeholder="客户、业务、工单号等说明" />
           </Form.Item>
         </Form>
       </Modal>

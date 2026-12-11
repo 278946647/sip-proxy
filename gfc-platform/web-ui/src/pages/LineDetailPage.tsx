@@ -1,11 +1,12 @@
 import {
   Button,
-  Col,
+  Card,
+  Collapse,
   Descriptions,
   Form,
   Input,
   InputNumber,
-  Row,
+  Modal,
   Select,
   Space,
   Switch,
@@ -13,7 +14,7 @@ import {
   Typography,
   message,
 } from "antd";
-import { ArrowLeftOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, EditOutlined } from "@ant-design/icons";
 import { LineCodeField } from "../components/LineCodeField";
 import { TrafficStatsPanel } from "../components/TrafficStatsPanel";
 import { useEffect, useState } from "react";
@@ -22,9 +23,16 @@ import { formatApiTime, nowDisplay } from "../utils/datetime";
 import { apiDelete, apiGet, apiPatch } from "../api/client";
 import { confirmLineEnableChange } from "../utils/lineEnableConfirm";
 import { confirmDeleteLine } from "../utils/dangerousConfirm";
-import { mapLineDetail, type FlowStat, type LineDetail, type LivePlatformRow } from "../types";
+import { mapLineDetail, type FlowStat, type LineDetail } from "../types";
 import { getUser } from "../api/auth";
-import { permissionsFromUser } from "../utils/permissions";
+import { canWrite, permissionsFromUser } from "../utils/permissions";
+
+const LABEL_PRESETS = ["直播", "电商", "VIP", "测试", "临时"];
+
+const LINE_TYPE_META: Record<string, { label: string; color: string }> = {
+  client: { label: "盒子线路", color: "blue" },
+  forward: { label: "骨干源 IP", color: "orange" },
+};
 
 function mapFlowRows(flow: Record<string, unknown>[]) {
   return flow.map((x) => ({
@@ -47,13 +55,13 @@ export function LineDetailPage() {
   const [saving, setSaving] = useState(false);
   const [bandwidthDraft, setBandwidthDraft] = useState<number | null>(null);
   const [bandwidthSaving, setBandwidthSaving] = useState(false);
-  const [liveModeSaving, setLiveModeSaving] = useState(false);
-  const [platforms, setPlatforms] = useState<LivePlatformRow[]>([]);
-  const [platformsSaving, setPlatformsSaving] = useState(false);
   const [enableSaving, setEnableSaving] = useState(false);
   const [udpOverTcpSaving, setUdpOverTcpSaving] = useState(false);
   const [flowStats, setFlowStats] = useState<FlowStat[]>([]);
   const [flowUpdatedAt, setFlowUpdatedAt] = useState(nowDisplay().format("YYYY-MM-DD HH:mm:ss"));
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameSaving, setRenameSaving] = useState(false);
   const perms = permissionsFromUser(getUser());
 
   const load = async () => {
@@ -63,7 +71,7 @@ export function LineDetailPage() {
     setBandwidthDraft(d.bandwidthMbps);
     form.setFieldsValue({
       remark: d.remark,
-      socksRemark: d.socksRemark,
+      labels: d.labels,
     });
     if (d.lineType === "client") {
       try {
@@ -89,27 +97,16 @@ export function LineDetailPage() {
   useEffect(() => {
     setLine(null);
     void load().catch((e) => message.error(String(e)));
-    void apiGet<Record<string, unknown>[]>("/admin/live-platforms")
-      .then((rows) =>
-        setPlatforms(
-          rows.map((r) => ({
-            id: r.id as string,
-            displayName: r.display_name as string,
-            markets: (r.markets as string[]) || [],
-            liveStrength: (r.live_strength as string) || "strong",
-            isEnabled: r.is_enabled !== false,
-            endpointCount: (r.endpoint_count as number) || 0,
-            activeEndpointCount: (r.active_endpoint_count as number) || 0,
-          }))
-        )
-      )
-      .catch(() => setPlatforms([]));
+  }, [id]);
+
+  // 只有盒子线路才有流量上报；骨干源 IP 线路不轮询 flow-stats。
+  useEffect(() => {
+    if (!id || line?.lineType !== "client") return;
     const timer = window.setInterval(() => {
-      if (!id) return;
       void refreshFlowStats().catch(() => undefined);
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [id]);
+  }, [id, line?.lineType]);
 
   const toggleEnabled = (checked: boolean) => {
     if (!id || !line) return;
@@ -170,47 +167,15 @@ export function LineDetailPage() {
     }
   };
 
-  const saveLiveMode = async (mode: LineDetail["liveMode"]) => {
-    if (!id) return;
-    setLiveModeSaving(true);
-    try {
-      await apiPatch(`/admin/lines/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`, {
-        live_mode: mode,
-      });
-      message.success("直播模式已保存，绑定设备将在下次拉取配置后生效");
-      await load();
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      setLiveModeSaving(false);
-    }
-  };
-
-  const saveLivePlatforms = async (ids: string[]) => {
-    if (!id) return;
-    setPlatformsSaving(true);
-    try {
-      await apiPatch(`/admin/lines/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`, {
-        live_platforms: ids,
-      });
-      message.success("直播平台已保存，节点将按线预解析 ingest IP");
-      await load();
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      setPlatformsSaving(false);
-    }
-  };
-
-  const saveRemarks = async () => {
+  const saveMeta = async () => {
     const v = await form.validateFields();
     setSaving(true);
     try {
       await apiPatch(`/admin/lines/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`, {
         remark: v.remark,
-        socks_remark: v.socksRemark,
+        labels: v.labels || [],
       });
-      message.success("备注已保存");
+      message.success("备注与标签已保存");
       await load();
     } catch (e) {
       message.error(String(e));
@@ -219,8 +184,30 @@ export function LineDetailPage() {
     }
   };
 
+  const saveName = async () => {
+    const name = renameValue.trim();
+    if (!name) {
+      message.error("请输入线路名称");
+      return;
+    }
+    setRenameSaving(true);
+    try {
+      await apiPatch(`/admin/lines/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`, {
+        name,
+      });
+      message.success("线路名称已更新，节点/盒子将在下次拉取配置后显示新名称");
+      setRenameOpen(false);
+      await load();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setRenameSaving(false);
+    }
+  };
+
   if (!line) return null;
 
+  const typeMeta = LINE_TYPE_META[line.lineType] ?? LINE_TYPE_META.client;
   const socksUri =
     line.socksHost && line.socksPort
       ? line.socksUsername && line.socksPassword
@@ -230,40 +217,70 @@ export function LineDetailPage() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/lines")}>
-          返回列表
-        </Button>
-        {perms.canDeleteStructural && (
-        <Button
-          danger
-          onClick={() =>
-            confirmDeleteLine(
-              line.tid,
-              async () => {
-                await apiDelete(`/admin/lines/${line.id}`);
-                message.success("已删除");
-                nav("/lines");
-              },
-              { boundDeviceName: line.clientDeviceName }
-            )
-          }
-        >
-          删除线路
-        </Button>
-        )}
-      </Space>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          gap: 12,
+          flexWrap: "wrap",
+          marginBottom: 16,
+        }}
+      >
+        <Space direction="vertical" size={8}>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/lines")}>
+            返回列表
+          </Button>
+          <Space wrap align="center">
+            <Typography.Title level={4} style={{ margin: 0 }}>
+              {line.name || line.tid}
+            </Typography.Title>
+            <Tag>{line.tid}</Tag>
+            <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
+            <Tag color={line.transport === "awg" ? "geekblue" : "default"}>
+              {line.transport === "awg" ? "AWG" : "Reality"}
+            </Tag>
+            <Tag color={line.isEnabled ? "green" : "default"}>
+              {line.isEnabled ? "已启用" : "已停用"}
+            </Tag>
+          </Space>
+        </Space>
+        <Space>
+          {canWrite(getUser()) && (
+            <Button
+              icon={<EditOutlined />}
+              onClick={() => {
+                setRenameValue(line.name || "");
+                setRenameOpen(true);
+              }}
+            >
+              编辑名称
+            </Button>
+          )}
+          {perms.canDeleteStructural && (
+            <Button
+              danger
+              onClick={() =>
+                confirmDeleteLine(
+                  line.tid,
+                  async () => {
+                    await apiDelete(`/admin/lines/${line.id}`);
+                    message.success("已删除");
+                    nav("/lines");
+                  },
+                  { boundDeviceName: line.clientDeviceName }
+                )
+              }
+            >
+              删除线路
+            </Button>
+          )}
+        </Space>
+      </div>
 
-      <Typography.Title level={4}>线路详情 - {line.tid}</Typography.Title>
-
-      <div className="line-detail-section">
-        <Typography.Title level={5}>基本信息</Typography.Title>
-        <Descriptions column={3} bordered size="small">
-          <Descriptions.Item label="TID">{line.tid}</Descriptions.Item>
-          <Descriptions.Item label="类型">
-            <Tag>{line.lineType === "forward" ? "转发线路" : "客户端线路"}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label="状态">
+      <Card title="运行状态" size="small" style={{ marginBottom: 16 }}>
+        <Descriptions column={{ xs: 1, sm: 1, md: 2, xl: 3 }} size="small">
+          <Descriptions.Item label="启用状态">
             <Space>
               <Switch
                 checked={line.isEnabled}
@@ -272,7 +289,38 @@ export function LineDetailPage() {
                 unCheckedChildren="禁用"
                 onChange={(checked) => toggleEnabled(checked)}
               />
-              <Tag color={line.isEnabled ? "green" : "default"}>{line.isEnabled ? "代理可用" : "已停用代理"}</Tag>
+              <Typography.Text type="secondary">
+                {line.isEnabled ? "代理可用" : "已停用代理"}
+              </Typography.Text>
+            </Space>
+          </Descriptions.Item>
+          <Descriptions.Item label="线路类型">
+            <Tag color={typeMeta.color}>{typeMeta.label}</Tag>
+          </Descriptions.Item>
+          <Descriptions.Item label="转发节点">{line.nodeName}</Descriptions.Item>
+          {line.lineType === "client" ? (
+            <Descriptions.Item label="绑定客户端">
+              {line.clientDeviceId ? (
+                <Link to={`/client-devices/${line.clientDeviceId}`}>
+                  {line.clientDeviceName || `#${line.clientDeviceId}`}
+                </Link>
+              ) : (
+                "未绑定"
+              )}
+            </Descriptions.Item>
+          ) : (
+            <Descriptions.Item label="源 IP 段">{line.sourceCidrs.join(", ") || "-"}</Descriptions.Item>
+          )}
+          <Descriptions.Item label="传输方式">
+            <Space size={4}>
+              <Tag color={line.transport === "awg" ? "geekblue" : "default"}>
+                {line.transport === "awg" ? "AWG" : "Reality / VLESS"}
+              </Tag>
+              {line.transport === "awg" && line.awgInnerIp ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {line.awgInnerIp}
+                </Typography.Text>
+              ) : null}
             </Space>
           </Descriptions.Item>
           <Descriptions.Item label="带宽">
@@ -284,7 +332,7 @@ export function LineDetailPage() {
                 value={bandwidthDraft ?? line.bandwidthMbps}
                 onChange={(v) => setBandwidthDraft(v == null ? null : Math.floor(v))}
                 addonAfter="Mbps"
-                style={{ width: 160 }}
+                style={{ width: 150 }}
               />
               <Button
                 type="primary"
@@ -301,108 +349,27 @@ export function LineDetailPage() {
               </Button>
             </Space>
           </Descriptions.Item>
-          <Descriptions.Item label="节点">{line.nodeName}</Descriptions.Item>
           <Descriptions.Item label="国家/地区">{line.country || "-"}</Descriptions.Item>
-          <Descriptions.Item label="客户端">
-            {line.clientDeviceId ? (
-              <Link to={`/client-devices/${line.clientDeviceId}`}>
-                {line.clientDeviceName || `#${line.clientDeviceId}`}
-              </Link>
-            ) : (
-              "未绑定"
-            )}
-          </Descriptions.Item>
-          <Descriptions.Item label="创建者">{line.createdBy}</Descriptions.Item>
-          <Descriptions.Item label="创建时间">
-            {formatApiTime(line.createdAt)}
-          </Descriptions.Item>
-          <Descriptions.Item label="VLESS UUID">{line.clientUuid || "-"}</Descriptions.Item>
-          <Descriptions.Item label="当前配置版本" span={2}>
-            {line.currentConfigVersion || "-"}
-          </Descriptions.Item>
-          {line.lineType === "forward" && (
-            <Descriptions.Item label="源 IP 段" span={3}>
-              {line.sourceCidrs.join(", ")}
-            </Descriptions.Item>
-          )}
+          <Descriptions.Item label="当前配置版本">{line.currentConfigVersion || "-"}</Descriptions.Item>
+          <Descriptions.Item label="创建时间">{formatApiTime(line.createdAt)}</Descriptions.Item>
         </Descriptions>
-      </div>
+      </Card>
 
       {line.lineType === "client" && (
-        <div className="line-detail-section">
-          <Typography.Title level={5}>直播模式（传输协议）</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            模式 A：仅预解析的直播平台 ingest IP/CIDR 走 Hysteria2，其余国际流量仍走 VLESS。
-          </Typography.Paragraph>
-          <Select
-            style={{ minWidth: 360 }}
-            loading={liveModeSaving}
-            value={line.liveMode || "standard"}
-            onChange={(v) => void saveLiveMode(v)}
-            options={[
-              { value: "standard", label: "标准 / Reality（国际 → VLESS）" },
-              { value: "live_all_hy2", label: "直播模式 B · 全国际 Hysteria2" },
-              { value: "live_catalog", label: "直播模式 A · 目录分流（Hy2 仅 ingest）" },
-            ]}
-          />
-          {line.liveMode === "live_catalog" && (
-            <div style={{ marginTop: 16 }}>
-              <Typography.Text type="secondary">勾选直播平台（需有 active 种子）</Typography.Text>
-              <Select
-                mode="multiple"
-                style={{ width: "100%", marginTop: 8 }}
-                loading={platformsSaving}
-                value={line.livePlatforms || []}
-                onChange={(v) => void saveLivePlatforms(v)}
-                options={platforms.map((p) => ({
-                  value: p.id,
-                  label: `${p.displayName}（active ${p.activeEndpointCount}${p.pendingCaptureCount ? ` · 待审${p.pendingCaptureCount}` : ""}）`,
-                  disabled: !p.isEnabled || p.activeEndpointCount === 0,
-                }))}
-              />
-              {line.liveResolveStatus && (
-                <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
-                  live_ip 状态：{line.liveResolveStatus}
-                  {line.liveResolveAt ? ` · ${formatApiTime(line.liveResolveAt)}` : ""}
-                  {" · "}
-                  <Link to="/live-catalog">管理目录</Link>
-                </Typography.Paragraph>
-              )}
-            </div>
-          )}
-        </div>
+        <Card title="代理流量" size="small" style={{ marginBottom: 16 }}>
+          <TrafficStatsPanel stats={flowStats} updatedAt={flowUpdatedAt} />
+        </Card>
       )}
 
-      {line.lineType === "client" && (
-        <div className="line-detail-section">
-          <Typography.Title level={5}>线路码</Typography.Title>
-          <LineCodeField value={line.lineCodeB32 || ""} />
-        </div>
-      )}
-
-      <div className="line-detail-section">
-        <Typography.Title level={5}>编辑备注</Typography.Title>
-        <Form form={form} layout="vertical">
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item name="remark" label="备注">
-                <Input.TextArea rows={3} />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="socksRemark" label="Socks5 配置备注">
-                <Input.TextArea rows={3} />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Button type="primary" loading={saving} onClick={() => void saveRemarks()}>
-            保存备注
-          </Button>
-        </Form>
-      </div>
-
-      <div className="line-detail-section">
-        <Typography.Title level={5}>出站配置</Typography.Title>
+      <Card title="连接与出站" size="small" style={{ marginBottom: 16 }}>
+        {line.lineType === "client" && (
+          <div style={{ marginBottom: 20 }}>
+            <Typography.Title level={5} style={{ marginTop: 0 }}>
+              线路码
+            </Typography.Title>
+            <LineCodeField value={line.lineCodeB32 || ""} />
+          </div>
+        )}
         <div className="line-detail-label">SOCKS / 出局方式</div>
         <div className="line-detail-value" style={{ wordBreak: "break-all" }}>
           {socksUri}
@@ -430,13 +397,84 @@ export function LineDetailPage() {
         <div style={{ marginTop: 12 }}>
           <Link to="/proxies">在代理配置中编辑 SOCKS →</Link>
         </div>
-      </div>
+      </Card>
 
-      {line.lineType === "client" && (
-        <div className="line-detail-section">
-          <TrafficStatsPanel stats={flowStats} updatedAt={flowUpdatedAt} />
-        </div>
-      )}
+      <Card title="备注与标签" size="small" style={{ marginBottom: 16 }}>
+        <Form form={form} layout="vertical">
+          <Form.Item
+            name="labels"
+            label="标签"
+            extra="用于列表筛选；最多 20 个，可直接输入新标签"
+          >
+            <Select
+              mode="tags"
+              tokenSeparators={[",", "，"]}
+              placeholder="如：直播 / 电商 / VIP"
+              options={LABEL_PRESETS.map((l) => ({ label: l, value: l }))}
+            />
+          </Form.Item>
+          <Form.Item name="remark" label="运营备注">
+            <Input.TextArea rows={3} placeholder="客户、业务、工单号等说明" />
+          </Form.Item>
+          <Button type="primary" loading={saving} onClick={() => void saveMeta()}>
+            保存备注与标签
+          </Button>
+        </Form>
+      </Card>
+
+      <Collapse
+        ghost
+        items={[
+          {
+            key: "advanced",
+            label: "高级信息",
+            children: (
+              <Descriptions column={{ xs: 1, sm: 1, md: 2 }} size="small" bordered>
+                <Descriptions.Item label="TID">{line.tid}</Descriptions.Item>
+                <Descriptions.Item label="创建者">{line.createdBy}</Descriptions.Item>
+                <Descriptions.Item label="创建时间">{formatApiTime(line.createdAt)}</Descriptions.Item>
+                {line.lineType === "client" && (
+                  <Descriptions.Item label="VLESS UUID">{line.clientUuid || "-"}</Descriptions.Item>
+                )}
+                {line.transport === "awg" && (
+                  <Descriptions.Item label="AWG 参数版本">
+                    {line.awgParamsVersion ?? "-"}
+                  </Descriptions.Item>
+                )}
+                {line.lineType === "forward" && (
+                  <Descriptions.Item label="源 IP 段">
+                    {line.sourceCidrs.join(", ") || "-"}
+                  </Descriptions.Item>
+                )}
+                <Descriptions.Item label="配置下发版本">
+                  {line.currentConfigVersion || "-"}
+                </Descriptions.Item>
+              </Descriptions>
+            ),
+          },
+        ]}
+      />
+
+      <Modal
+        title="编辑线路名称"
+        open={renameOpen}
+        onOk={() => void saveName()}
+        confirmLoading={renameSaving}
+        onCancel={() => setRenameOpen(false)}
+        okText="保存"
+        cancelText="取消"
+      >
+        <Typography.Paragraph type="secondary">
+          TID 保持不变；名称只影响平台、节点和盒子的显示，不会改变线路码或现有绑定。
+        </Typography.Paragraph>
+        <Input
+          value={renameValue}
+          maxLength={48}
+          placeholder="例如 JP-Tokyo-Live-01"
+          onChange={(e) => setRenameValue(e.target.value)}
+          onPressEnter={() => void saveName()}
+        />
+      </Modal>
     </div>
   );
 }

@@ -19,6 +19,7 @@ export type NodeRow = {
   publicIp: string | null;
   isActive: boolean;
   online: boolean;
+  connectMode: string;
   lastSeenAt: string | null;
   currentConfigVersion: string | null;
   createdAt: string | null;
@@ -37,6 +38,7 @@ export type LineListItem = {
   liveMode: "standard" | "live_all_hy2" | "live_catalog";
   hy2BrutalEnabled: boolean;
   livePlatforms: string[];
+  labels: string[];
   remark: string | null;
   isEnabled: boolean;
   status: string;
@@ -363,6 +365,7 @@ export function mapLineItem(raw: Record<string, unknown>): LineListItem {
     liveMode: ((raw.live_mode as string) || "standard") as LineListItem["liveMode"],
     hy2BrutalEnabled: raw.hy2_brutal_enabled !== false,
     livePlatforms: Array.isArray(raw.live_platforms) ? (raw.live_platforms as string[]) : [],
+    labels: Array.isArray(raw.labels) ? (raw.labels as string[]) : [],
     remark: raw.remark as string | null,
     isEnabled: raw.is_enabled as boolean,
     status: raw.status as string,
@@ -459,6 +462,7 @@ export function mapNode(raw: Record<string, unknown>): NodeRow {
     publicIp: (raw.publicIp as string) || null,
     isActive: raw.isActive as boolean,
     online: raw.online as boolean,
+    connectMode: (raw.connectMode as string) || "ethernet",
     lastSeenAt: (raw.lastSeenAt as string) || null,
     currentConfigVersion: (raw.currentConfigVersion as string) || null,
     createdAt: (raw.createdAt as string) || null,

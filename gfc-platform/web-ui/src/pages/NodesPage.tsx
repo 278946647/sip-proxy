@@ -1,4 +1,5 @@
 import {
+  Alert,
   Button,
   Card,
   Checkbox,
@@ -9,6 +10,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Steps,
   Table,
   Tabs,
   Tag,
@@ -17,7 +19,7 @@ import {
   message,
 } from "antd";
 import { MinusCircleOutlined, PlusOutlined as PlusIcon } from "@ant-design/icons";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import { getUser } from "../api/auth";
 import { canWrite, permissionsFromUser } from "../utils/permissions";
@@ -47,6 +49,7 @@ type NodeRow = {
   region: string;
   publicIp: string | null;
   online: boolean;
+  heartbeatSeen: boolean;
   connectMode: string;
   vpnSummary: VpnSummary | null;
   agentVersion: string | null;
@@ -97,6 +100,14 @@ export function NodesPage() {
   const [addLoading, setAddLoading] = useState(false);
   const [addCmd, setAddCmd] = useState("");
   const [addForm] = Form.useForm();
+  const [addPhase, setAddPhase] = useState<"form" | "waiting">("form");
+  const [waitNodeName, setWaitNodeName] = useState("");
+  const [waitStartedAt, setWaitStartedAt] = useState(0);
+  const [waitBaselineIds, setWaitBaselineIds] = useState<number[]>([]);
+  const [waitNode, setWaitNode] = useState<NodeRow | null>(null);
+  const [heartbeatOk, setHeartbeatOk] = useState(false);
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  const lastSeenRef = useRef<string | null | undefined>(undefined);
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
   const isAdmin = getUser()?.role === "admin";
@@ -113,6 +124,10 @@ export function NodesPage() {
     }
     setAddOpen(true);
     setAddCmd("");
+    setAddPhase("form");
+    setWaitNode(null);
+    setHeartbeatOk(false);
+    lastSeenRef.current = undefined;
     setAddLoading(true);
     try {
       const s = await apiGet<{ bootstrap_tokens: string }>("/admin/settings/security");
@@ -195,6 +210,7 @@ export function NodesPage() {
         region: r.region as string,
         publicIp: (r.publicIp as string) || null,
         online: r.online as boolean,
+        heartbeatSeen: r.heartbeatSeen === true,
         createdAt: (r.createdAt as string) || null,
         connectMode: (r.connectMode as string) || "ethernet",
         vpnSummary: (r.vpnSummary as VpnSummary) || null,
@@ -289,6 +305,35 @@ export function NodesPage() {
     const t = setInterval(() => void load(), 5000);
     return () => clearInterval(t);
   }, []);
+
+  // 「添加节点」等待上线：监听安装后新出现的同名节点及心跳
+  useEffect(() => {
+    if (addPhase !== "waiting") return;
+    const found = nodes
+      .filter((n) => n.name === waitNodeName && !waitBaselineIds.includes(n.id))
+      .sort((a, b) => b.id - a.id);
+    const node = found[0] ?? null;
+    setWaitNode(node);
+    if (!node) return;
+    if (node.heartbeatSeen) setHeartbeatOk(true);
+    if (
+      node.lastSeenAt &&
+      lastSeenRef.current !== undefined &&
+      node.lastSeenAt !== lastSeenRef.current
+    ) {
+      setHeartbeatOk(true);
+    }
+    lastSeenRef.current = node.lastSeenAt;
+  }, [nodes, addPhase, waitNodeName, waitBaselineIds]);
+
+  useEffect(() => {
+    if (addPhase !== "waiting") return;
+    const t = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [addPhase]);
+
+  const waitElapsed = addPhase === "waiting" ? Math.max(0, Math.floor((nowTs - waitStartedAt) / 1000)) : 0;
+  const formatWaitElapsed = (s: number) => `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 
   return (
     <div>
@@ -567,99 +612,218 @@ export function NodesPage() {
       />
 
       <Modal
-        title="添加转发节点（生成一键安装命令）"
+        title={
+          addPhase === "waiting"
+            ? `等待节点上线 — ${waitNodeName}`
+            : "添加转发节点（生成一键安装命令）"
+        }
         open={addOpen}
-        onCancel={() => setAddOpen(false)}
+        onCancel={() => {
+          setAddOpen(false);
+          setAddPhase("form");
+        }}
         width={920}
         confirmLoading={addLoading}
         okText="生成安装命令"
+        footer={
+          addPhase === "waiting" ? (
+            <Space>
+              <Button onClick={() => setAddPhase("form")}>返回修改</Button>
+              <Button
+                type="primary"
+                onClick={() => {
+                  setAddOpen(false);
+                  setAddPhase("form");
+                }}
+              >
+                关闭
+              </Button>
+            </Space>
+          ) : undefined
+        }
         onOk={async () => {
           try {
             const v = await addForm.validateFields();
+            const nodeName = (v.nodeName as string).trim();
             setAddCmd(
               buildInstallCommand({
                 repoUrl: v.repoUrl,
                 serverUrl: v.serverUrl,
                 serverUrlFallback: v.serverUrlFallback,
                 bootstrapToken: v.bootstrapToken,
-                nodeName: v.nodeName,
+                nodeName,
                 region: v.region,
                 tproxyIface: v.tproxyIface,
                 snatIface: v.snatIface,
               })
             );
+            setWaitNodeName(nodeName);
+            setWaitBaselineIds(nodes.map((n) => n.id));
+            setWaitNode(null);
+            setHeartbeatOk(false);
+            lastSeenRef.current = undefined;
+            setWaitStartedAt(Date.now());
+            setNowTs(Date.now());
+            setAddPhase("waiting");
             message.success("已生成安装命令（请在转发节点上执行）");
           } catch (e) {
             message.error(String(e));
           }
         }}
       >
-        <Form form={addForm} layout="vertical">
-          <Form.Item name="repoUrl" label="Git 仓库 URL（含 gfc-platform）" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="nodeName" label="节点名称 NODE_NAME" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="region" label="Region" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="serverUrl" label="控制平台 API 地址 SERVER_URL" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="serverUrlFallback" label="备用控制平台 API 地址 SERVER_URL_FALLBACK（可选）">
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="bootstrapToken"
-            label="Bootstrap Token（转发节点激活）"
-            rules={[{ required: true }]}
-          >
-            <Input.Password disabled />
-          </Form.Item>
-          <Form.Item
-            name="tproxyIface"
-            label="TPROXY 入向网卡 GFC_TPROXY_IFACE（选填；仅以太网/VyOS 接入时需要）"
-          >
-            <Input placeholder="例如: ens224 / eth0；不接骨干可留空" />
-          </Form.Item>
-          <Form.Item
-            name="snatIface"
-            label="SNAT 出口网卡 GFC_SNAT_IFACE（必填）"
-            rules={[{ required: true, message: "请填写 SNAT 出口网卡" }]}
-          >
-            <Input placeholder="例如: eth0 / ens160；如确需自动探测可手填 auto" />
-          </Form.Item>
-        </Form>
+        {addPhase === "form" ? (
+          <>
+            <Form form={addForm} layout="vertical">
+              <Form.Item name="repoUrl" label="Git 仓库 URL（含 gfc-platform）" rules={[{ required: true }]}>
+                <Input />
+              </Form.Item>
+              <Form.Item name="nodeName" label="节点名称 NODE_NAME" rules={[{ required: true }]}>
+                <Input />
+              </Form.Item>
+              <Form.Item name="region" label="Region" rules={[{ required: true }]}>
+                <Input />
+              </Form.Item>
+              <Form.Item name="serverUrl" label="控制平台 API 地址 SERVER_URL" rules={[{ required: true }]}>
+                <Input />
+              </Form.Item>
+              <Form.Item name="serverUrlFallback" label="备用控制平台 API 地址 SERVER_URL_FALLBACK（可选）">
+                <Input />
+              </Form.Item>
+              <Form.Item
+                name="bootstrapToken"
+                label="Bootstrap Token（转发节点激活）"
+                rules={[{ required: true }]}
+              >
+                <Input.Password disabled />
+              </Form.Item>
+              <Form.Item
+                name="tproxyIface"
+                label="TPROXY 入向网卡 GFC_TPROXY_IFACE（选填；仅以太网/VyOS 接入时需要）"
+              >
+                <Input placeholder="例如: ens224 / eth0；不接骨干可留空" />
+              </Form.Item>
+              <Form.Item
+                name="snatIface"
+                label="SNAT 出口网卡 GFC_SNAT_IFACE（必填）"
+                rules={[{ required: true, message: "请填写 SNAT 出口网卡" }]}
+              >
+                <Input placeholder="例如: eth0 / ens160；如确需自动探测可手填 auto" />
+              </Form.Item>
+            </Form>
 
-        <Typography.Paragraph type="secondary" style={{ marginTop: 14 }}>
-          生成命令的源码目录固定为 <code>/opt/sip-proxy</code>，运行目录默认 <code>/opt/gfc-node</code>。
-          请将整段命令粘贴到目标转发节点的 shell 执行；安装完成后节点会自动激活并出现在列表中。
-        </Typography.Paragraph>
-        <Typography.Paragraph type="secondary">
-          <code>auto</code> 的含义是由安装脚本按系统 IPv4 默认路由自动识别出网口。为减少多网卡机器误判，平台不再默认填
-          <code>auto</code>；如你确认节点只有单一默认出口，可手工填写 <code>auto</code>。
-        </Typography.Paragraph>
+            <Typography.Paragraph type="secondary" style={{ marginTop: 14 }}>
+              生成命令的源码目录固定为 <code>/opt/sip-proxy</code>，运行目录默认 <code>/opt/gfc-node</code>。
+              请将整段命令粘贴到目标转发节点的 shell 执行；安装完成后节点会自动激活并出现在列表中。
+            </Typography.Paragraph>
+            <Typography.Paragraph type="secondary">
+              <code>auto</code> 的含义是由安装脚本按系统 IPv4 默认路由自动识别出网口。为减少多网卡机器误判，平台不再默认填
+              <code>auto</code>；如你确认节点只有单一默认出口，可手工填写 <code>auto</code>。
+            </Typography.Paragraph>
 
-        <Input.TextArea
-          value={addCmd || ""}
-          readOnly
-          rows={7}
-          style={{ fontFamily: "monospace" }}
-          placeholder="点击「生成安装命令」后这里会显示可复制的一键命令"
-        />
-        <Space style={{ marginTop: 10 }}>
-          <Button
-            disabled={!addCmd}
-            onClick={() => {
-              void copyToClipboard(addCmd)
-                .then(() => message.success("已复制"))
-                .catch((e) => message.error(String(e)));
-            }}
-          >
-            复制命令
-          </Button>
-        </Space>
+            <Input.TextArea
+              value={addCmd || ""}
+              readOnly
+              rows={7}
+              style={{ fontFamily: "monospace" }}
+              placeholder="点击「生成安装命令」后这里会显示可复制的一键命令"
+            />
+            <Space style={{ marginTop: 10 }}>
+              <Button
+                disabled={!addCmd}
+                onClick={() => {
+                  void copyToClipboard(addCmd)
+                    .then(() => message.success("已复制"))
+                    .catch((e) => message.error(String(e)));
+                }}
+              >
+                复制命令
+              </Button>
+            </Space>
+          </>
+        ) : (
+          <>
+            <Steps
+              size="small"
+              current={waitNode ? (heartbeatOk ? 4 : 2) : 1}
+              status={heartbeatOk ? "finish" : "process"}
+              items={[
+                { title: "生成命令", description: "已生成" },
+                { title: "节点安装", description: waitNode ? "已激活" : "执行中" },
+                { title: "节点激活", description: waitNode ? `#${waitNode.id}` : "等待中" },
+                { title: "心跳上线", description: heartbeatOk ? "正常" : "等待中" },
+              ]}
+              style={{ marginBottom: 18 }}
+            />
+            <Alert
+              type={heartbeatOk ? "success" : "info"}
+              showIcon
+              message={
+                heartbeatOk
+                  ? `节点已上线：${waitNode?.name} (#${waitNode?.id})，可关闭窗口继续配置线路`
+                  : waitNode
+                    ? `节点已激活（#${waitNode.id}${waitNode.publicIp ? ` · ${waitNode.publicIp}` : ""}），等待首次心跳…`
+                    : "等待节点激活：请先在目标服务器执行下面的安装命令"
+              }
+              description={`已等待 ${formatWaitElapsed(waitElapsed)}`}
+              style={{ marginBottom: 14 }}
+            />
+            {!waitNode && waitElapsed >= 90 && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 14 }}
+                message="超过 90 秒仍未看到节点激活，按顺序排查"
+                description={
+                  <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+                    <div>1. 安装命令是否完整执行且退出码为 0（末尾应出现 activate 成功日志）</div>
+                    <div>2. 节点能否访问控制平台：<code>curl -m 5 {defaultApiUrl}/health</code></div>
+                    <div>3. Bootstrap Token 是否与「平台安全」中的一致（命令里不要带多余空格）</div>
+                    <div>4. 节点日志：<code>sudo journalctl -u gfc-node-agent -n 100 --no-pager</code></div>
+                    <div>5. 磁盘是否被日志打满：<code>df -h /var</code>（满盘会导致 agent 退出码 120 反复重启）</div>
+                    <div>6. 若节点曾装过：清理 <code>/opt/gfc-node/node-agent/state/node_state.json</code> 后重跑命令</div>
+                  </div>
+                }
+              />
+            )}
+            {waitNode && !heartbeatOk && waitElapsed >= 45 && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 14 }}
+                message="节点已激活但未收到心跳，按顺序排查"
+                description={
+                  <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+                    <div>1. 确认节点到控制平台 8181 可达：<code>curl -m 5 {defaultApiUrl}/health</code></div>
+                    <div>2. 检查 <code>/etc/gfc-node/gfc.env</code> 中 SERVER_URL / NODE_TOKEN 是否写入</div>
+                    <div>3. 查看服务状态：<code>systemctl status gfc-node-agent --no-pager</code></div>
+                    <div>4. 心跳间隔约 10 秒；若 agent 在重启循环，优先看 <code>journalctl -u gfc-node-agent -n 100</code></div>
+                  </div>
+                }
+              />
+            )}
+            <Typography.Paragraph type="secondary" style={{ marginTop: 4 }}>
+              安装命令（可在节点上重复执行）：
+            </Typography.Paragraph>
+            <Input.TextArea
+              value={addCmd || ""}
+              readOnly
+              rows={6}
+              style={{ fontFamily: "monospace" }}
+            />
+            <Space style={{ marginTop: 10 }}>
+              <Button
+                disabled={!addCmd}
+                onClick={() => {
+                  void copyToClipboard(addCmd)
+                    .then(() => message.success("已复制"))
+                    .catch((e) => message.error(String(e)));
+                }}
+              >
+                复制命令
+              </Button>
+            </Space>
+          </>
+        )}
       </Modal>
 
       <Modal

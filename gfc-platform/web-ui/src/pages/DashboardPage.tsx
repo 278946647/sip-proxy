@@ -159,7 +159,7 @@ export function DashboardPage() {
             转发节点
           </Button>
           <Button icon={<GlobalOutlined />} onClick={() => nav("/lines")}>
-            线路管理
+            代理线路
           </Button>
           <Button icon={<MobileOutlined />} onClick={() => nav("/client-devices")}>
             客户端
