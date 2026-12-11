@@ -2,6 +2,7 @@ import {
   Alert,
   Button,
   Dropdown,
+  Input,
   Modal,
   Space,
   Table,
@@ -11,10 +12,12 @@ import {
   message,
 } from "antd";
 import type { MenuProps } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { DeleteOutlined, DownOutlined, EyeOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPost } from "../api/client";
+import { ColumnSettings } from "../components/ColumnSettings";
 import { formatApiTime, formatApiTimeFromNow, nowDisplay } from "../utils/datetime";
 import { openRemoteTarget } from "../lib/openRemote";
 import { confirmHardRetire } from "../utils/dangerousConfirm";
@@ -37,7 +40,38 @@ type TombstoneRow = {
   lanMac: string | null;
   retiredAt: string;
   retiredBy: string | null;
+  reclaimedAt: string | null;
 };
+
+const COLUMN_STORAGE_KEY = "gfc_client_devices_visible_columns";
+
+// 可勾选的列（顺序即展示顺序）
+const COLUMN_OPTIONS = [
+  { key: "name", label: "设备名称" },
+  { key: "management", label: "管控状态" },
+  { key: "service", label: "业务状态" },
+  { key: "line", label: "关联线路" },
+  { key: "routing", label: "代理模式" },
+  { key: "agentVersion", label: "Agent 版本" },
+  { key: "lastSeen", label: "最后在线" },
+  { key: "actions", label: "操作" },
+] as const;
+
+const DEFAULT_VISIBLE_COLUMNS = ["name", "management", "service", "line", "lastSeen", "actions"];
+
+function loadVisibleColumns(): string[] {
+  try {
+    const raw = localStorage.getItem(COLUMN_STORAGE_KEY);
+    if (!raw) return DEFAULT_VISIBLE_COLUMNS;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_VISIBLE_COLUMNS;
+    return parsed.filter(
+      (k): k is string => typeof k === "string" && COLUMN_OPTIONS.some((c) => c.key === k)
+    );
+  } catch {
+    return DEFAULT_VISIBLE_COLUMNS;
+  }
+}
 
 const SERVICE_REASON_LABEL: Record<string, string> = {
   line_disabled: "线路已禁用",
@@ -46,6 +80,12 @@ const SERVICE_REASON_LABEL: Record<string, string> = {
   awaiting_line: "托管·待分配",
   node_offline: "节点离线",
   agent_not_active: "Agent 未就绪",
+};
+
+const ROUTING_SCHEME_LABEL: Record<string, string> = {
+  split: "规则分流",
+  global: "全局代理",
+  direct: "直连",
 };
 
 function managementTag(state: ClientDeviceListItem["managementState"]) {
@@ -127,17 +167,35 @@ export function ClientDevicesPage() {
   const [loading, setLoading] = useState(false);
   const [lastRefresh, setLastRefresh] = useState(nowDisplay());
   const [activeTab, setActiveTab] = useState<DeviceTab>("all");
+  const [queryDraft, setQueryDraft] = useState("");
+  const [search, setSearch] = useState("");
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(loadVisibleColumns);
   const [tombOpen, setTombOpen] = useState(false);
   const [tombs, setTombs] = useState<TombstoneRow[]>([]);
   const [tombLoading, setTombLoading] = useState(false);
+  const [tombSearch, setTombSearch] = useState("");
+  const [tombOnlyReclaimed, setTombOnlyReclaimed] = useState<"unclaimed" | "reclaimed" | "all">("unclaimed");
+  const [tombSelected, setTombSelected] = useState<number[]>([]);
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(queryDraft.trim()), 400);
+    return () => window.clearTimeout(timer);
+  }, [queryDraft]);
+
+  const updateVisibleColumns = (keys: string[]) => {
+    setVisibleColumns(keys);
+    localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(keys));
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const params = new URLSearchParams({ page_size: "200" });
+      if (search) params.set("search", search);
       const res = await apiGet<{ total: number; items: Record<string, unknown>[] }>(
-        "/admin/client-devices?page_size=200"
+        `/admin/client-devices?${params.toString()}`
       );
       setItems(res.items.map(mapClientDevice));
       const lineRes = await apiGet<{ total: number; items: Record<string, unknown>[] }>(
@@ -150,27 +208,72 @@ export function ClientDevicesPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [search]);
 
-  const loadTombs = async () => {
+  const loadTombs = async (opts?: { onlyReclaimed?: "unclaimed" | "reclaimed" | "all"; search?: string }) => {
     setTombLoading(true);
     try {
-      const rows = await apiGet<Record<string, unknown>[]>("/admin/client-devices/tombstones");
-      setTombs(
-        rows.map((r) => ({
-          id: r.id as number,
-          deviceKey: r.device_key as string,
-          formerName: (r.former_name as string | null) ?? null,
-          lanMac: (r.lan_mac as string | null) ?? null,
-          retiredAt: r.retired_at as string,
-          retiredBy: (r.retired_by as string | null) ?? null,
-        }))
+      const mode = opts?.onlyReclaimed ?? tombOnlyReclaimed;
+      const kw = (opts?.search ?? tombSearch).trim();
+      const params = new URLSearchParams();
+      if (mode !== "unclaimed") params.set("include_reclaimed", "true");
+      if (kw) params.set("search", kw);
+      const qs = params.toString();
+      const rows = await apiGet<Record<string, unknown>[]>(
+        `/admin/client-devices/tombstones${qs ? `?${qs}` : ""}`
       );
+      setTombs(
+        rows
+          .filter((r) => (mode === "reclaimed" ? Boolean(r.reclaimed_at) : mode === "unclaimed" ? !r.reclaimed_at : true))
+          .map((r) => ({
+            id: r.id as number,
+            deviceKey: r.device_key as string,
+            formerName: (r.former_name as string | null) ?? null,
+            lanMac: (r.lan_mac as string | null) ?? null,
+            retiredAt: r.retired_at as string,
+            retiredBy: (r.retired_by as string | null) ?? null,
+            reclaimedAt: (r.reclaimed_at as string | null) ?? null,
+          }))
+      );
+      setTombSelected([]);
     } catch (e) {
       message.error(String(e));
     } finally {
       setTombLoading(false);
     }
+  };
+
+  const purgeTombs = (ids: number[]) => {
+    if (!ids.length) return;
+    const target = ids.length === 1 ? (tombs.find((t) => t.id === ids[0])?.deviceKey ?? "") : `${ids.length} 条记录`;
+    Modal.confirm({
+      title: "删除退库记录",
+      okText: "确认删除",
+      okButtonProps: { danger: true },
+      content: (
+        <Space direction="vertical" size={6}>
+          <Typography.Text>
+            将删除 <Typography.Text strong>{target}</Typography.Text> 的退库墓碑。
+          </Typography.Text>
+          <Typography.Text type="danger">
+            删除后 device_key 黑名单立即解除：该设备再次上线会被当成新设备入库，需要重新分配线路。
+          </Typography.Text>
+        </Space>
+      ),
+      onOk: async () => {
+        try {
+          const res = await apiPost<{ deleted: number; message?: string }>(
+            "/admin/client-devices/tombstones/delete",
+            { ids, confirm: true }
+          );
+          message.success(res.message || `已删除 ${res.deleted} 条`);
+          await loadTombs();
+          void load();
+        } catch (e) {
+          message.error(String(e));
+        }
+      },
+    });
   };
 
   useEffect(() => {
@@ -244,6 +347,118 @@ export function ClientDevicesPage() {
     ],
   });
 
+  const allColumns: ColumnsType<ClientDeviceListItem> = [
+    {
+      key: "name",
+      title: "设备名称",
+      render: (_, row) => (
+        <Link to={`/client-devices/${row.id}`}>
+          <Typography.Text strong>{row.name}</Typography.Text>
+        </Link>
+      ),
+    },
+    {
+      key: "management",
+      title: "管控状态",
+      render: (_, row) => managementTag(row.managementState),
+    },
+    {
+      key: "service",
+      title: "业务状态",
+      render: (_, row) => (
+        <Space direction="vertical" size={2}>
+          {serviceTag(row)}
+          {row.serviceReason ? (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {SERVICE_REASON_LABEL[row.serviceReason] ?? row.serviceReason}
+            </Typography.Text>
+          ) : null}
+        </Space>
+      ),
+    },
+    {
+      key: "line",
+      title: "关联线路",
+      render: (_, row) => <LineSummary row={row} lines={lines} />,
+    },
+    {
+      key: "routing",
+      title: "代理模式",
+      render: (_, row) => (
+        <Tag
+          color={
+            row.routingScheme === "global"
+              ? "purple"
+              : row.routingScheme === "direct"
+                ? "default"
+                : "blue"
+          }
+        >
+          {ROUTING_SCHEME_LABEL[row.routingScheme] ?? row.routingScheme}
+        </Tag>
+      ),
+    },
+    {
+      key: "agentVersion",
+      title: "Agent 版本",
+      render: (_, row) => row.agentVersion || "—",
+    },
+    {
+      key: "lastSeen",
+      title: "最后在线",
+      render: (_, row) =>
+        row.lastSeenAt ? (
+          <Space direction="vertical" size={0}>
+            <span>{formatApiTime(row.lastSeenAt, "MM-DD HH:mm:ss")}</span>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {formatApiTimeFromNow(row.lastSeenAt)}
+            </Typography.Text>
+          </Space>
+        ) : (
+          "-"
+        ),
+    },
+    {
+      key: "actions",
+      title: "操作",
+      render: (_, row) => (
+        <Space wrap>
+          <Button
+            size="small"
+            icon={<EyeOutlined />}
+            onClick={() => nav(`/client-devices/${row.id}`)}
+          >
+            详情
+          </Button>
+          {perms.canRemoteAccess && (
+            <Dropdown menu={remoteMenu(row)} disabled={!remoteReady(row)}>
+              <Button size="small">
+                远程 <DownOutlined />
+              </Button>
+            </Dropdown>
+          )}
+          {(perms.canDeleteStructural || isOperatorDeletableClient(row)) && (
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              onClick={() =>
+                confirmHardRetire(row.name, () => deleteRow(row), {
+                  codeCleared: row.codeCleared,
+                  lineBound: !!row.lineId,
+                })
+              }
+            >
+              硬退库
+            </Button>
+          )}
+        </Space>
+      ),
+    },
+  ];
+
+  const columns = allColumns.filter((c) => visibleColumns.includes(String(c.key)));
+
   return (
     <div>
       <div className="gfc-content-header" style={{ display: "flex", justifyContent: "space-between" }}>
@@ -290,6 +505,24 @@ export function ClientDevicesPage() {
         ]}
       />
 
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 8 }}>
+        <Space wrap>
+          <ColumnSettings
+            columns={COLUMN_OPTIONS.map((c) => ({ key: c.key, label: c.label }))}
+            value={visibleColumns}
+            onChange={updateVisibleColumns}
+            onReset={() => updateVisibleColumns([...DEFAULT_VISIBLE_COLUMNS])}
+          />
+          <Input.Search
+            allowClear
+            placeholder="搜索名称 / Device Key / MAC"
+            style={{ width: 280 }}
+            value={queryDraft}
+            onChange={(e) => setQueryDraft(e.target.value)}
+          />
+        </Space>
+      </div>
+
       <Table
         rowKey="id"
         loading={loading}
@@ -303,88 +536,7 @@ export function ClientDevicesPage() {
             </>
           ),
         }}
-        columns={[
-          {
-            title: "设备名称",
-            render: (_, row) => (
-              <Link to={`/client-devices/${row.id}`}>
-                <Typography.Text strong>{row.name}</Typography.Text>
-              </Link>
-            ),
-          },
-          {
-            title: "管控状态",
-            render: (_, row) => managementTag(row.managementState),
-          },
-          {
-            title: "业务状态",
-            render: (_, row) => (
-              <Space direction="vertical" size={2}>
-                {serviceTag(row)}
-                {row.serviceReason ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {SERVICE_REASON_LABEL[row.serviceReason] ?? row.serviceReason}
-                  </Typography.Text>
-                ) : null}
-              </Space>
-            ),
-          },
-          {
-            title: "关联线路",
-            render: (_, row) => <LineSummary row={row} lines={lines} />,
-          },
-          {
-            title: "最后在线",
-            dataIndex: "lastSeenAt",
-            render: (v: string | null) =>
-              v ? (
-                <Space direction="vertical" size={0}>
-                  <span>{formatApiTime(v, "MM-DD HH:mm:ss")}</span>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {formatApiTimeFromNow(v)}
-                  </Typography.Text>
-                </Space>
-              ) : (
-                "-"
-              ),
-          },
-          {
-            title: "操作",
-            render: (_, row) => (
-              <Space wrap>
-                <Button
-                  size="small"
-                  icon={<EyeOutlined />}
-                  onClick={() => nav(`/client-devices/${row.id}`)}
-                >
-                  详情
-                </Button>
-                {perms.canRemoteAccess && (
-                  <Dropdown menu={remoteMenu(row)} disabled={!remoteReady(row)}>
-                    <Button size="small">
-                      远程 <DownOutlined />
-                    </Button>
-                  </Dropdown>
-                )}
-                {(perms.canDeleteStructural || isOperatorDeletableClient(row)) && (
-                  <Button
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    onClick={() =>
-                      confirmHardRetire(row.name, () => deleteRow(row), {
-                        codeCleared: row.codeCleared,
-                        lineBound: !!row.lineId,
-                      })
-                    }
-                  >
-                    硬退库
-                  </Button>
-                )}
-              </Space>
-            ),
-          },
-        ]}
+        columns={columns}
       />
 
       <Modal
@@ -392,13 +544,59 @@ export function ClientDevicesPage() {
         open={tombOpen}
         onCancel={() => setTombOpen(false)}
         footer={null}
-        width={720}
+        width={860}
       >
+        <Space wrap style={{ marginBottom: 12 }}>
+          <Input.Search
+            allowClear
+            placeholder="搜索 Device Key / 名称 / MAC"
+            style={{ width: 260 }}
+            value={tombSearch}
+            onChange={(e) => setTombSearch(e.target.value)}
+            onSearch={(v) => void loadTombs({ search: v })}
+          />
+          <Space.Compact>
+            {([
+              { key: "unclaimed", label: "未认领" },
+              { key: "reclaimed", label: "已认领" },
+              { key: "all", label: "全部" },
+            ] as const).map((opt) => (
+              <Button
+                key={opt.key}
+                type={tombOnlyReclaimed === opt.key ? "primary" : "default"}
+                onClick={() => {
+                  setTombOnlyReclaimed(opt.key);
+                  void loadTombs({ onlyReclaimed: opt.key });
+                }}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </Space.Compact>
+          {perms.canDeleteStructural ? (
+            <Button
+              danger
+              disabled={!tombSelected.length}
+              icon={<DeleteOutlined />}
+              onClick={() => purgeTombs(tombSelected)}
+            >
+              删除所选 {tombSelected.length ? `(${tombSelected.length})` : ""}
+            </Button>
+          ) : null}
+        </Space>
         <Table
           rowKey="id"
           loading={tombLoading}
           dataSource={tombs}
-          pagination={false}
+          pagination={{ pageSize: 20, showSizeChanger: false }}
+          rowSelection={
+            perms.canDeleteStructural
+              ? {
+                  selectedRowKeys: tombSelected,
+                  onChange: (keys) => setTombSelected(keys as number[]),
+                }
+              : undefined
+          }
           locale={{ emptyText: "暂无已退库设备" }}
           columns={[
             { title: "原名称", dataIndex: "formerName", render: (v: string | null) => v || "—" },
@@ -407,13 +605,30 @@ export function ClientDevicesPage() {
             { title: "退库时间", dataIndex: "retiredAt", render: (v: string) => formatApiTime(v) },
             { title: "操作人", dataIndex: "retiredBy", render: (v: string | null) => v || "—" },
             {
-              title: "操作",
+              title: "认领状态",
               render: (_, row) =>
-                writable ? (
-                  <Button type="link" onClick={() => void reclaim(row.deviceKey)}>
-                    重新认领
-                  </Button>
-                ) : null,
+                row.reclaimedAt ? (
+                  <Tag color="green">已认领</Tag>
+                ) : (
+                  <Tag color="orange">未认领</Tag>
+                ),
+            },
+            {
+              title: "操作",
+              render: (_, row) => (
+                <Space>
+                  {writable && !row.reclaimedAt ? (
+                    <Button type="link" onClick={() => void reclaim(row.deviceKey)}>
+                      重新认领
+                    </Button>
+                  ) : null}
+                  {perms.canDeleteStructural ? (
+                    <Button type="link" danger onClick={() => purgeTombs([row.id])}>
+                      删除
+                    </Button>
+                  ) : null}
+                </Space>
+              ),
             },
           ]}
         />

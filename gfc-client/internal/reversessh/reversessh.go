@@ -29,6 +29,7 @@ type Command struct {
 	ExpiresAt string
 	SSHPort   int
 	HTTPPort  int
+	WebPort   int
 	Targets   []string
 }
 
@@ -91,6 +92,7 @@ func ParseCommand(raw map[string]any) *Command {
 	if ports, ok := raw["ports"].(map[string]any); ok {
 		cmd.SSHPort = jsonInt(ports["ssh"])
 		cmd.HTTPPort = jsonInt(ports["http"])
+		cmd.WebPort = jsonInt(ports["web"])
 	}
 	if cmd.SSHPort <= 0 {
 		cmd.SSHPort = jsonInt(raw["reverse_ssh_port"])
@@ -148,9 +150,9 @@ func (m *Manager) SyncCommand(cmd *Command) (bool, string) {
 	}
 	m.lastCmd = next
 	if platform.IsOpenWrt() {
-		return m.syncOpenWrt(cmd.Host, user, cmd.Port, cmd.SSHPort, cmd.HTTPPort, cmd.Targets)
+		return m.syncOpenWrt(cmd.Host, user, cmd.Port, cmd.SSHPort, cmd.HTTPPort, cmd.WebPort, cmd.Targets)
 	}
-	return m.syncSystemd(cmd.Host, user, cmd.Port, cmd.SSHPort, cmd.HTTPPort, cmd.Targets)
+	return m.syncSystemd(cmd.Host, user, cmd.Port, cmd.SSHPort, cmd.HTTPPort, cmd.WebPort, cmd.Targets)
 }
 
 func (m *Manager) isActive() bool {
@@ -209,14 +211,14 @@ func (m *Manager) Status() map[string]any {
 	}
 }
 
-func (m *Manager) syncSystemd(host, user string, sshdPort, revSSH, revHTTP int, targets []string) (bool, string) {
+func (m *Manager) syncSystemd(host, user string, sshdPort, revSSH, revHTTP, revWeb int, targets []string) (bool, string) {
 	bin, err := autosshBin()
 	if err != nil {
 		return false, err.Error()
 	}
 	unitPath := "/etc/systemd/system/gfc-reverse-ssh.service"
 	identity := filepath.Join(m.cfg.Paths.Etc, "reverse_ssh_id")
-	script := m.buildScript(bin, host, user, sshdPort, revSSH, revHTTP, targets, identity)
+	script := m.buildScript(bin, host, user, sshdPort, revSSH, revHTTP, revWeb, targets, identity)
 	if err := os.WriteFile(unitPath, []byte(script), 0o644); err != nil {
 		return false, err.Error()
 	}
@@ -240,12 +242,12 @@ func sshForwardOpts() string {
 
 func (m *Manager) openWrtRunnerContent(
 	bin, host, user string,
-	sshdPort, revSSH, revHTTP int,
+	sshdPort, revSSH, revHTTP, revWeb int,
 	targets []string,
 	identity string,
 ) string {
 	localSSH := envInt("GFC_SSH_PORT", 212)
-	remote := m.buildRemoteArgs(revSSH, revHTTP, targets, localSSH)
+	remote := m.buildRemoteArgs(revSSH, revHTTP, revWeb, targets, localSSH)
 	opts := sshForwardOpts()
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -258,13 +260,13 @@ exec "$AUTOSSH_BIN" -M 0 -N -p %d %s -i "$IDENTITY" %s %s@%s
 `, bin, identity, sshdPort, opts, remote, user, host)
 }
 
-func (m *Manager) syncOpenWrt(host, user string, sshdPort, revSSH, revHTTP int, targets []string) (bool, string) {
+func (m *Manager) syncOpenWrt(host, user string, sshdPort, revSSH, revHTTP, revWeb int, targets []string) (bool, string) {
 	bin, err := autosshBin()
 	if err != nil {
 		return false, err.Error()
 	}
 	identity := filepath.Join(m.cfg.Paths.Etc, "reverse_ssh_id")
-	runner := m.openWrtRunnerContent(bin, host, user, sshdPort, revSSH, revHTTP, targets, identity)
+	runner := m.openWrtRunnerContent(bin, host, user, sshdPort, revSSH, revHTTP, revWeb, targets, identity)
 	if cur, err := os.ReadFile(openWrtRunnerPath); err == nil && string(cur) == runner && m.isActive() {
 		return true, fmt.Sprintf("reverse ssh active :%d -> %s:%d", revSSH, host, sshdPort)
 	}
@@ -332,24 +334,32 @@ func (m *Manager) writeOpenWrtRunner(content string) error {
 	return os.WriteFile(openWrtRunnerPath, []byte(content), 0o755)
 }
 
-func (m *Manager) buildRemoteArgs(revSSH, revHTTP int, targets []string, localSSH int) string {
+func (m *Manager) buildRemoteArgs(revSSH, revHTTP, revWeb int, targets []string, localSSH int) string {
 	wantHTTP := false
+	wantWeb := false
 	for _, t := range targets {
-		if t == "web" || t == "flash" {
+		switch t {
+		case "web":
+			// Web 后台走独立端口（gfc-api admin 模式），刷码页仍走 :80。
 			wantHTTP = true
-			break
+			wantWeb = true
+		case "flash":
+			wantHTTP = true
 		}
 	}
 	parts := []string{fmt.Sprintf("-R 127.0.0.1:%d:127.0.0.1:%d", revSSH, localSSH)}
 	if wantHTTP && revHTTP > 0 {
 		parts = append(parts, fmt.Sprintf("-R 127.0.0.1:%d:127.0.0.1:80", revHTTP))
 	}
+	if wantWeb && revWeb > 0 {
+		parts = append(parts, fmt.Sprintf("-R 127.0.0.1:%d:127.0.0.1:%d", revWeb, m.cfg.WebPort))
+	}
 	return strings.Join(parts, " ")
 }
 
-func (m *Manager) buildScript(autosshBin, host, user string, sshdPort, revSSH, revHTTP int, targets []string, identity string) string {
+func (m *Manager) buildScript(autosshBin, host, user string, sshdPort, revSSH, revHTTP, revWeb int, targets []string, identity string) string {
 	localSSH := envInt("GFC_SSH_PORT", 212)
-	remote := m.buildRemoteArgs(revSSH, revHTTP, targets, localSSH)
+	remote := m.buildRemoteArgs(revSSH, revHTTP, revWeb, targets, localSSH)
 	opts := sshForwardOpts()
 	return fmt.Sprintf(`[Unit]
 Description=GFC Reverse SSH Tunnel

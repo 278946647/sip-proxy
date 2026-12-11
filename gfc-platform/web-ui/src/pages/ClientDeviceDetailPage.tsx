@@ -57,8 +57,9 @@ const PROXY_MODE_LABEL: Record<DeviceProxyMode, string> = {
 };
 
 const ROUTING_SCHEME_LABEL: Record<DeviceRoutingScheme, string> = {
-  split: "分流模式",
-  global: "全局模式",
+  split: "规则分流",
+  global: "全局代理",
+  direct: "直连",
 };
 
 function serviceTag(item: ClientDeviceDetail) {
@@ -551,7 +552,7 @@ export function ClientDeviceDetailPage() {
         <Col xs={24}>
           <Card title="代理模式（分流范围）">
             <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-              决定国内流量是否进入代理（nft 分流 / 全局）。
+              与盒子「代理模式」三档一一对应：规则分流 / 全局代理 / 直连。任一端修改都会同步到另一端。
             </Typography.Paragraph>
             <Radio.Group
               value={routingDraft}
@@ -560,15 +561,21 @@ export function ClientDeviceDetailPage() {
               style={{ display: "flex", flexDirection: "column", gap: 8 }}
             >
               <Radio value="split">
-                <Typography.Text strong>分流模式</Typography.Text>
+                <Typography.Text strong>规则分流</Typography.Text>
                 <div style={{ color: "#64748b", fontSize: 13, marginLeft: 24 }}>
                   国内直连，国际流量走代理（默认）
                 </div>
               </Radio>
               <Radio value="global">
-                <Typography.Text strong>全局模式</Typography.Text>
+                <Typography.Text strong>全局代理</Typography.Text>
                 <div style={{ color: "#64748b", fontSize: 13, marginLeft: 24 }}>
                   全部流量走国际出口
+                </div>
+              </Radio>
+              <Radio value="direct">
+                <Typography.Text strong>直连</Typography.Text>
+                <div style={{ color: "#64748b", fontSize: 13, marginLeft: 24 }}>
+                  全部流量走本地出口，仅命中策略的流量走代理
                 </div>
               </Radio>
             </Radio.Group>

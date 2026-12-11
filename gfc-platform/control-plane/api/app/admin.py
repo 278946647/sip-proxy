@@ -98,6 +98,7 @@ from .schemas import (
     ClientDeviceListItem,
     ClientDeviceReclaimIn,
     ClientDeviceTombstoneOut,
+    ClientDeviceTombstonePurgeIn,
     ClientDeviceUpdateIn,
     ClientDeviceUpgradeIn,
     PaginatedLines,
@@ -134,6 +135,9 @@ from .vpn_pki import PkiError, generate_static_key, issue_client_cert, pki_statu
 from .vyos_template import render_vyos_openvpn_server
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(get_current_user)])
+
+# 已认领墓碑保留天数（历史记录，超期自动清理）
+TOMBSTONE_RETENTION_DAYS = 90
 
 
 def _sanitize_tid_label(raw: str) -> str:
@@ -2006,7 +2010,7 @@ def _reverse_session_urls(device: ClientDevice) -> dict[str, str | None]:
     if device.reverse_ssh_port:
         urls["ssh"] = f"ssh://127.0.0.1:{device.reverse_ssh_port}"
     if device.id:
-        urls["web"] = f"/remote/{device.id}/luci/admin/gfc/status/overview"
+        urls["web"] = f"/remote/{device.id}/web/"
         urls["flash"] = f"/remote/{device.id}/flash/"
     return urls
 
@@ -2019,10 +2023,11 @@ def _reverse_session_out(device: ClientDevice) -> ReverseSSHSessionOut:
     if ready:
         state = "ready"
     ports = None
-    if device.reverse_ssh_port or device.reverse_http_port:
+    if device.reverse_ssh_port or device.reverse_http_port or device.reverse_web_port:
         ports = ReverseSSHPortsOut(
             ssh=device.reverse_ssh_port,
             http=device.reverse_http_port,
+            web=device.reverse_web_port,
         )
     targets: list[str] = []
     raw = device.reverse_ssh_session_targets or ""
@@ -2072,6 +2077,7 @@ def _client_device_list_item(device: ClientDevice) -> ClientDeviceListItem:
         line_tid=line.tid if line else None,
         reverse_ssh_port=device.reverse_ssh_port,
         reverse_http_port=device.reverse_http_port,
+        reverse_web_port=device.reverse_web_port,
         ssh_public_key_registered=bool(device.ssh_public_key),
         reverse_ssh_session_state=session_state(device),
         proxy_mode=device.proxy_mode or "gateway",
@@ -2133,10 +2139,29 @@ async def list_client_devices(
 async def list_client_device_tombstones(
     session: AsyncSession = Depends(get_session),
     include_reclaimed: bool = Query(False),
+    search: str | None = Query(None, description="按 device_key / 原名称 / MAC 模糊搜索"),
 ) -> list[ClientDeviceTombstoneOut]:
+    # 已认领墓碑只作历史记录，超过保留期自动清理；不影响任何在用黑名单（未认领记录永不自动删）。
+    await session.execute(
+        delete(ClientDeviceTombstone).where(
+            ClientDeviceTombstone.reclaimed_at.is_not(None),
+            ClientDeviceTombstone.reclaimed_at
+            < utc_now() - dt.timedelta(days=TOMBSTONE_RETENTION_DAYS),
+        )
+    )
+    await session.commit()
     stmt = select(ClientDeviceTombstone).order_by(ClientDeviceTombstone.retired_at.desc())
     if not include_reclaimed:
         stmt = stmt.where(ClientDeviceTombstone.reclaimed_at.is_(None))
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                ClientDeviceTombstone.device_key.ilike(like),
+                ClientDeviceTombstone.former_name.ilike(like),
+                ClientDeviceTombstone.lan_mac.ilike(like),
+            )
+        )
     rows = (await session.execute(stmt)).scalars().all()
     return [
         ClientDeviceTombstoneOut(
@@ -2151,6 +2176,47 @@ async def list_client_device_tombstones(
         )
         for r in rows
     ]
+
+
+@router.post(
+    "/client-devices/tombstones/delete",
+    dependencies=[Depends(require_action("delete"))],
+)
+async def purge_client_device_tombstones(
+    body: ClientDeviceTombstonePurgeIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """删除已退库墓碑。删除即解除 device_key 黑名单：设备再次上线会被当作新设备。"""
+    if not body.confirm:
+        raise HTTPException(400, "destructive action requires confirm=true")
+    ids = [int(i) for i in body.ids]
+    rows = (
+        await session.execute(
+            select(ClientDeviceTombstone).where(ClientDeviceTombstone.id.in_(ids))
+        )
+    ).scalars().all()
+    if not rows:
+        raise HTTPException(404, "tombstone not found")
+    keys = ", ".join(r.device_key for r in rows[:5])
+    for row in rows:
+        await session.delete(row)
+    await _log_op(
+        session,
+        operator.username,
+        "purge_client_device_tombstones",
+        keys,
+        f"count={len(rows)} ids={ids}",
+    )
+    await session.commit()
+    return {
+        "ok": True,
+        "deleted": len(rows),
+        "message": (
+            f"已删除 {len(rows)} 条退库记录；对应 device_key 黑名单已解除，"
+            "设备再次上线会作为新设备入库（需重新分配线路）。"
+        ),
+    }
 
 
 @router.post(
@@ -2240,7 +2306,7 @@ async def get_client_device(
     if device.reverse_ssh_port:
         ssh_url = f"ssh://127.0.0.1:{device.reverse_ssh_port}"
     if device.id:
-        web_url = f"/remote/{device.id}/luci/admin/gfc/status/overview"
+        web_url = f"/remote/{device.id}/web/"
         flash_url = f"/remote/{device.id}/flash/"
 
     return ClientDeviceDetailOut(

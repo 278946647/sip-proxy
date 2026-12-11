@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import StatCard from '@/components/common/StatCard.vue'
 import { maintenanceApi } from '@/api/maintenance'
+import { API_BASE } from '@/api/http'
 import { textValue } from '@/utils/data'
 
 type Artifact = {
@@ -87,7 +88,7 @@ async function load() {
 
 async function loadArtifacts() {
   try {
-    const res = await fetch('/api/v1/upgrade/artifacts')
+    const res = await fetch(`${API_BASE}/upgrade/artifacts`)
     const body = await res.json()
     if (!res.ok) throw new Error(body?.error || body?.message || res.statusText)
     const data = body.data || body
@@ -139,7 +140,7 @@ async function applyRemote() {
   applying.value = true
   error.value = ''
   try {
-    const res = await fetch('/api/v1/upgrade/apply-remote', {
+    const res = await fetch(`${API_BASE}/upgrade/apply-remote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ artifact_id: selectedId.value }),
@@ -162,7 +163,7 @@ async function applyLocalPath() {
   applying.value = true
   error.value = ''
   try {
-    const res = await fetch('/api/v1/upgrade/apply-local', {
+    const res = await fetch(`${API_BASE}/upgrade/apply-local`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: localPath.value }),
@@ -185,7 +186,7 @@ async function onFileChange(ev: Event) {
   try {
     const fd = new FormData()
     fd.append('file', file)
-    const res = await fetch('/api/v1/upgrade/apply-file', { method: 'POST', body: fd })
+    const res = await fetch(`${API_BASE}/upgrade/apply-file`, { method: 'POST', body: fd })
     const body = await res.json()
     if (!res.ok) throw new Error(body?.error || body?.message || res.statusText)
     startPoll()

@@ -1,0 +1,44 @@
+---
+description: GFC 双端联动状态同步 — 平台与盒子共同处理的操作必须双向同步显示与功能
+globs:
+  - "**/gfc-platform/control-plane/api/app/**"
+  - "**/gfc-platform/web-ui/src/**"
+  - "**/gfc-client/internal/**"
+  - "**/gfc-client/web/src/**"
+alwaysApply: false
+---
+
+# 双端联动状态同步（强制）
+
+## 原则
+
+只要一个配置/状态在**控制平台**和**GFC 盒子**两端都能修改，就必须双向同步：
+
+- 平台修改 → 盒子功能与显示同步更新（经 payload 下发 / heartbeat 命令 / runtime 同步）。
+- 盒子修改 → 平台显示与数据同步更新（经 `/clients/me/runtime` 等回传接口）。
+- 平台是**唯一事实源**：两端冲突时以平台最后一次变更为准，盒子不得把平台语义静默归一化后写回。
+
+## 已确认的联动模块（新增模块必须补进此表）
+
+| 模块 | 平台字段 | 盒子落点 | 回传 |
+|------|----------|----------|------|
+| 代理模式三档 | `client_devices.routing_scheme` = `split/global/direct` | `routing-mode.json`(split/global) + `policyrouting` `default_action`(system/proxy/direct) | `POST /clients/me/runtime` 的 `routing_scheme`，按 `default_action` 反推真实档位 |
+| 盒子上线/离线、版本 | `agent_version`、`last_seen_at` | heartbeat | 每次心跳 |
+| 反向隧道目标 | `reverse_ssh_session_targets` | `-R` 端口映射（ssh/http/web） | heartbeat `reverse_ssh_status` |
+| 出口漂移 | `egress_drift_since` | metrics.egress | heartbeat metrics |
+
+## 三档语义唯一口径
+
+- `split`（规则分流）= 盒子 `default_action=system` + `routing_mode=split`
+- `global`（全局代理）= 盒子 `default_action=proxy` + `routing_mode=global`
+- `direct`（直连）= 盒子 `default_action=direct` + `routing_mode=split`
+
+禁止把 `direct` 折叠成 `split` 后再回传；比较两端状态必须用三值语义，不能用 split/global 两值。
+
+## 新增/修改联动功能时的检查清单
+
+1. 平台：schema 枚举、payload 组装、列表/详情展示文案三处一起改。
+2. 盒子：payload 解析、本地持久化、数据面 apply、Web UI 选项与文案一起改。
+3. 回传：盒子改动后必须能回传，且回传值不可被归一化丢失。
+4. 反向：平台改动后盒子需在 1 个心跳周期内生效，不需要人工重连。
+5. 两端文案保持同一套名词（规则分流 / 全局代理 / 直连），避免一端叫「分流模式」另一端叫「规则」。

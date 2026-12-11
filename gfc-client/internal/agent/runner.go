@@ -335,6 +335,9 @@ func (r *Runner) tick() {
 				State: "active", AppliedVersion: bundle.Version,
 			})
 			fmt.Printf("applied version=%s %s\n", bundle.Version, msg)
+			// payload 可能带了新的三档语义（default_action），需要重放策略尾规则。
+			r.platformApplyPending = true
+			r.tryApplyPlatformDataplane()
 		} else {
 			_ = client.AckConfig(bundle.Version, "failed", msg)
 			fmt.Printf("apply failed: %s\n", msg)
@@ -377,6 +380,10 @@ func (r *Runner) configMatches(p map[string]any) bool {
 	if payloadutil.RoutingMode(old) != payloadutil.RoutingMode(p) {
 		return false
 	}
+	// 直连与规则分流共用 split 数据面，但 default_action 不同，必须按三档比较。
+	if payloadutil.Scheme(old) != payloadutil.Scheme(p) {
+		return false
+	}
 	return r.currentSingboxMatches(p)
 }
 
@@ -390,8 +397,8 @@ func (r *Runner) reconcileRoutingScheme(cpPayload map[string]any, cpVersion, app
 	if local == nil {
 		return
 	}
-	localMode := payloadutil.RoutingMode(local)
-	cpMode := payloadutil.RoutingMode(cpPayload)
+	localMode := payloadutil.Scheme(local)
+	cpMode := payloadutil.Scheme(cpPayload)
 	if localMode == cpMode {
 		return
 	}
@@ -399,6 +406,7 @@ func (r *Runner) reconcileRoutingScheme(cpPayload map[string]any, cpVersion, app
 	if cpVersion != appliedVersion {
 		return
 	}
+	// 盒子本地改动（含直连）优先回传，避免 direct 被折叠成 split。
 	if err := cpsync.SyncRuntime(r.cfg, r.store, cpsync.Runtime{RoutingScheme: localMode}); err != nil {
 		fmt.Printf("sync routing to control plane: %v\n", err)
 	}

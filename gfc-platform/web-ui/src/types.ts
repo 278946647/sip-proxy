@@ -73,7 +73,7 @@ export type LineDetail = LineListItem & {
 };
 
 export type DeviceProxyMode = "gateway" | "bypass" | "transparent";
-export type DeviceRoutingScheme = "split" | "global";
+export type DeviceRoutingScheme = "split" | "global" | "direct";
 
 export type ClientDeviceListItem = {
   id: number;

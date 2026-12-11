@@ -4,9 +4,13 @@ import { getToken, removeToken } from '@/utils/auth'
 import type { ApiResponse } from './types/common'
 
 const http = axios.create({
-  baseURL: '/api/v1',
+  // 与 vite base 保持一致：'./' base 下解析为相对当前文档的 api/v1，
+  // 盒子直连与 /remote/{id}/web/ 前缀代理都可用。
+  baseURL: `${import.meta.env.BASE_URL}api/v1`,
   timeout: 12000,
 })
+
+export const API_BASE = `${import.meta.env.BASE_URL}api/v1`
 
 http.interceptors.request.use((config) => {
   const token = getToken()
@@ -22,8 +26,8 @@ http.interceptors.response.use(
     // Expired/invalid JWT → drop it and bounce to the login page.
     if (error?.response?.status === 401) {
       removeToken()
-      if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
-        window.location.assign('/login')
+      if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/login')) {
+        window.location.hash = '#/login'
       }
     }
     return Promise.reject(error)

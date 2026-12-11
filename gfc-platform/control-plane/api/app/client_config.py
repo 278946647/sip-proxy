@@ -75,14 +75,18 @@ def encode_platform_bootstrap_code() -> str:
     return encode_line_code(build_platform_bootstrap_payload())
 
 
+def normalize_routing_scheme(raw: str | None) -> str:
+    """平台三档语义：split（规则分流）| global（全局）| direct（直连）。"""
+    scheme = (raw or "split").strip().lower()
+    return scheme if scheme in ("split", "global", "direct") else "split"
+
+
 def build_client_disabled_payload(
     device: ClientDevice,
     reason: str = "line_disabled",
 ) -> dict[str, Any]:
     """Direct-egress mode: keep DNS hijack + SNAT, disable proxy dataplane."""
-    scheme = (device.routing_scheme or "split").strip().lower()
-    if scheme not in ("split", "global"):
-        scheme = "split"
+    scheme = normalize_routing_scheme(device.routing_scheme)
 
     return {
         "formatVersion": CLIENT_FORMAT_VERSION,
@@ -131,9 +135,7 @@ def build_client_payload(
     else:
         outbound = {"mode": "direct"}
 
-    scheme = (device.routing_scheme or "split").strip().lower()
-    if scheme not in ("split", "global"):
-        scheme = "split"
+    scheme = normalize_routing_scheme(device.routing_scheme)
 
     payload: dict[str, Any] = {
         "deviceId": device.id,

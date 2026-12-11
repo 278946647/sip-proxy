@@ -30,6 +30,7 @@ import { mapSocks } from "../types";
 import { getUser } from "../api/auth";
 import { canWrite } from "../utils/permissions";
 import { SocksProfileSelect } from "../components/SocksProfileSelect";
+import { ColumnSettings } from "../components/ColumnSettings";
 
 const LABEL_PRESETS = ["直播", "电商", "VIP", "测试", "临时"];
 
@@ -196,14 +197,11 @@ export function LinesPage() {
 
       <div className="gfc-filter-bar">
         <Space wrap>
-          <Select
-            mode="multiple"
-            placeholder="显示项"
-            style={{ minWidth: 200, maxWidth: 300 }}
-            maxTagCount="responsive"
+          <ColumnSettings
+            columns={OPTIONAL_COLUMNS.map((c) => ({ key: c.key, label: c.label }))}
             value={visibleColumns}
-            onChange={(v) => updateVisibleColumns(v as string[])}
-            options={OPTIONAL_COLUMNS.map((c) => ({ label: c.label, value: c.key }))}
+            onChange={updateVisibleColumns}
+            onReset={() => updateVisibleColumns([...DEFAULT_VISIBLE_COLUMNS])}
           />
           <Select
             placeholder="节点"

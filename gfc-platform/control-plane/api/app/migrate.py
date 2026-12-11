@@ -156,6 +156,7 @@ def _migrate_sync(sync_conn: Connection) -> None:
             "ALTER TABLE client_devices ADD COLUMN routing_scheme VARCHAR(32) DEFAULT 'split'"
         ),
         "reverse_http_port": "ALTER TABLE client_devices ADD COLUMN reverse_http_port INTEGER",
+        "reverse_web_port": "ALTER TABLE client_devices ADD COLUMN reverse_web_port INTEGER",
         "ssh_public_key": "ALTER TABLE client_devices ADD COLUMN ssh_public_key TEXT",
         "reverse_ssh_session_expires_at": (
             "ALTER TABLE client_devices ADD COLUMN reverse_ssh_session_expires_at DATETIME"
@@ -216,6 +217,7 @@ def _migrate_sync(sync_conn: Connection) -> None:
                     line_id INTEGER,
                     reverse_ssh_port INTEGER,
                     reverse_http_port INTEGER,
+                    reverse_web_port INTEGER,
                     ssh_public_key TEXT,
                     reverse_ssh_session_expires_at DATETIME,
                     reverse_ssh_session_targets TEXT,

@@ -1616,7 +1616,13 @@ func (s *Server) putSettings(c *gin.Context) {
 			return
 		}
 		result["routing_mode"] = mode
-		if syncErr := cpsync.SyncRuntime(s.cfg, s.store, cpsync.Runtime{RoutingScheme: mode}); syncErr != nil {
+		// 回传真实三档语义：直连不能折叠成 split，否则平台会显示成规则分流。
+		scheme := payload.SchemeForDefaultAction(defaultAction)
+		if defaultAction == "" {
+			scheme = mode
+		}
+		result["routing_scheme"] = scheme
+		if syncErr := cpsync.SyncRuntime(s.cfg, s.store, cpsync.Runtime{RoutingScheme: scheme}); syncErr != nil {
 			result["synced"] = false
 			result["sync_error"] = syncErr.Error()
 		} else {

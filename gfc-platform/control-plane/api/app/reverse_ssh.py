@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 
 
 def ports_per_device() -> int:
-    return max(1, settings.client_ports_per_device)
+    # ssh + 刷码页(80) + Web 后台(8080) 三个本地端口，必须连续分配。
+    return max(3, settings.client_ports_per_device)
 
 
 def ssh_port_min() -> int:
@@ -81,6 +82,8 @@ async def release_device_reverse_ports(
         ports.append(device.reverse_ssh_port)
     if device.reverse_http_port:
         ports.append(device.reverse_http_port)
+    if device.reverse_web_port:
+        ports.append(device.reverse_web_port)
     if not ports:
         return
     if cooldown <= 0:
@@ -97,8 +100,20 @@ async def release_device_reverse_ports(
         session.add(row)
 
 
-async def allocate_reverse_ports(session: AsyncSession) -> tuple[int, int]:
-    """Allocate sequential (ssh_port, http_port) from the pool."""
+async def _used_ports(session: AsyncSession) -> set[int]:
+    used: set[int] = set()
+    for col in (
+        ClientDevice.reverse_ssh_port,
+        ClientDevice.reverse_http_port,
+        ClientDevice.reverse_web_port,
+    ):
+        used |= set((await session.execute(select(col))).scalars().all())
+    used.discard(None)
+    return used | await _cooling_ports(session)
+
+
+async def allocate_reverse_ports(session: AsyncSession) -> tuple[int, int, int]:
+    """Allocate sequential (ssh_port, http_port, web_port) from the pool."""
     step = ports_per_device()
     lo = ssh_port_min()
     hi = ssh_port_max()
@@ -113,26 +128,37 @@ async def allocate_reverse_ports(session: AsyncSession) -> tuple[int, int]:
     if next_port > hi:
         raise RuntimeError(f"reverse ssh port pool exhausted ({lo}-{settings.client_ssh_port_max})")
 
-    used = set(
-        (await session.execute(select(ClientDevice.reverse_ssh_port))).scalars().all()
-    ) | set(
-        (await session.execute(select(ClientDevice.reverse_http_port))).scalars().all()
-    ) | cooled
+    used = await _used_ports(session) | cooled
     while next_port <= hi:
         pair = [next_port + i for i in range(step)]
         if all(p not in used for p in pair):
-            return pair[0], pair[1] if step > 1 else pair[0] + 1
+            return pair[0], pair[1], pair[2]
         next_port += step
     raise RuntimeError(f"reverse ssh port pool exhausted ({lo}-{settings.client_ssh_port_max})")
 
 
-async def ensure_device_reverse_ports(session: AsyncSession, device: ClientDevice) -> None:
-    """Allocate reverse SSH/HTTP ports for legacy devices missing the port pair."""
-    if device.reverse_ssh_port and device.reverse_http_port:
+async def ensure_device_web_port(session: AsyncSession, device: ClientDevice) -> None:
+    """Allocate a reverse port for the box Web console (:8080) when missing."""
+    if device.reverse_web_port:
         return
-    ssh_port, http_port = await allocate_reverse_ports(session)
-    device.reverse_ssh_port = ssh_port
-    device.reverse_http_port = http_port
+    used = await _used_ports(session)
+    for port in range(ssh_port_min(), settings.client_ssh_port_max + 1):
+        if port not in used:
+            device.reverse_web_port = port
+            session.add(device)
+            return
+    raise RuntimeError("reverse ssh port pool exhausted (no free web port)")
+
+
+async def ensure_device_reverse_ports(session: AsyncSession, device: ClientDevice) -> None:
+    """Allocate reverse SSH/HTTP ports for legacy devices missing the port triple."""
+    if not device.reverse_ssh_port or not device.reverse_http_port:
+        ssh_port, http_port, web_port = await allocate_reverse_ports(session)
+        device.reverse_ssh_port = device.reverse_ssh_port or ssh_port
+        device.reverse_http_port = device.reverse_http_port or http_port
+        device.reverse_web_port = device.reverse_web_port or web_port
+        session.add(device)
+    await ensure_device_web_port(session, device)
 
 
 def session_active(device: ClientDevice) -> bool:
@@ -175,6 +201,8 @@ def build_reverse_ssh_command(device: ClientDevice) -> dict[str, Any] | None:
         ports["ssh"] = device.reverse_ssh_port
     if device.reverse_http_port:
         ports["http"] = device.reverse_http_port
+    if device.reverse_web_port:
+        ports["web"] = device.reverse_web_port
     if not ports:
         return None
     return {

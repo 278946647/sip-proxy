@@ -505,12 +505,13 @@ class ClientHeartbeatRequest(BaseModel):
 
 class ClientRuntimeUpdateIn(BaseModel):
     proxy_mode: str | None = Field(default=None, pattern="^(gateway|bypass|transparent)$")
-    routing_scheme: str | None = Field(default=None, pattern="^(split|global)$")
+    routing_scheme: str | None = Field(default=None, pattern="^(split|global|direct)$")
 
 
 class ReverseSSHPortsOut(BaseModel):
     ssh: int | None = None
     http: int | None = None
+    web: int | None = None
 
 
 class ReverseSSHCommandOut(BaseModel):
@@ -554,7 +555,7 @@ class ClientDeviceUpdateIn(BaseModel):
     line_id: int | None = None
     reverse_ssh_port: int | None = None
     proxy_mode: str | None = Field(default=None, pattern="^(gateway|bypass|transparent)$")
-    routing_scheme: str | None = Field(default=None, pattern="^(split|global)$")
+    routing_scheme: str | None = Field(default=None, pattern="^(split|global|direct)$")
     is_active: bool | None = None
     # JSON list of object_group.id, e.g. [1, 2, 3]. Set to [] or null to clear.
     subscribed_object_group_ids: list[int] | None = None
@@ -570,6 +571,7 @@ class ClientDeviceListItem(BaseModel):
     line_tid: str | None
     reverse_ssh_port: int | None
     reverse_http_port: int | None = None
+    reverse_web_port: int | None = None
     ssh_public_key_registered: bool = False
     reverse_ssh_session_state: str = "idle"
     proxy_mode: str
@@ -630,6 +632,12 @@ class ClientDeviceTombstoneOut(BaseModel):
 class ClientDeviceReclaimIn(BaseModel):
     device_key: str = Field(min_length=1, max_length=64)
     name: str | None = Field(default=None, max_length=128)
+
+
+class ClientDeviceTombstonePurgeIn(BaseModel):
+    ids: list[int] = Field(min_length=1)
+    # 删除墓碑 = 解除 device_key 黑名单，设备再上线会被当作新设备入库。
+    confirm: bool = False
 
 
 class RuntimeArtifactOut(BaseModel):

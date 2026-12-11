@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { connectivityApi } from '@/api/connectivity'
+import { API_BASE } from '@/api/http'
 import { setToken } from '@/utils/auth'
 import type {
   CustomerAppSplit,
@@ -181,7 +182,7 @@ async function submitAuth() {
     return
   }
   try {
-    const resp = await fetch('/api/v1/auth/login', {
+    const resp = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password }),

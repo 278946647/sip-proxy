@@ -116,6 +116,16 @@ func IsDirect(payload map[string]any) bool {
 // RoutingMode reads control-plane routingScheme from bundle payload.
 // Local file /etc/gfc-client/routing-mode.json uses the same values: split | global.
 func RoutingMode(payload map[string]any) string {
+	if Scheme(payload) == "global" {
+		return "global"
+	}
+	return "split"
+}
+
+// Scheme reads the three-state proxy policy used by both UIs:
+// split（规则分流）| global（全局代理）| direct（直连）。
+// routingScheme 缺失或未知值时回退 split（老平台语义）。
+func Scheme(payload map[string]any) string {
 	if payload == nil {
 		return "split"
 	}
@@ -124,9 +134,41 @@ func RoutingMode(payload map[string]any) string {
 		if !ok {
 			continue
 		}
-		return NormalizeRoutingMode(raw)
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "global", "proxy":
+			return "global"
+		case "direct":
+			return "direct"
+		default:
+			return "split"
+		}
 	}
 	return "split"
+}
+
+// SchemeForDefaultAction maps the box policy-routing default action to the
+// three-state scheme exchanged with the control plane.
+func SchemeForDefaultAction(action string) string {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "direct":
+		return "direct"
+	case "proxy":
+		return "global"
+	default:
+		return "split"
+	}
+}
+
+// DefaultActionForScheme maps a platform scheme to the local default action.
+func DefaultActionForScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "direct":
+		return "direct"
+	case "global":
+		return "proxy"
+	default:
+		return "system"
+	}
 }
 
 // NormalizeRoutingMode maps UI / API values to supported proxy policy modes.

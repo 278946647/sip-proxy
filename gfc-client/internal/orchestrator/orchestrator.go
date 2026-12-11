@@ -14,6 +14,7 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/objects"
 	"github.com/278946647/sip-proxy/gfc-client/internal/payload"
 	"github.com/278946647/sip-proxy/gfc-client/internal/platform"
+	"github.com/278946647/sip-proxy/gfc-client/internal/policyrouting"
 	"github.com/278946647/sip-proxy/gfc-client/internal/proxymode"
 	"github.com/278946647/sip-proxy/gfc-client/internal/render/unbound"
 	"github.com/278946647/sip-proxy/gfc-client/internal/render/singbox"
@@ -554,7 +555,24 @@ func (o *Orchestrator) saveBundle(payload map[string]any) error {
 }
 
 func (o *Orchestrator) applyRoutingModeFromPayload(p map[string]any) error {
-	return o.writeRoutingModeFile(payload.RoutingMode(p))
+	scheme := payload.Scheme(p)
+	if err := o.writeRoutingModeFile(payload.RoutingMode(p)); err != nil {
+		return err
+	}
+	return o.applyDefaultActionForScheme(scheme)
+}
+
+// applyDefaultActionForScheme 让平台下发的三档语义落到本地策略尾规则：
+// split→system、global→proxy、direct→direct。平台是唯一事实源。
+func (o *Orchestrator) applyDefaultActionForScheme(scheme string) error {
+	want := payload.DefaultActionForScheme(scheme)
+	store := policyrouting.NewStore(o.cfg)
+	cur := store.LoadSettings()
+	if policyrouting.NormalizeDefaultAction(cur.DefaultAction) == want {
+		return nil
+	}
+	cur.DefaultAction = want
+	return store.SaveSettings(cur)
 }
 
 func (o *Orchestrator) writeRoutingModeFile(mode string) error {

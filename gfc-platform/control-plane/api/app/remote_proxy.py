@@ -9,10 +9,11 @@ from urllib.parse import parse_qs, unquote, urlencode
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import RedirectResponse
 
 from .db import get_session
 from .models import ClientDevice, PlatformUser
-from .reverse_ssh import session_active, tunnel_ready
+from .reverse_ssh import probe_local_port, session_active, tunnel_ready
 from .permissions import can_remote_access
 from .security import decode_access_token
 from .settings import settings
@@ -87,12 +88,13 @@ async def _device_with_session(
     session: AsyncSession,
     request: Request,
     token: str | None = None,
+    port_attr: str = "reverse_http_port",
 ) -> ClientDevice:
     await _resolve_user(request, session, token, device_id)
     device = await session.get(ClientDevice, device_id)
     if not device:
         raise HTTPException(404, "device not found")
-    if not device.reverse_http_port:
+    if not getattr(device, port_attr, None):
         raise HTTPException(400, "reverse http port not allocated")
     if not session_active(device):
         raise HTTPException(403, "reverse ssh session not active")
@@ -103,6 +105,8 @@ async def _device_with_session(
     await session.commit()
     if not tunnel_ready(device):
         raise HTTPException(503, "reverse tunnel not ready")
+    if port_attr == "reverse_web_port" and not probe_local_port(device.reverse_web_port):
+        raise HTTPException(503, "设备 Web 隧道未就绪：请升级盒子到支持 Web 转发的版本后重试")
     return device
 
 
@@ -175,6 +179,35 @@ async def proxy_flash_root(
     return await proxy_flash(device_id, "gfc/activate.html", request, session, token)
 
 
+@router.api_route("/{device_id}/web", methods=["GET", "HEAD"])
+async def proxy_web_root(
+    device_id: int,
+    request: Request,
+) -> Response:
+    """Box Web console is an SPA — force trailing slash so relative assets resolve."""
+    target = f"/remote/{device_id}/web/"
+    query = str(request.url.query or "")
+    if query:
+        target = f"{target}?{query}"
+    return RedirectResponse(target, status_code=307)
+
+
+@router.api_route("/{device_id}/web/{path:path}", methods=_LUCI_PROXY_METHODS)
+async def proxy_web(
+    device_id: int,
+    path: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    token: str | None = Query(default=None),
+) -> Response:
+    """Proxy the box Web console (gfc-api admin mode, :8080) without path rewriting."""
+    device = await _device_with_session(
+        device_id, session, request, token, port_attr="reverse_web_port"
+    )
+    upstream = f"http://127.0.0.1:{device.reverse_web_port}/{(path or '').lstrip('/')}"
+    return await _proxy(request, upstream, device_id, token, rewrite=False, web_prefix=True)
+
+
 @router.api_route("/{device_id}/luci-static/{path:path}", methods=["GET", "HEAD"])
 async def proxy_luci_static(
     device_id: int,
@@ -220,6 +253,9 @@ async def _proxy(
     upstream: str,
     device_id: int,
     token: str | None = None,
+    *,
+    rewrite: bool = True,
+    web_prefix: bool = False,
 ) -> Response:
     query = _upstream_query(request)
     if query:
@@ -234,16 +270,16 @@ async def _proxy(
                 headers=headers,
                 content=body if body else None,
             )
-        out_headers = _response_headers(resp, device_id)
+        out_headers = _response_headers(resp, device_id, web_prefix=web_prefix)
         content = resp.content
         ctype = ""
         for key, value in out_headers:
             if key.lower() == "content-type":
                 ctype = value.lower()
                 break
-        if content and _should_rewrite_body(ctype):
+        if rewrite and content and _should_rewrite_body(ctype):
             content = _rewrite_body_paths(content, device_id)
-        elif content and _should_rewrite_css(ctype):
+        elif rewrite and content and _should_rewrite_css(ctype):
             content = _rewrite_css_paths(content, device_id)
         response = _build_response(content, resp.status_code, out_headers)
         auth_token = _extract_bearer(request, token, device_id)
@@ -315,7 +351,12 @@ def _upstream_cookie(request: Request, device_id: int) -> str:
     return "; ".join(kept)
 
 
-def _response_headers(resp: httpx.Response, device_id: int) -> list[tuple[str, str]]:
+def _response_headers(
+    resp: httpx.Response,
+    device_id: int,
+    *,
+    web_prefix: bool = False,
+) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for key, value in resp.headers.multi_items():
         kl = key.lower()
@@ -325,9 +366,23 @@ def _response_headers(resp: httpx.Response, device_id: int) -> list[tuple[str, s
             out.append((key, _safe_header_value(_rewrite_set_cookie(value, device_id))))
             continue
         if kl == "location":
-            value = _rewrite_remote_location(value, device_id)
+            if web_prefix:
+                value = _rewrite_web_location(value, device_id)
+            else:
+                value = _rewrite_remote_location(value, device_id)
         out.append((key, _safe_header_value(value)))
     return out
+
+
+def _rewrite_web_location(location: str, device_id: int) -> str:
+    """Keep box Web console redirects under /remote/{id}/web/."""
+    loc = (location or "").strip()
+    prefix = f"/remote/{device_id}/web"
+    if not loc or loc.startswith(prefix):
+        return loc
+    if loc.startswith("/"):
+        return f"{prefix}{loc}"
+    return loc
 
 
 def _safe_header_value(value: str) -> str:

@@ -169,6 +169,8 @@ class ClientDevice(Base):
     )
     reverse_ssh_port: Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
     reverse_http_port: Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
+    # 盒子 Web 后台（gfc-api admin 模式 :8080）的反向隧道端口；与 80 端口的刷码页分离。
+    reverse_web_port: Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
     ssh_public_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     reverse_ssh_session_expires_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
