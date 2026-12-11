@@ -367,6 +367,7 @@ class NodeTrafficOverviewOut(BaseModel):
     monthly_quota_gb: int | None
     quota_used_percent: float | None
     correction_bytes: int
+    pending_bytes: int = 0
     monitor_iface: str | None
     status: str
     last_sample_at: dt.datetime | None

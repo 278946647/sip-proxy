@@ -173,6 +173,8 @@ async def build_node_traffic_overview(session: AsyncSession, node: Node) -> dict
         "monthly_quota_gb": quota_gb,
         "quota_used_percent": quota_used_percent,
         "correction_bytes": correction,
+        "pending_bytes": int(node.traffic_pending_bytes_in or 0)
+        + int(node.traffic_pending_bytes_out or 0),
         "monitor_iface": node.traffic_monitor_iface,
         "status": status,
         "last_sample_at": node.traffic_last_sample_at,

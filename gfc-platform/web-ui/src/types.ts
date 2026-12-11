@@ -311,6 +311,7 @@ export type NodeTrafficOverview = {
   monthlyQuotaGb: number | null;
   quotaUsedPercent: number | null;
   correctionBytes: number;
+  pendingBytes: number;
   monitorIface: string | null;
   status: string;
   lastSampleAt: string | null;
@@ -332,6 +333,7 @@ export function mapNodeTrafficOverview(raw: Record<string, unknown>): NodeTraffi
     monthlyQuotaGb: (raw.monthly_quota_gb as number | null) ?? null,
     quotaUsedPercent: (raw.quota_used_percent as number | null) ?? null,
     correctionBytes: raw.correction_bytes as number,
+    pendingBytes: (raw.pending_bytes as number | null) ?? 0,
     monitorIface: (raw.monitor_iface as string | null) ?? null,
     status: raw.status as string,
     lastSampleAt: (raw.last_sample_at as string | null) ?? null,
