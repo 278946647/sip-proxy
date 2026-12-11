@@ -190,6 +190,8 @@ func ProcessRunning() bool {
 
 func (m *Manager) stopUnit() (bool, string) {
 	m.lastCmd = ""
+	identity := filepath.Join(m.cfg.Paths.Etc, "reverse_ssh_id")
+	killTunnelClient(identity)
 	if platform.IsOpenWrt() {
 		_ = exec.Command(openWrtInitPath, "stop").Run()
 		_ = exec.Command(openWrtInitPath, "disable").Run()
@@ -198,6 +200,15 @@ func (m *Manager) stopUnit() (bool, string) {
 	_ = exec.Command("systemctl", "stop", "gfc-reverse-ssh.service").Run()
 	_ = exec.Command("systemctl", "disable", "gfc-reverse-ssh.service").Run()
 	return true, "reverse ssh disabled"
+}
+
+// killTunnelClient 结束遗留的 ssh 子进程，主动断开对端会话；
+// 否则平台侧旧的 sshd 会话会一直占住 127.0.0.1:60xx，导致新隧道 -R 绑定失败。
+func killTunnelClient(identity string) {
+	if strings.TrimSpace(identity) == "" {
+		return
+	}
+	_ = exec.Command("pkill", "-f", identity).Run()
 }
 
 func (m *Manager) Status() map[string]any {
@@ -224,6 +235,8 @@ func (m *Manager) syncSystemd(host, user string, sshdPort, revSSH, revHTTP, revW
 	}
 	_ = exec.Command("systemctl", "daemon-reload").Run()
 	_ = exec.Command("systemctl", "enable", "gfc-reverse-ssh.service").Run()
+	// 先断开旧 ssh 子进程，释放平台侧可能残留的 127.0.0.1:60xx 监听。
+	killTunnelClient(identity)
 	out, err := exec.Command("systemctl", "restart", "gfc-reverse-ssh.service").CombinedOutput()
 	if err != nil {
 		return false, strings.TrimSpace(string(out))
@@ -281,6 +294,8 @@ func (m *Manager) syncOpenWrt(host, user string, sshdPort, revSSH, revHTTP, revW
 		return false, msg
 	}
 	_ = exec.Command(openWrtInitPath, "enable").Run()
+	// 先断开旧 ssh 子进程，释放平台侧可能残留的 127.0.0.1:60xx 监听。
+	killTunnelClient(identity)
 	out, err := exec.Command(openWrtInitPath, "restart").CombinedOutput()
 	if err != nil {
 		return false, strings.TrimSpace(string(out))

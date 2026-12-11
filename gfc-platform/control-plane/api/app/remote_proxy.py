@@ -13,11 +13,11 @@ from starlette.responses import RedirectResponse
 
 from .db import get_session
 from .models import ClientDevice, PlatformUser
-from .reverse_ssh import probe_local_port, session_active, tunnel_ready
+from .reverse_ssh import session_active
 from .permissions import can_remote_access
 from .security import decode_access_token
 from .settings import settings
-from .timeutil import utc_now
+from .timeutil import ensure_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -98,15 +98,15 @@ async def _device_with_session(
         raise HTTPException(400, "reverse http port not allocated")
     if not session_active(device):
         raise HTTPException(403, "reverse ssh session not active")
-    device.reverse_ssh_session_expires_at = utc_now() + dt.timedelta(
-        seconds=settings.reverse_ssh_session_ttl_seconds
-    )
-    session.add(device)
-    await session.commit()
-    if not tunnel_ready(device):
-        raise HTTPException(503, "reverse tunnel not ready")
-    if port_attr == "reverse_web_port" and not probe_local_port(device.reverse_web_port):
-        raise HTTPException(503, "设备 Web 隧道未就绪：请升级盒子到支持 Web 转发的版本后重试")
+    # 不要在每次代理请求上做 TCP 探测：盒子端 dropbear/sshd 连接数有限，
+    # 资源与 API 的并发请求会因探测占满连接而集体 503。
+    exp = ensure_utc(device.reverse_ssh_session_expires_at)
+    if exp is None or exp - utc_now() < dt.timedelta(minutes=5):
+        device.reverse_ssh_session_expires_at = utc_now() + dt.timedelta(
+            seconds=settings.reverse_ssh_session_ttl_seconds
+        )
+        session.add(device)
+        await session.commit()
     return device
 
 
@@ -288,6 +288,11 @@ async def _proxy(
         return response
     except HTTPException:
         raise
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise HTTPException(
+            503,
+            "盒子反向隧道暂不可用：端口转发未建立或盒子 Web 服务未就绪，请稍后重试或重新连接远程会话",
+        ) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"upstream unreachable: {exc}") from exc
     except Exception as exc:
