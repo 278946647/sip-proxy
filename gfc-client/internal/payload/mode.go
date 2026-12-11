@@ -171,6 +171,18 @@ func DefaultActionForScheme(scheme string) string {
 	}
 }
 
+// NormalizeScheme maps arbitrary input to the three-state scheme without folding direct.
+func NormalizeScheme(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "global", "proxy":
+		return "global"
+	case "direct":
+		return "direct"
+	default:
+		return "split"
+	}
+}
+
 // NormalizeRoutingMode maps UI / API values to supported proxy policy modes.
 func NormalizeRoutingMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {

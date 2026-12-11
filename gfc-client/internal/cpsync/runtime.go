@@ -36,7 +36,9 @@ func SyncRuntime(cfg *config.Config, st *store.Store, rt Runtime) error {
 	}
 	routing := ""
 	if strings.TrimSpace(rt.RoutingScheme) != "" {
-		routing = payload.NormalizeRoutingMode(rt.RoutingScheme)
+		// 必须保留三档语义（split/global/direct），不能在这里归一化，
+		// 否则盒子的「直连」回传会被折叠成规则分流。
+		routing = payload.NormalizeScheme(rt.RoutingScheme)
 	}
 	proxy := strings.ToLower(strings.TrimSpace(rt.ProxyMode))
 	live := strings.ToLower(strings.TrimSpace(rt.LiveMode))
