@@ -22,7 +22,7 @@ from sqlalchemy.orm import selectinload
 
 from .auth_deps import get_current_user
 from .db import get_session
-from .models import LiveEndpoint, LivePlatform, ObjectGroup
+from .models import ObjectGroup
 
 # ---------- schemas ----------
 
@@ -150,109 +150,6 @@ async def admin_create_group(
     await session.commit()
     await session.refresh(g)
     return ObjectGroupOut.from_model(g)
-
-
-LIVE_IMPORT_PREFIX = "直播源 · "
-
-
-def _live_endpoint_items(endpoints: list[LiveEndpoint]) -> list[dict[str, str]]:
-    """把直播源端点转换成对象目录的 app 条目（domain / ip）。"""
-    items: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-
-    def add(kind: str, value: str) -> None:
-        value = value.strip()
-        if not value:
-            return
-        key = (kind, value.lower())
-        if key in seen:
-            return
-        seen.add(key)
-        items.append({"type": kind, "value": value})
-
-    for ep in endpoints:
-        match_type = (ep.match_type or "").strip().lower()
-        value = (ep.value or "").strip()
-        if not value:
-            continue
-        if match_type == "fqdn":
-            add("domain", value)
-        elif match_type == "domain_suffix":
-            suffix = value.lstrip(".").lower()
-            add("domain", f"*.{suffix}")
-            add("domain", suffix)
-        elif match_type == "ip_cidr":
-            add("ip", value)
-    return items
-
-
-@admin_router.post("/groups/import-live-catalog")
-async def admin_import_live_catalog(
-    session: AsyncSession = Depends(get_session),
-) -> dict[str, Any]:
-    """幂等导入：把直播源端点转换为 app 类型对象组。
-
-    - 读取 status=active / draft 的端点（retired 不再迁移）
-    - 同名对象组（前缀「直播源 · 」）已存在则跳过，不覆盖人工修改
-    """
-    platforms = (
-        await session.execute(select(LivePlatform).order_by(LivePlatform.id))
-    ).scalars().all()
-    endpoints = (
-        await session.execute(
-            select(LiveEndpoint).where(LiveEndpoint.status.in_(("active", "draft")))
-        )
-    ).scalars().all()
-
-    by_platform: dict[str, list[LiveEndpoint]] = {}
-    for ep in endpoints:
-        by_platform.setdefault(ep.platform_id, []).append(ep)
-
-    now = dt.datetime.now(dt.timezone.utc)
-    created: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-
-    for p in platforms:
-        eps = by_platform.get(p.id) or []
-        if not eps:
-            continue
-        items = _live_endpoint_items(eps)
-        if not items:
-            continue
-        name = f"{LIVE_IMPORT_PREFIX}{p.display_name}"
-        existing = (
-            await session.execute(
-                select(ObjectGroup).where(ObjectGroup.name == name)
-            )
-        ).scalars().first()
-        if existing:
-            skipped.append({"id": existing.id, "name": name})
-            continue
-        active_count = sum(1 for e in eps if e.status == "active")
-        draft_count = sum(1 for e in eps if e.status == "draft")
-        g = ObjectGroup(
-            name=name,
-            group_type="app",
-            description=(
-                f"由直播源平台 {p.id} 自动生成"
-                f"（active {active_count} / draft {draft_count}）"
-            ),
-            items_json=json.dumps(items, ensure_ascii=False),
-            version=1,
-            is_enabled=bool(p.is_enabled),
-            created_at=now,
-            updated_at=now,
-        )
-        session.add(g)
-        await session.flush()
-        created.append({"id": g.id, "name": name, "items": len(items)})
-
-    await session.commit()
-    return {
-        "created": created,
-        "skipped": skipped,
-        "sourceEndpoints": len(endpoints),
-    }
 
 
 @admin_router.get("/groups/{group_id}")

@@ -10,12 +10,6 @@ from .models import AwgPeer, Line, Node, SocksProfile
 from .awg_util import decrypt_secret, ensure_node_awg_config
 from .platform_secrets import get_primary_bootstrap_token
 from .reality_util import ensure_node_reality_config
-from .hy2_util import (
-    ensure_line_hy2_password,
-    ensure_node_hy2_config,
-    normalize_live_mode,
-)
-from .live_catalog import parse_line_platforms
 
 # 节点侧 configSchemaVersion（转发节点 server 配置）
 NODE_CONFIG_SCHEMA_VERSION = 2
@@ -126,9 +120,6 @@ def _build_client_ingress(
                     "password": ((sp.password or "").strip() or None),
                     "udpOverTcp": line.socks_udp_over_tcp,
                 }
-        hy2_password = ensure_line_hy2_password(getattr(line, "hy2_password", None))
-        if getattr(line, "hy2_password", None) != hy2_password:
-            line.hy2_password = hy2_password
         users.append(
             {
                 "lineId": line.id,
@@ -137,10 +128,6 @@ def _build_client_ingress(
                 "uuid": line.client_uuid,
                 "flow": "xtls-rprx-vision",
                 "bandwidthMbps": line.bandwidth_mbps,
-                "liveMode": normalize_live_mode(getattr(line, "live_mode", None)),
-                "livePlatforms": parse_line_platforms(line),
-                "hy2Password": hy2_password,
-                "hy2Brutal": bool(getattr(line, "hy2_brutal_enabled", True)),
                 "transport": getattr(line, "transport", None) or "reality",
                 "awgInnerIp": getattr(line, "awg_inner_ip", None),
                 "outbound": outbound,
@@ -191,13 +178,11 @@ def build_node_payload(
     node: Node,
     lines: list[Line],
     socks_by_id: dict[int, SocksProfile],
-    live_catalog: dict[str, Any] | None = None,
     awg_peers: list[AwgPeer] | None = None,
 ) -> dict[str, Any]:
     rules = _build_forward_rules(lines, socks_by_id)
     client_ingress = _build_client_ingress(lines, socks_by_id)
     reality = ensure_node_reality_config(node.reality_config_json)
-    hy2 = ensure_node_hy2_config(node.hysteria2_config_json)
     awg_raw = getattr(node, "awg_config_json", None)
     if awg_raw or awg_peers:
         awg = ensure_node_awg_config(
@@ -230,12 +215,6 @@ def build_node_payload(
             }
         )
     awg_enabled = bool(awg.get("enabled", True) and awg_peer_rows)
-    try:
-        old_hy2 = json.loads(node.hysteria2_config_json or "{}")
-    except (json.JSONDecodeError, TypeError):
-        old_hy2 = {}
-    if not (isinstance(old_hy2, dict) and old_hy2.get("certificate") and old_hy2.get("key")):
-        node.hysteria2_config_json = json.dumps(hy2, ensure_ascii=False)
     bypass_cidrs = _collect_bypass_cidrs_for_node(node, lines, socks_by_id)
 
     connect_mode = node.connect_mode or "ethernet"
@@ -300,7 +279,6 @@ def build_node_payload(
         "clientIngress": {
             "enabled": bool(client_ingress["users"]),
             "reality": reality,
-            "hysteria2": hy2,
             "users": client_ingress["users"],
         },
         "dataplane": {
@@ -312,8 +290,6 @@ def build_node_payload(
             "dnsIntlServer": "1.1.1.1",
         },
     }
-    if live_catalog:
-        payload["liveCatalog"] = live_catalog
     return payload
 
 

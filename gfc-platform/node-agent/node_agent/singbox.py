@@ -16,9 +16,6 @@ DNS_DOH_PATH = "/dns-query"
 REALITY_DEFAULT_SNI = "www.cloudflare.com"
 REALITY_DEFAULT_PORT = 8443
 REALITY_DEFAULT_DEST = "www.cloudflare.com:443"
-HY2_DEFAULT_PORT = 18443
-HY2_DEFAULT_SNI = "www.cloudflare.com"
-HY2_DEFAULT_MASQUERADE = "https://www.cloudflare.com/"
 
 
 def _intl_dns_server(dataplane: dict[str, Any]) -> str:
@@ -167,65 +164,6 @@ def _awg_source_route(inner_ip: str, *, outbound: str) -> dict[str, Any]:
         "action": "route",
         "outbound": outbound,
     }
-
-
-def _hy2_auth_user_route(name: str, *, outbound: str) -> dict[str, Any]:
-    """Per-line route for hysteria2-in — same auth_user → SOCKS/direct as VLESS."""
-    return {
-        "inbound": "hysteria2-in",
-        "auth_user": [name],
-        "action": "route",
-        "outbound": outbound,
-    }
-
-
-def _build_hysteria2_inbound(
-    client_ingress: dict[str, Any],
-    users_cfg: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    """Build hysteria2-in when TLS material + at least one hy2 password exist."""
-    hy2 = client_ingress.get("hysteria2") or {}
-    if hy2.get("enabled") is False:
-        return None
-    cert = (hy2.get("certificate") or "").strip()
-    key = (hy2.get("key") or "").strip()
-    if not cert or not key:
-        return None
-
-    hy2_users: list[dict[str, Any]] = []
-    for user in users_cfg:
-        line_id = user.get("lineId")
-        password = (user.get("hy2Password") or "").strip()
-        if not password:
-            continue
-        hy2_users.append({"name": f"client-{line_id}", "password": password})
-    if not hy2_users:
-        return None
-
-    server_name = (hy2.get("serverName") or HY2_DEFAULT_SNI).strip() or HY2_DEFAULT_SNI
-    listen_port = int(hy2.get("listenPort") or HY2_DEFAULT_PORT)
-    masquerade = (hy2.get("masquerade") or HY2_DEFAULT_MASQUERADE).strip() or HY2_DEFAULT_MASQUERADE
-    inbound: dict[str, Any] = {
-        "type": "hysteria2",
-        "tag": "hysteria2-in",
-        "listen": "0.0.0.0",
-        "listen_port": listen_port,
-        "users": hy2_users,
-        "masquerade": masquerade,
-        "ignore_client_bandwidth": False,
-        "tls": {
-            "enabled": True,
-            "server_name": server_name,
-            "certificate": [cert],
-            "key": [key],
-        },
-    }
-    if hy2.get("salamanderEnabled") and (hy2.get("salamanderPassword") or "").strip():
-        inbound["obfs"] = {
-            "type": "salamander",
-            "password": (hy2.get("salamanderPassword") or "").strip(),
-        }
-    return inbound
 
 
 def _client_ingress_route_block(
@@ -459,16 +397,6 @@ def _render_client_ingress_only(
         }
     ]
 
-    hy2_inbound = _build_hysteria2_inbound(
-        client_ingress, list(client_ingress.get("users") or [])
-    )
-    if hy2_inbound:
-        inbounds.append(hy2_inbound)
-        for name, route_out in user_route_out.items():
-            # Only emit Hy2 route when that user is present in hy2 inbound.
-            if any(u.get("name") == name for u in hy2_inbound.get("users") or []):
-                route_rules.append(_hy2_auth_user_route(name, outbound=route_out))
-
     if has_awg_user:
         # AWG boxes reach this node purely via awg0 + nft TPROXY (:tproxy_port).
         # Without a tproxy inbound the redirected TCP/UDP is dropped while ICMP
@@ -635,21 +563,6 @@ def _append_client_ingress(
             route_rules.append(_awg_source_route(inner_ip, outbound=route_out))
             if mode == "socks" and outbound.get("host"):
                 dns_rules.append({"source_ip_cidr": [inner_ip], "server": primary_dns})
-
-    hy2_inbound = _build_hysteria2_inbound(client_ingress, users_cfg)
-    if hy2_inbound:
-        cfg["inbounds"].append(hy2_inbound)
-        for user in users_cfg:
-            line_id = user.get("lineId")
-            name = f"client-{line_id}"
-            if not any(u.get("name") == name for u in hy2_inbound.get("users") or []):
-                continue
-            outbound = user.get("outbound") or {"mode": "direct"}
-            mode = (outbound.get("mode") or "direct").strip().lower()
-            route_out = "direct"
-            if mode == "socks" and outbound.get("host"):
-                route_out = name
-            route_rules.append(_hy2_auth_user_route(name, outbound=route_out))
 
     if not any(r.get("action") == "hijack-dns" for r in route_rules):
         hijack_at = min(2, len(route_rules))

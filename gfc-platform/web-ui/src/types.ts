@@ -35,9 +35,6 @@ export type LineListItem = {
   nodeName: string;
   country: string;
   bandwidthMbps: number;
-  liveMode: "standard" | "live_all_hy2" | "live_catalog";
-  hy2BrutalEnabled: boolean;
-  livePlatforms: string[];
   labels: string[];
   remark: string | null;
   isEnabled: boolean;
@@ -73,52 +70,6 @@ export type LineDetail = LineListItem & {
   lineCodeB32: string | null;
   flowStatsEnabled: boolean;
   socksUdpOverTcp: boolean;
-  liveResolveStatus: string | null;
-  liveResolveAt: string | null;
-};
-
-export type LivePlatformRow = {
-  id: string;
-  displayName: string;
-  markets: string[];
-  liveStrength: string;
-  isEnabled: boolean;
-  endpointCount: number;
-  activeEndpointCount: number;
-  draftEndpointCount: number;
-  pendingCaptureCount: number;
-};
-
-export type LiveEndpointRow = {
-  id: number;
-  platformId: string;
-  role: string;
-  matchType: string;
-  value: string;
-  confidence: string;
-  source: string;
-  status: string;
-  region: string | null;
-  lastVerifiedAt: string | null;
-  createdAt: string | null;
-};
-
-export type LiveCaptureCandidateRow = {
-  id: number;
-  platformId: string;
-  role: string;
-  matchType: string;
-  value: string;
-  confidence: string;
-  source: string;
-  status: string;
-  notes: string | null;
-  lineId: number | null;
-  evidence: Record<string, unknown>;
-  reviewedBy: string | null;
-  reviewedAt: string | null;
-  endpointId: number | null;
-  createdAt: string | null;
 };
 
 export type DeviceProxyMode = "gateway" | "bypass" | "transparent";
@@ -157,7 +108,6 @@ export type ClientDeviceDetail = ClientDeviceListItem & {
   lineName: string | null;
   lineCountry: string | null;
   nodeName: string | null;
-  lineLiveMode: LineListItem["liveMode"] | null;
   sshConnectUrl: string | null;
   webRemoteUrl: string | null;
   flashRemoteUrl: string | null;
@@ -363,9 +313,6 @@ export function mapLineItem(raw: Record<string, unknown>): LineListItem {
     nodeName: raw.node_name as string,
     country: raw.country as string,
     bandwidthMbps: raw.bandwidth_mbps as number,
-    liveMode: ((raw.live_mode as string) || "standard") as LineListItem["liveMode"],
-    hy2BrutalEnabled: raw.hy2_brutal_enabled !== false,
-    livePlatforms: Array.isArray(raw.live_platforms) ? (raw.live_platforms as string[]) : [],
     labels: Array.isArray(raw.labels) ? (raw.labels as string[]) : [],
     remark: raw.remark as string | null,
     isEnabled: raw.is_enabled as boolean,
@@ -400,8 +347,6 @@ export function mapLineDetail(raw: Record<string, unknown>): LineDetail {
     lineCodeB32: (raw.line_code_b32 as string | null) ?? null,
     flowStatsEnabled: raw.flow_stats_enabled !== false,
     socksUdpOverTcp: raw.socks_udp_over_tcp !== false,
-    liveResolveStatus: (raw.live_resolve_status as string | null) ?? null,
-    liveResolveAt: (raw.live_resolve_at as string | null) ?? null,
   };
 }
 
@@ -444,9 +389,6 @@ export function mapClientDeviceDetail(raw: Record<string, unknown>): ClientDevic
     lineName: (raw.line_name as string | null) ?? null,
     lineCountry: (raw.line_country as string | null) ?? null,
     nodeName: (raw.node_name as string | null) ?? null,
-    lineLiveMode: raw.line_live_mode
-      ? ((raw.line_live_mode as string) as LineListItem["liveMode"])
-      : null,
     sshConnectUrl: (raw.ssh_connect_url as string | null) ?? null,
     webRemoteUrl: (raw.web_remote_url as string | null) ?? null,
     flashRemoteUrl: (raw.flash_remote_url as string | null) ?? null,

@@ -26,7 +26,6 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "agent_version": "ALTER TABLE nodes ADD COLUMN agent_version VARCHAR(32)",
         "static_routes_json": "ALTER TABLE nodes ADD COLUMN static_routes_json TEXT",
         "reality_config_json": "ALTER TABLE nodes ADD COLUMN reality_config_json TEXT",
-        "hysteria2_config_json": "ALTER TABLE nodes ADD COLUMN hysteria2_config_json TEXT",
         "awg_config_json": "ALTER TABLE nodes ADD COLUMN awg_config_json TEXT",
         "awg_capable": "ALTER TABLE nodes ADD COLUMN awg_capable BOOLEAN DEFAULT 0",
         "awg_kernel_version": "ALTER TABLE nodes ADD COLUMN awg_kernel_version VARCHAR(64)",
@@ -50,10 +49,6 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "line_code_b32": "ALTER TABLE lines ADD COLUMN line_code_b32 TEXT",
         "flow_stats_enabled": "ALTER TABLE lines ADD COLUMN flow_stats_enabled BOOLEAN DEFAULT 1",
         "socks_udp_over_tcp": "ALTER TABLE lines ADD COLUMN socks_udp_over_tcp BOOLEAN DEFAULT 1",
-        "live_mode": "ALTER TABLE lines ADD COLUMN live_mode VARCHAR(32) DEFAULT 'standard'",
-        "hy2_password": "ALTER TABLE lines ADD COLUMN hy2_password VARCHAR(128)",
-        "hy2_brutal_enabled": "ALTER TABLE lines ADD COLUMN hy2_brutal_enabled BOOLEAN DEFAULT 1",
-        "live_platforms_json": "ALTER TABLE lines ADD COLUMN live_platforms_json TEXT",
         "labels_json": "ALTER TABLE lines ADD COLUMN labels_json TEXT",
         "transport": "ALTER TABLE lines ADD COLUMN transport VARCHAR(16) DEFAULT 'reality'",
         "awg_inner_ip": "ALTER TABLE lines ADD COLUMN awg_inner_ip VARCHAR(45)",
@@ -137,6 +132,24 @@ def _migrate_sync(sync_conn: Connection) -> None:
         for col, sql in flow_stat_cols.items():
             if col not in existing:
                 sync_conn.execute(text(sql))
+
+    # P3: 移除 hy2 / 直播目录能力，清理遗留表与字段（数据已备份为 JSON）。
+    for table in (
+        "live_resolve_results",
+        "live_capture_candidates",
+        "live_endpoints",
+        "live_platforms",
+    ):
+        sync_conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
+    if _table_exists(sync_conn, "lines"):
+        existing = _cols(sync_conn, "lines")
+        for col in ("live_mode", "hy2_password", "hy2_brutal_enabled", "live_platforms_json"):
+            if col in existing:
+                sync_conn.execute(text(f"ALTER TABLE lines DROP COLUMN {col}"))
+    if _table_exists(sync_conn, "nodes"):
+        existing = _cols(sync_conn, "nodes")
+        if "hysteria2_config_json" in existing:
+            sync_conn.execute(text("ALTER TABLE nodes DROP COLUMN hysteria2_config_json"))
 
     client_device_cols = {
         "routing_scheme": (
@@ -325,104 +338,6 @@ def _migrate_sync(sync_conn: Connection) -> None:
                     UNIQUE (version, arch)
                 )
                 """
-            )
-        )
-
-    if not _table_exists(sync_conn, "live_platforms"):
-        sync_conn.execute(
-            text(
-                """
-                CREATE TABLE live_platforms (
-                    id VARCHAR(64) NOT NULL PRIMARY KEY,
-                    display_name VARCHAR(128) NOT NULL,
-                    markets_json TEXT DEFAULT '[]',
-                    live_strength VARCHAR(16) DEFAULT 'strong',
-                    is_enabled BOOLEAN DEFAULT 1,
-                    created_at DATETIME
-                )
-                """
-            )
-        )
-
-    if not _table_exists(sync_conn, "live_endpoints"):
-        sync_conn.execute(
-            text(
-                """
-                CREATE TABLE live_endpoints (
-                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                    platform_id VARCHAR(64) NOT NULL,
-                    role VARCHAR(32) DEFAULT 'ingest',
-                    match_type VARCHAR(32) DEFAULT 'fqdn',
-                    value VARCHAR(255) NOT NULL,
-                    confidence VARCHAR(16) DEFAULT 'high',
-                    source VARCHAR(32) DEFAULT 'official_doc',
-                    status VARCHAR(16) DEFAULT 'draft',
-                    region VARCHAR(64),
-                    last_verified_at DATETIME,
-                    created_at DATETIME,
-                    FOREIGN KEY(platform_id) REFERENCES live_platforms (id) ON DELETE CASCADE
-                )
-                """
-            )
-        )
-        sync_conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS idx_live_endpoints_platform "
-                "ON live_endpoints(platform_id)"
-            )
-        )
-
-    if not _table_exists(sync_conn, "live_resolve_results"):
-        sync_conn.execute(
-            text(
-                """
-                CREATE TABLE live_resolve_results (
-                    line_id INTEGER NOT NULL PRIMARY KEY,
-                    node_id INTEGER,
-                    status VARCHAR(16) DEFAULT 'ok',
-                    payload_json TEXT DEFAULT '{}',
-                    egress_hint VARCHAR(255),
-                    catalog_epoch VARCHAR(64),
-                    resolved_at DATETIME,
-                    updated_at DATETIME,
-                    FOREIGN KEY(line_id) REFERENCES lines (id) ON DELETE CASCADE,
-                    FOREIGN KEY(node_id) REFERENCES nodes (id) ON DELETE SET NULL
-                )
-                """
-            )
-        )
-
-    if not _table_exists(sync_conn, "live_capture_candidates"):
-        sync_conn.execute(
-            text(
-                """
-                CREATE TABLE live_capture_candidates (
-                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                    platform_id VARCHAR(64) NOT NULL,
-                    role VARCHAR(32) DEFAULT 'ingest',
-                    match_type VARCHAR(32) DEFAULT 'fqdn',
-                    value VARCHAR(255) NOT NULL,
-                    confidence VARCHAR(16) DEFAULT 'medium',
-                    source VARCHAR(32) DEFAULT 'capture',
-                    status VARCHAR(16) DEFAULT 'pending',
-                    evidence_json TEXT,
-                    notes TEXT,
-                    line_id INTEGER,
-                    reviewed_by VARCHAR(64),
-                    reviewed_at DATETIME,
-                    endpoint_id INTEGER,
-                    created_at DATETIME,
-                    FOREIGN KEY(platform_id) REFERENCES live_platforms (id) ON DELETE CASCADE,
-                    FOREIGN KEY(line_id) REFERENCES lines (id) ON DELETE SET NULL,
-                    FOREIGN KEY(endpoint_id) REFERENCES live_endpoints (id) ON DELETE SET NULL
-                )
-                """
-            )
-        )
-        sync_conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS idx_live_capture_platform "
-                "ON live_capture_candidates(platform_id, status)"
             )
         )
 

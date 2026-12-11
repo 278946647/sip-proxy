@@ -28,13 +28,6 @@ from .migrate import migrate_sqlite
 from .models import AwgPeer, Base, ConfigBundle, Line, Node, NodeToken, PlatformUser, SocksProfile
 from .node_config import build_node_payload, payload_version
 from .node_public_ip import normalize_node_public_ip
-from .live_catalog import (
-    build_node_live_catalog,
-    ensure_live_catalog_seed,
-    merge_report_to_payload,
-    upsert_resolve_result,
-    validate_resolve_report,
-)
 from .monitor import monitor_loop
 from .node_health import emit_alert, process_heartbeat_metrics
 from .reverse_ssh import sync_authorized_keys
@@ -46,7 +39,6 @@ from .schemas import (
     ConfigBundleOut,
     HeartbeatRequest,
     HeartbeatResponse,
-    LiveResolveBatchIn,
 )
 from .security import hash_password, hash_token, load_token_secrets, new_token
 from .settings import settings
@@ -59,8 +51,6 @@ async def _lifespan(_app: FastAPI):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         await migrate_sqlite(engine)
-        async with async_session_factory() as session:
-            await ensure_live_catalog_seed(session)
     except Exception:
         logger.exception("database bootstrap failed")
         raise
@@ -233,27 +223,15 @@ async def pull_config(
     lines = (await session.execute(select(Line).where(Line.node_id == node.id))).scalars().all()
     socks = (await session.execute(select(SocksProfile))).scalars().all()
     socks_by_id = {s.id: s for s in socks}
-    live_catalog = await build_node_live_catalog(session, lines, socks_by_id)
     awg_peers = (
         await session.execute(select(AwgPeer).where(AwgPeer.node_id == node.id))
     ).scalars().all()
-    payload = build_node_payload(
-        node, lines, socks_by_id, live_catalog, awg_peers=list(awg_peers)
-    )
+    payload = build_node_payload(node, lines, socks_by_id, awg_peers=list(awg_peers))
     reality = payload.get("clientIngress", {}).get("reality") or {}
     reality_json = json.dumps(reality, ensure_ascii=False, separators=(",", ":"))
-    hy2 = payload.get("clientIngress", {}).get("hysteria2") or {}
-    hy2_json = json.dumps(hy2, ensure_ascii=False, separators=(",", ":"))
-    if payload.get("clientIngress", {}).get("enabled"):
-        if node.reality_config_json != reality_json:
-            node.reality_config_json = reality_json
-            session.add(node)
-        if getattr(node, "hysteria2_config_json", None) != hy2_json:
-            node.hysteria2_config_json = hy2_json
-            session.add(node)
-    # Persist any newly generated per-line hy2 passwords.
-    for line in lines:
-        session.add(line)
+    if payload.get("clientIngress", {}).get("enabled") and node.reality_config_json != reality_json:
+        node.reality_config_json = reality_json
+        session.add(node)
     version = payload_version(payload)
 
     cached_ok = node.current_config_version == version
@@ -310,73 +288,6 @@ async def ack_config(
         )
     await session.commit()
     return {"ok": True}
-
-
-@app.post("/nodes/me/live-resolve")
-async def report_live_resolve(
-    body: LiveResolveBatchIn,
-    authorization: str | None = Header(default=None),
-    session: AsyncSession = Depends(get_session),
-) -> dict[str, Any]:
-    node = await _auth_node(session, authorization)
-    lines = (await session.execute(select(Line).where(Line.node_id == node.id))).scalars().all()
-    socks = (await session.execute(select(SocksProfile))).scalars().all()
-    socks_by_id = {s.id: s for s in socks}
-    catalog = await build_node_live_catalog(session, lines, socks_by_id)
-    tasks_by_line = {int(t["lineId"]): t for t in (catalog.get("tasks") or [])}
-    accepted = 0
-    rejected = 0
-    for report in body.reports:
-        task = tasks_by_line.get(report.line_id)
-        if not task:
-            await emit_alert(
-                session,
-                node_id=node.id,
-                line_id=report.line_id,
-                level="warn",
-                alert_type="live_resolve_rejected",
-                message=f"no live_catalog task for line {report.line_id}",
-            )
-            rejected += 1
-            continue
-        report_dict = {
-            "lineId": report.line_id,
-            "detourTag": report.detour_tag,
-            "egressHint": report.egress_hint,
-            "cidrs": report.cidrs,
-            "resolvedAt": report.resolved_at.isoformat() if report.resolved_at else None,
-            "skippedUnhealthy": report.skipped_unhealthy,
-            "usedFallbackVantage": report.used_fallback_vantage,
-        }
-        ok, alert_type, msg = validate_resolve_report(node.id, task, report_dict)
-        if not ok:
-            await emit_alert(
-                session,
-                node_id=node.id,
-                line_id=report.line_id,
-                level="warn",
-                alert_type=alert_type or "live_resolve_rejected",
-                message=msg or "live resolve validation failed",
-            )
-            rejected += 1
-            continue
-        if report.skipped_unhealthy or report.used_fallback_vantage:
-            rejected += 1
-            continue
-        payload = merge_report_to_payload(task, report_dict, status="ok")
-        await upsert_resolve_result(
-            session,
-            node_id=node.id,
-            line_id=report.line_id,
-            status="ok",
-            payload=payload,
-            egress_hint=report.egress_hint or None,
-            catalog_epoch=report.catalog_epoch or str(task.get("catalogEpoch") or ""),
-            resolved_at=report.resolved_at,
-        )
-        accepted += 1
-    await session.commit()
-    return {"ok": True, "accepted": accepted, "rejected": rejected}
 
 
 @app.get("/healthz")

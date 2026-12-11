@@ -50,7 +50,6 @@ export function App() {
               <Route path="nodes" element={<NodesPage />} />
               <Route path="lines" element={<LinesPage />} />
               <Route path="lines/:id" element={<LineDetailPage />} />
-              <Route path="live-catalog" element={<Navigate to="/object-groups" replace />} />
               <Route path="client-devices" element={<ClientDevicesPage />} />
               <Route path="client-devices/:id" element={<ClientDeviceDetailPage />} />
               <Route path="traffic" element={<TrafficPage />} />

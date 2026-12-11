@@ -11,7 +11,7 @@ import {
   Typography,
   message,
 } from "antd";
-import { ImportOutlined, PlusOutlined } from "@ant-design/icons";
+import { PlusOutlined } from "@ant-design/icons";
 import { useEffect, useMemo, useState } from "react";
 import { apiDelete, apiGet, apiPost, apiPut } from "../api/client";
 import { getUser } from "../api/auth";
@@ -99,7 +99,6 @@ export function ObjectGroupsPage() {
   const [editing, setEditing] = useState<ObjectGroup | null>(null);
   const [form] = Form.useForm();
   const [itemsText, setItemsText] = useState("");
-  const [importLoading, setImportLoading] = useState(false);
   const writable = canWrite(getUser());
 
   const load = async () => {
@@ -111,33 +110,6 @@ export function ObjectGroupsPage() {
     void load().catch((e) => message.error(String(e)));
   }, []);
 
-  const importLiveCatalog = () => {
-    Modal.confirm({
-      title: "从直播源导入对象组？",
-      content:
-        "将直播源中 active / draft 状态的 FQDN / 域名后缀 / IP 段转换为「应用条目」对象组，名称前缀为「直播源 · 」。同名对象组会跳过，不覆盖手工修改；新对象组不会自动下发给盒子，需在设备详情里手工订阅。",
-      okText: "开始导入",
-      cancelText: "取消",
-      onOk: async () => {
-        setImportLoading(true);
-        try {
-          const res = await apiPost<{
-            created: { id: number; name: string; items: number }[];
-            skipped: { id: number; name: string }[];
-            sourceEndpoints: number;
-          }>("/admin/objects/groups/import-live-catalog", {});
-          message.success(
-            `导入完成：新建 ${res.created.length} 个、跳过 ${res.skipped.length} 个（来源端点 ${res.sourceEndpoints} 条）`
-          );
-          await load();
-        } catch (e) {
-          message.error(String(e));
-        } finally {
-          setImportLoading(false);
-        }
-      },
-    });
-  };
 
   const stats = useMemo(() => {
     const enabled = rows.filter((r) => r.is_enabled).length;
@@ -180,9 +152,6 @@ export function ObjectGroupsPage() {
         </Typography.Title>
         {writable && (
           <Space>
-            <Button icon={<ImportOutlined />} loading={importLoading} onClick={importLiveCatalog}>
-              从直播源导入
-            </Button>
             <Button
               type="primary"
               icon={<PlusOutlined />}

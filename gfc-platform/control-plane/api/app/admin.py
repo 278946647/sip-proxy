@@ -30,8 +30,6 @@ from .platform_secrets import (
     security_to_public,
 )
 from .client_config import encode_platform_bootstrap_code, line_code_fingerprint, refresh_line_code
-from .live_catalog import get_line_resolve_row, parse_line_platforms, serialize_line_platforms
-from .live_catalog_admin import router as live_catalog_admin_router
 from .artifacts import queue_device_upgrade
 from .models import (
     AlertEvent,
@@ -439,9 +437,6 @@ def _line_to_list_item(line: Line) -> LineListItem:
         node_name=line.node.name if line.node else "",
         country=line.country,
         bandwidth_mbps=line.bandwidth_mbps,
-        live_mode=getattr(line, "live_mode", None) or "standard",
-        hy2_brutal_enabled=bool(getattr(line, "hy2_brutal_enabled", True)),
-        live_platforms=parse_line_platforms(line),
         labels=parse_line_labels(line),
         remark=line.remark,
         is_enabled=line.is_enabled,
@@ -941,7 +936,6 @@ async def get_line(line_id: int, session: AsyncSession = Depends(get_session)) -
     node = line.node
     if (line.line_type or "client") == "client" and node:
         await _sync_line_code(session, line, node)
-    resolve_row = await get_line_resolve_row(session, line.id)
     peer = await _awg_peer_for_line(session, line.id)
     base = _line_to_list_item(line)
     return LineDetailOut(
@@ -958,9 +952,6 @@ async def get_line(line_id: int, session: AsyncSession = Depends(get_session)) -
         line_code_b32=line.line_code_b32,
         flow_stats_enabled=line.flow_stats_enabled,
         socks_udp_over_tcp=line.socks_udp_over_tcp,
-        hy2_port=18443,
-        live_resolve_status=resolve_row.status if resolve_row else None,
-        live_resolve_at=resolve_row.resolved_at if resolve_row else None,
         awg_public_key=peer.public_key if peer else None,
         min_firmware_version=getattr(line, "min_firmware_version", None),
         transport_updated_at=getattr(line, "transport_updated_at", None),
@@ -1013,15 +1004,6 @@ async def create_line(
     if line_type == "client" and not node.reality_config_json:
         node.reality_config_json = json.dumps(default_reality_config(), ensure_ascii=False)
         session.add(node)
-    if line_type == "client" and not getattr(node, "hysteria2_config_json", None):
-        from .hy2_util import default_hy2_config
-
-        try:
-            node.hysteria2_config_json = json.dumps(default_hy2_config(), ensure_ascii=False)
-            session.add(node)
-        except Exception:
-            pass
-
     line = Line(
         tid=tid,
         name=name,
@@ -1032,9 +1014,6 @@ async def create_line(
         client_uuid=client_uuid,
         country=body.country or (node.country or node.region),
         bandwidth_mbps=body.bandwidth_mbps,
-        live_mode=getattr(body, "live_mode", None) or "standard",
-        hy2_brutal_enabled=bool(getattr(body, "hy2_brutal_enabled", True)),
-        live_platforms_json=serialize_line_platforms(getattr(body, "live_platforms", None)),
         labels_json=normalize_line_labels(body.labels),
         remark=body.remark,
         socks_remark=body.socks_remark,
@@ -1123,9 +1102,6 @@ async def update_line(
             raise HTTPException(400, "骨干源 IP 线路只能绑定 OpenVPN 接入的节点")
     if "source_cidrs" in data and data["source_cidrs"] is not None:
         data["source_cidrs"] = ",".join(data["source_cidrs"])
-    if "live_platforms" in data:
-        platforms = data.pop("live_platforms")
-        data["live_platforms_json"] = serialize_line_platforms(platforms)
     if "is_enabled" in data:
         data["status"] = "active" if data["is_enabled"] else "inactive"
     if data.get("awg_inner_ip"):
@@ -2273,7 +2249,6 @@ async def get_client_device(
         line_name=line.name if line else None,
         line_country=line.country if line else None,
         node_name=line.node.name if line and line.node else None,
-        line_live_mode=(getattr(line, "live_mode", None) or "standard") if line else None,
         ssh_connect_url=ssh_url,
         web_remote_url=web_url,
         flash_remote_url=flash_url,
@@ -2618,4 +2593,3 @@ async def get_platform_bootstrap_code() -> dict[str, str]:
     return {"bootstrap_code_b32": encode_platform_bootstrap_code()}
 
 
-router.include_router(live_catalog_admin_router)
