@@ -16,7 +16,7 @@ import {
   DatabaseOutlined,
   ToolOutlined,
 } from "@ant-design/icons";
-import { Badge, Layout, Menu, Tag, Button, Space, theme, Modal, Form, Input, message, Dropdown, FloatButton } from "antd";
+import { Badge, Layout, Menu, Tag, Button, Space, theme, Modal, Form, Input, message, Dropdown, FloatButton, Typography } from "antd";
 import type { MenuProps } from "antd";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
@@ -27,6 +27,7 @@ import { useActiveAlerts } from "../hooks/useActiveAlerts";
 import { menuAlertCounts } from "../utils/alertLevels";
 import { CriticalAlertBanner } from "../components/CriticalAlertBanner";
 import type { AlertEvent } from "../types";
+import { APP_VERSION } from "../version";
 
 const { Header, Sider, Content } = Layout;
 
@@ -222,6 +223,9 @@ export function MainLayout() {
             flex: "0 0 auto",
           }}
         >
+          <Typography.Text type="secondary" style={{ fontSize: 12, marginRight: "auto" }}>
+            控制平台 v{APP_VERSION}
+          </Typography.Text>
           <Badge count={criticalCount} size="small" offset={[-4, 4]}>
             <Button
               type="text"

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { mapUser, setAuth } from "../api/auth";
 import { apiGet, apiPost } from "../api/client";
+import { APP_VERSION } from "../version";
 
 type SetupHint = {
   username: string;
@@ -104,6 +105,9 @@ export function LoginPage() {
           </Button>
         </Form>
       </Card>
+      <div style={{ textAlign: "center", marginTop: 16, fontSize: 12, color: "rgba(0, 0, 0, 0.45)" }}>
+        GFC管理平台 · 控制平台 v{APP_VERSION}
+      </div>
     </div>
   );
 }
