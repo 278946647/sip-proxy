@@ -1,3 +1,5 @@
+import { apiGet } from "./client";
+
 export type UserPermissions = {
   actions: string[];
   menus: string[];
@@ -41,6 +43,23 @@ export function setAuth(token: string, user: AuthUser) {
 export function clearAuth() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+}
+
+/**
+ * 应用加载时刷新当前用户的权限信息（覆盖 localStorage 中登录时缓存的旧数据）。
+ * 后端菜单/动作权限变更后，用户刷新页面即可生效，无需重新登录。
+ * 未登录或 token 失效返回 null（client 会自动清登录态并跳登录页）。
+ */
+export async function refreshCurrentUser(): Promise<AuthUser | null> {
+  if (!getToken()) return null;
+  try {
+    const raw = await apiGet<Record<string, unknown>>("/auth/me");
+    const user = mapUser(raw);
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    return user;
+  } catch {
+    return null;
+  }
 }
 
 export function mapUser(

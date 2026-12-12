@@ -20,7 +20,7 @@ import { Badge, Layout, Menu, Tag, Button, Space, theme, Modal, Form, Input, mes
 import type { MenuProps } from "antd";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
-import { clearAuth, getUser } from "../api/auth";
+import { clearAuth, getUser, refreshCurrentUser } from "../api/auth";
 import { apiPost } from "../api/client";
 import { canMenu, roleLabel } from "../utils/permissions";
 import { useActiveAlerts } from "../hooks/useActiveAlerts";
@@ -143,6 +143,14 @@ export function MainLayout() {
   const { token } = theme.useToken();
   const user = getUser();
   const { alerts } = useActiveAlerts();
+  const [, forceUpdate] = useState(0);
+  // 应用加载时刷新权限，覆盖 localStorage 中登录时缓存的旧菜单/动作权限
+  useEffect(() => {
+    void refreshCurrentUser().then((u) => {
+      if (u) forceUpdate((n) => n + 1);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const menuItems = useMemo(() => buildMenuItems(user, alerts), [user, alerts]);
 
