@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .auth_deps import get_current_user, require_action
 from .db import get_session
 from .models import ClientDevice, PlatformUser, RuntimeArtifact
+from .permissions import role_allows
 from .schemas import (
     ClientDeviceDetailOut,
     ClientDeviceUpgradeIn,
@@ -215,6 +217,46 @@ async def upload_artifact(
         raise HTTPException(409, f"artifact version+arch already exists: {ver}/{arch_norm}") from exc
     await session.refresh(row)
     return _artifact_to_out(row)
+
+
+class ArtifactBatchIn(BaseModel):
+    action: str  # enable / disable / delete
+    ids: list[int] = Field(default_factory=list)
+
+
+@admin_router.post("/batch", dependencies=[Depends(require_action("write_safe"))])
+async def batch_artifacts(
+    body: ArtifactBatchIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """批量启用/停用/删除制品；删除需 delete 权限。"""
+    if body.action not in ("enable", "disable", "delete"):
+        raise HTTPException(400, "action must be enable | disable | delete")
+    if not body.ids:
+        raise HTTPException(400, "ids required")
+    if body.action == "delete" and not role_allows(operator.role, "delete"):
+        raise HTTPException(403, "permission denied")
+
+    done = 0
+    errors: list[dict[str, Any]] = []
+    paths: list[Path] = []
+    for aid in body.ids:
+        row = await session.get(RuntimeArtifact, aid)
+        if not row:
+            errors.append({"id": aid, "message": "制品不存在"})
+            continue
+        if body.action == "delete":
+            paths.append(artifacts_root() / row.storage_name)
+            await session.delete(row)
+        else:
+            row.is_enabled = body.action == "enable"
+            session.add(row)
+        done += 1
+    await session.commit()
+    for p in paths:
+        p.unlink(missing_ok=True)
+    return {"done": done, "errors": errors}
 
 
 @admin_router.patch("/{artifact_id}", response_model=RuntimeArtifactOut, dependencies=[Depends(require_action("write_safe"))])

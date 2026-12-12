@@ -1,7 +1,23 @@
-import { MailOutlined, SafetyOutlined, CloudUploadOutlined, RightOutlined, BranchesOutlined, DashboardOutlined } from "@ant-design/icons";
-import { Card, Col, Row, Typography, Tag } from "antd";
+import {
+  BranchesOutlined,
+  DashboardOutlined,
+  MailOutlined,
+  RightOutlined,
+  SafetyOutlined,
+} from "@ant-design/icons";
+import { Card, Col, Row, Space, Tag, Typography } from "antd";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { apiGet } from "../api/client";
 import { getUser } from "../api/auth";
+
+type Summary = {
+  security: { initial_password_changed: boolean } | null;
+  email: { configured: boolean; recipients: number };
+  artifacts: { count: number; enabled: number; total_bytes: number };
+  releases: { count: number; recommended: string | null; missing_artifacts: number };
+  node_health: { enabled: boolean; warn_nodes: number; total_nodes: number };
+};
 
 type HubItem = {
   key: string;
@@ -10,7 +26,15 @@ type HubItem = {
   path: string;
   icon: React.ReactNode;
   adminOnly?: boolean;
+  status?: (s: Summary | null) => React.ReactNode;
 };
+
+function formatBytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
 
 const ITEMS: HubItem[] = [
   {
@@ -20,20 +44,29 @@ const ITEMS: HubItem[] = [
     path: "/settings/security",
     icon: <SafetyOutlined style={{ fontSize: 22 }} />,
     adminOnly: true,
+    status: (s) => {
+      if (!s) return null;
+      return s.security?.initial_password_changed ? (
+        <Tag color="green">初始密码已修改</Tag>
+      ) : (
+        <Tag color="red">初始密码未修改</Tag>
+      );
+    },
   },
   {
     key: "email",
     title: "邮件告警",
-    desc: "SMTP 与告警收件人。节点离线、服务异常等通知在详情页完整配置。",
+    desc: "SMTP 与告警收件人。节点离线、服务异常与资源超阈通知。",
     path: "/settings/email",
     icon: <MailOutlined style={{ fontSize: 22 }} />,
-  },
-  {
-    key: "artifacts",
-    title: "升级制品",
-    desc: "上传 runtime 包与整机固件镜像，按通道维护版本与底包要求。",
-    path: "/settings/artifacts",
-    icon: <CloudUploadOutlined style={{ fontSize: 22 }} />,
+    status: (s) => {
+      if (!s) return null;
+      return s.email.configured ? (
+        <Tag color="green">已配置 · {s.email.recipients} 个收件人</Tag>
+      ) : (
+        <Tag color="orange">未配置 SMTP</Tag>
+      );
+    },
   },
   {
     key: "node-health",
@@ -41,13 +74,35 @@ const ITEMS: HubItem[] = [
     desc: "CPU、内存、磁盘与 inode 告警阈值，连续超阈判定与恢复策略。",
     path: "/settings/node-health",
     icon: <DashboardOutlined style={{ fontSize: 22 }} />,
+    status: (s) => {
+      if (!s) return null;
+      return s.node_health.warn_nodes > 0 ? (
+        <Tag color="red">
+          {s.node_health.warn_nodes} 个节点超阈 / 共 {s.node_health.total_nodes}
+        </Tag>
+      ) : (
+        <Tag color="green">节点资源正常 · 共 {s.node_health.total_nodes}</Tag>
+      );
+    },
   },
   {
     key: "upgrade",
-    title: "固件与版本",
-    desc: "版本矩阵、依赖桥接与升级路径推演：判断能否直接 OTA 或需先刷底包。",
+    title: "升级与固件",
+    desc: "版本矩阵、升级路径推演与制品库统一维护：判断设备能否直接 OTA，缺失制品一键补齐。",
     path: "/settings/upgrade",
     icon: <BranchesOutlined style={{ fontSize: 22 }} />,
+    status: (s) => {
+      if (!s) return null;
+      return (
+        <Space size={4} wrap>
+          <Tag>{s.artifacts.count} 个制品 · {formatBytes(s.artifacts.total_bytes)}</Tag>
+          {s.releases.recommended ? <Tag color="green">推荐 {s.releases.recommended}</Tag> : null}
+          {s.releases.missing_artifacts > 0 ? (
+            <Tag color="red">缺制品 {s.releases.missing_artifacts}</Tag>
+          ) : null}
+        </Space>
+      );
+    },
   },
 ];
 
@@ -55,6 +110,13 @@ export function SettingsPage() {
   const nav = useNavigate();
   const isAdmin = getUser()?.role === "admin";
   const visible = ITEMS.filter((i) => !i.adminOnly || isAdmin);
+  const [summary, setSummary] = useState<Summary | null>(null);
+
+  useEffect(() => {
+    void apiGet<Summary>("/admin/settings/summary")
+      .then(setSummary)
+      .catch(() => undefined);
+  }, []);
 
   return (
     <div>
@@ -62,29 +124,35 @@ export function SettingsPage() {
         系统设置
       </Typography.Title>
       <Typography.Paragraph type="secondary" style={{ marginBottom: 24 }}>
-        汇总平台运维入口。点击卡片进入详情进行深度配置。
+        汇总平台运维入口，卡片上的状态标签会实时反映当前配置与风险。
       </Typography.Paragraph>
       <Row gutter={[16, 16]}>
         {visible.map((item) => (
-          <Col xs={24} md={12} lg={8} key={item.key}>
-            <Card hoverable onClick={() => nav(item.path)} styles={{ body: { minHeight: 140 } }}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                <div>
+          <Col xs={24} md={12} key={item.key}>
+            <Card
+              hoverable
+              onClick={() => nav(item.path)}
+              styles={{ body: { height: 168, display: "flex", flexDirection: "column" } }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flex: 1 }}>
+                <div style={{ minWidth: 0 }}>
                   <div style={{ marginBottom: 8, color: "#1677ff" }}>{item.icon}</div>
                   <Typography.Title level={5} style={{ margin: 0 }}>
                     {item.title}
                   </Typography.Title>
-                  <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+                  <Typography.Paragraph
+                    type="secondary"
+                    style={{ marginTop: 8, marginBottom: 0 }}
+                    ellipsis={{ rows: 3 }}
+                  >
                     {item.desc}
                   </Typography.Paragraph>
                 </div>
                 <RightOutlined style={{ color: "#bfbfbf", alignSelf: "center" }} />
               </div>
-              {item.adminOnly ? (
-                <Tag color="gold" style={{ marginTop: 12 }}>
-                  仅管理员
-                </Tag>
-              ) : null}
+              <div style={{ marginTop: 12, minHeight: 24 }}>
+                {item.status ? item.status(summary) : null}
+              </div>
             </Card>
           </Col>
         ))}

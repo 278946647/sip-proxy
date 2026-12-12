@@ -29,6 +29,7 @@ from .email_settings import (
 )
 from .platform_secrets import (
     load_security_settings,
+    password_change_required,
     save_security_settings,
     security_to_public,
 )
@@ -50,6 +51,7 @@ from .models import (
     RuntimeArtifact,
     SocksProfile,
     TransportSwitchLog,
+    VersionRelease,
 )
 from .awg_util import (
     AwgPoolExhausted,
@@ -2390,6 +2392,88 @@ async def export_operation_logs(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="operation-logs.csv"'},
     )
+
+
+@router.get("/settings/summary")
+async def settings_summary(
+    session: AsyncSession = Depends(get_session),
+    user: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """系统设置首页卡片摘要：制品、版本矩阵、邮件、节点健康与安全状态。"""
+    artifacts = (await session.execute(select(RuntimeArtifact))).scalars().all()
+    enabled_artifacts = [a for a in artifacts if a.is_enabled]
+    runtime_versions = {
+        (a.product_version or a.version)
+        for a in enabled_artifacts
+        if (a.kind or "runtime") == "runtime"
+    }
+
+    releases = (await session.execute(select(VersionRelease))).scalars().all()
+    missing_artifacts: list[str] = []
+    for r in releases:
+        try:
+            channels = json.loads(r.channels_json or "{}")
+        except (json.JSONDecodeError, TypeError):
+            channels = {}
+        if not isinstance(channels, dict):
+            channels = {}
+        if r.status in ("current", "supported") and channels.get("client_runtime", "ota") == "ota":
+            if r.version not in runtime_versions:
+                missing_artifacts.append(r.version)
+    recommended = next((r.version for r in releases if r.is_recommended), None)
+
+    smtp = await load_smtp_settings(session) or {}
+    recipients = [
+        x.strip()
+        for x in str(smtp.get("mail_to") or "").replace(";", ",").split(",")
+        if x.strip()
+    ]
+    security = await load_security_settings(session)
+    thresholds = await load_health_thresholds(session)
+    nodes = (await session.execute(select(Node))).scalars().all()
+    warn_nodes = 0
+    for n in nodes:
+        try:
+            metrics = json.loads(n.last_metrics_json or "{}")
+        except (json.JSONDecodeError, TypeError):
+            metrics = {}
+        system = metrics.get("system") if isinstance(metrics, dict) else None
+        if not isinstance(system, dict):
+            continue
+        disk = system.get("disk_root") if isinstance(system.get("disk_root"), dict) else {}
+        cpu = system.get("cpu_percent")
+        mem = system.get("mem_percent")
+        disk_pct = disk.get("percent")
+        if (
+            (cpu is not None and cpu >= thresholds["cpu_warn_percent"])
+            or (mem is not None and mem >= thresholds["mem_warn_percent"])
+            or (disk_pct is not None and disk_pct >= thresholds["disk_warn_percent"])
+        ):
+            warn_nodes += 1
+
+    return {
+        "security": (
+            {"initial_password_changed": not password_change_required(security)}
+            if user.role == "admin"
+            else None
+        ),
+        "email": {"configured": bool(smtp.get("host") and recipients), "recipients": len(recipients)},
+        "artifacts": {
+            "count": len(artifacts),
+            "enabled": len(enabled_artifacts),
+            "total_bytes": int(sum(a.size_bytes or 0 for a in artifacts)),
+        },
+        "releases": {
+            "count": len(releases),
+            "recommended": recommended,
+            "missing_artifacts": len(missing_artifacts),
+        },
+        "node_health": {
+            "enabled": bool(thresholds.get("enabled")),
+            "warn_nodes": warn_nodes,
+            "total_nodes": len(nodes),
+        },
+    }
 
 
 @router.get("/settings/operation-log")

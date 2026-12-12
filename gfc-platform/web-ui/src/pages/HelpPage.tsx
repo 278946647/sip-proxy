@@ -139,6 +139,37 @@ export function HelpPage() {
               </>
             ),
           },
+          {
+            key: "settings",
+            label: "系统设置（安全 / 邮件 / 节点健康 / 升级与固件）",
+            children: (
+              <>
+                <Typography.Paragraph>
+                  <strong>1. 设置首页</strong>
+                  <br />
+                  首页四张卡片固定等高，并显示实时状态：初始密码是否已修改、SMTP 是否配置、当前超阈节点数、制品数量与缺失制品数。点击卡片进入对应配置页。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>2. 平台安全与邮件告警</strong>
+                  <br />
+                  安全页维护 Bootstrap Token、Auth Secret 与管理员密码，敏感项需解锁后查看；邮件页配置 SMTP 与告警收件人，节点离线、资源超阈会按此发送通知。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>3. 节点健康</strong>
+                  <br />
+                  调整 CPU、内存、磁盘、inode 的警告/严重阈值与连续超阈次数，修改后约 30 秒生效。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>4. 升级与固件（三个 Tab）</strong>
+                  <br />
+                  原「升级制品」与「固件与版本」已合并：<strong>升级路径推演</strong>输入当前/目标版本，判断能否直接 OTA；<strong>版本矩阵</strong>导入 VERSION_MATRIX.json 并维护通道、底包要求、推荐标记，缺失制品可直接跳转上传；<strong>制品库</strong>上传与管理 runtime/固件/底包文件，支持搜索筛选、齿轮列设置、批量启停与删除、下载。
+                </Typography.Paragraph>
+                <Typography.Paragraph type="secondary">
+                  旧地址 /settings/artifacts 会自动跳转到「升级与固件 → 制品库」。
+                </Typography.Paragraph>
+              </>
+            ),
+          },
         ]}
       />
     </div>
