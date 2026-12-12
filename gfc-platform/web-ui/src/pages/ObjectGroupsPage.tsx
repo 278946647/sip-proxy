@@ -174,7 +174,7 @@ export function ObjectGroupsPage() {
     setLoading(true);
     try {
       const data = await apiGet<ObjectGroup[]>("/admin/objects/groups?include_disabled=true");
-      setRows(data);
+      setRows([...data].sort((a, b) => a.id - b.id));
     } finally {
       setLoading(false);
     }
@@ -317,7 +317,13 @@ export function ObjectGroupsPage() {
   };
 
   const columns: ColumnsType<ObjectGroup> = [
-    { title: "#", dataIndex: "id", width: 56 },
+    {
+      title: "#",
+      dataIndex: "id",
+      width: 56,
+      sorter: (a, b) => a.id - b.id,
+      defaultSortOrder: "ascend",
+    },
     { title: "名称", dataIndex: "name", width: 180 },
     {
       title: "类型",

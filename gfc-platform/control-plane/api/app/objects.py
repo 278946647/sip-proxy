@@ -278,7 +278,7 @@ async def admin_list_groups(
     stmt = select(ObjectGroup)
     if not include_disabled:
         stmt = stmt.where(ObjectGroup.is_enabled == True)  # noqa: E712
-    stmt = stmt.order_by(ObjectGroup.group_type, ObjectGroup.name)
+    stmt = stmt.order_by(ObjectGroup.id)
     rows = (await session.execute(stmt)).scalars().all()
     refs = await _object_group_references(session)
     out: list[ObjectGroupOut] = []
@@ -333,7 +333,7 @@ async def admin_export_groups(
     stmt = select(ObjectGroup)
     if not include_disabled:
         stmt = stmt.where(ObjectGroup.is_enabled == True)  # noqa: E712
-    stmt = stmt.order_by(ObjectGroup.group_type, ObjectGroup.name)
+    stmt = stmt.order_by(ObjectGroup.id)
     groups = (await session.execute(stmt)).scalars().all()
     rows: list[list[str]] = []
     for g in groups:
