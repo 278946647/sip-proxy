@@ -17,7 +17,9 @@ from .schemas import (
     SetupHintOut,
     UserOut,
 )
+from .oplog import get_request_ip
 from .security import create_access_token, hash_password, verify_password
+from .timeutil import utc_now
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -45,7 +47,13 @@ async def login(body: LoginIn, session: AsyncSession = Depends(get_session)) -> 
     user = (await session.execute(stmt)).scalars().first()
     if not user or not user.is_active or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="invalid username or password")
-    must_change = await _must_change_password(session)
+    must_change = await _must_change_password(session) or bool(
+        getattr(user, "must_change_password", False)
+    )
+    user.last_login_at = utc_now()
+    user.last_login_ip = get_request_ip()
+    session.add(user)
+    await session.commit()
     token = create_access_token(user.id, user.username)
     return LoginOut(
         token=token,
@@ -60,14 +68,18 @@ async def initial_password_change(
     user: PlatformUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> LoginOut:
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="admin required")
-    if not await _must_change_password(session):
-        raise HTTPException(status_code=400, detail="无需修改初始密码")
     if body.new_password != body.confirm_password:
         raise HTTPException(status_code=400, detail="两次输入的密码不一致")
-    await save_security_settings(session, admin_password=body.new_password)
-    await session.commit()
+    if bool(getattr(user, "must_change_password", False)):
+        user.password_hash = hash_password(body.new_password)
+        user.must_change_password = False
+        session.add(user)
+        await session.commit()
+    elif user.role == "admin" and await _must_change_password(session):
+        await save_security_settings(session, admin_password=body.new_password)
+        await session.commit()
+    else:
+        raise HTTPException(status_code=400, detail="无需修改初始密码")
     token = create_access_token(user.id, user.username)
     return LoginOut(
         token=token,

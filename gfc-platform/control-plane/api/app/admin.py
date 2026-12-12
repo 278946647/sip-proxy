@@ -139,6 +139,7 @@ from .schemas import (
     TransportSwitchOut,
     TransportVerifyIn,
     UserIn,
+    UserBatchIn,
     UserOut,
     UserUpdateIn,
     VpnPkiIssueIn,
@@ -2004,7 +2005,7 @@ async def test_email_settings(
     return {"ok": True}
 
 
-@router.get("/users", response_model=list[UserOut])
+@router.get("/users", response_model=list[UserOut], dependencies=[Depends(require_admin)])
 async def list_users(session: AsyncSession = Depends(get_session)) -> list[UserOut]:
     rows = (await session.execute(select(PlatformUser).order_by(PlatformUser.id))).scalars().all()
     return [user_out(u) for u in rows]
@@ -2027,6 +2028,7 @@ async def create_user(
         username=body.username.strip(),
         role=body.role,
         password_hash=hash_password(body.password),
+        created_by=operator.username,
     )
     session.add(u)
     await _log_op(session, operator.username, "create_user", u.username)
@@ -2046,35 +2048,111 @@ async def update_user(
     if not u:
         raise HTTPException(404, "user not found")
     data = body.model_dump(exclude_unset=True)
+    changes: list[str] = []
+
+    def _other_active_admins() -> Any:
+        return (
+            select(func.count())
+            .select_from(PlatformUser)
+            .where(
+                PlatformUser.role == "admin",
+                PlatformUser.is_active.is_(True),
+                PlatformUser.id != u.id,
+            )
+        )
 
     # Built-in username 'admin' may be disabled but never deleted (see delete_user).
     if data.get("is_active") is False:
         if u.id == operator.id:
             raise HTTPException(400, "不能禁用当前登录账号")
         if u.role == "admin" and u.is_active:
-            other_admins = (
-                await session.execute(
-                    select(func.count())
-                    .select_from(PlatformUser)
-                    .where(
-                        PlatformUser.role == "admin",
-                        PlatformUser.is_active.is_(True),
-                        PlatformUser.id != u.id,
-                    )
-                )
-            ).scalar_one()
-            if int(other_admins or 0) == 0:
+            if int((await session.execute(_other_active_admins())).scalar_one() or 0) == 0:
                 raise HTTPException(400, "不能禁用最后一个启用的超级管理员")
+        changes.append("禁用账号")
+
+    # 角色变更保护：不能降级自己，不能移除最后一个管理员
+    new_role = data.get("role")
+    if new_role and new_role != u.role:
+        if u.id == operator.id:
+            raise HTTPException(400, "不能修改自己的角色")
+        if u.role == "admin" and new_role != "admin":
+            if int((await session.execute(_other_active_admins())).scalar_one() or 0) == 0:
+                raise HTTPException(400, "不能降级最后一个启用的超级管理员")
+        changes.append(f"角色 {u.role} → {new_role}")
 
     if "password" in data:
         u.password_hash = hash_password(data.pop("password"))
+        changes.append("重置密码")
+    force_change = data.pop("must_change_password", None)
+    if force_change is not None:
+        u.must_change_password = bool(force_change)
+        changes.append("要求下次登录修改密码" if force_change else "取消强制修改密码")
     for k, v in data.items():
         setattr(u, k, v)
+    if data.get("is_active") is True:
+        changes.append("启用账号")
     session.add(u)
-    await _log_op(session, operator.username, "update_user", u.username)
+    await _log_op(
+        session,
+        operator.username,
+        "update_user",
+        u.username,
+        "；".join(changes) if changes else None,
+    )
     await session.commit()
     await session.refresh(u)
     return user_out(u)
+
+
+@router.post("/users/batch", dependencies=[Depends(require_admin)])
+async def batch_users(
+    body: UserBatchIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """批量启用/禁用账号，自动跳过自己与最后一个管理员。"""
+    if body.action not in ("enable", "disable"):
+        raise HTTPException(400, "action 必须是 enable/disable")
+    if not body.ids:
+        raise HTTPException(400, "ids 不能为空")
+    done = 0
+    skipped: list[dict[str, Any]] = []
+    for uid in body.ids:
+        u = await session.get(PlatformUser, uid)
+        if not u:
+            skipped.append({"id": uid, "message": "用户不存在"})
+            continue
+        if body.action == "disable":
+            if u.id == operator.id:
+                skipped.append({"id": uid, "message": "不能禁用当前登录账号"})
+                continue
+            if u.role == "admin" and u.is_active:
+                other = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(PlatformUser)
+                        .where(
+                            PlatformUser.role == "admin",
+                            PlatformUser.is_active.is_(True),
+                            PlatformUser.id != u.id,
+                        )
+                    )
+                ).scalar_one()
+                if int(other or 0) == 0:
+                    skipped.append({"id": uid, "message": "不能禁用最后一个启用的超级管理员"})
+                    continue
+        u.is_active = body.action == "enable"
+        session.add(u)
+        done += 1
+    await _log_op(
+        session,
+        operator.username,
+        "batch_users",
+        f"count={len(body.ids)}",
+        f"action={body.action} done={done} skipped={len(skipped)}",
+    )
+    await session.commit()
+    return {"done": done, "skipped": skipped}
 
 
 @router.delete("/users/{user_id}", dependencies=[Depends(require_admin)])

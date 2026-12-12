@@ -94,6 +94,7 @@ ACTION_META: dict[str, tuple[str, str, str]] = {
     "create_user": ("创建用户", "user", "high"),
     "update_user": ("更新用户", "user", "high"),
     "delete_user": ("删除用户", "user", "high"),
+    "batch_users": ("批量启停用户", "user", "high"),
     # 系统设置
     "update_email_settings": ("修改邮件设置", "settings", "high"),
     "update_security_settings": ("修改安全设置", "settings", "high"),

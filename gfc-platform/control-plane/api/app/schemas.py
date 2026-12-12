@@ -442,6 +442,12 @@ class UserUpdateIn(BaseModel):
     role: str | None = Field(default=None, pattern="^(admin|operator|auditor)$")
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=6, max_length=128)
+    must_change_password: bool | None = None
+
+
+class UserBatchIn(BaseModel):
+    action: str  # enable / disable
+    ids: list[int] = Field(default_factory=list)
 
 
 class EmailSettingsIn(BaseModel):
@@ -490,6 +496,10 @@ class UserOut(BaseModel):
     is_active: bool
     created_at: dt.datetime
     permissions: UserPermissionsOut | None = None
+    must_change_password: bool = False
+    last_login_at: dt.datetime | None = None
+    last_login_ip: str | None = None
+    created_by: str | None = None
 
 
 class OperationLogOut(BaseModel):

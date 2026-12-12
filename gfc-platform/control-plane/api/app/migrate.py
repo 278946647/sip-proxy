@@ -155,6 +155,19 @@ def _migrate_sync(sync_conn: Connection) -> None:
             if col not in existing:
                 sync_conn.execute(text(sql))
 
+    if _table_exists(sync_conn, "platform_users"):
+        existing = _cols(sync_conn, "platform_users")
+        for col, sql in {
+            "must_change_password": (
+                "ALTER TABLE platform_users ADD COLUMN must_change_password BOOLEAN DEFAULT 0"
+            ),
+            "last_login_at": "ALTER TABLE platform_users ADD COLUMN last_login_at DATETIME",
+            "last_login_ip": "ALTER TABLE platform_users ADD COLUMN last_login_ip VARCHAR(64)",
+            "created_by": "ALTER TABLE platform_users ADD COLUMN created_by VARCHAR(64)",
+        }.items():
+            if col not in existing:
+                sync_conn.execute(text(sql))
+
     if _table_exists(sync_conn, "operation_logs"):
         existing = _cols(sync_conn, "operation_logs")
         for col, sql in {

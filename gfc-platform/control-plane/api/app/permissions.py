@@ -150,6 +150,10 @@ def user_out(user: PlatformUser) -> UserOut:
         is_active=user.is_active,
         created_at=user.created_at,
         permissions=permissions_payload(user.role),
+        must_change_password=bool(getattr(user, "must_change_password", False)),
+        last_login_at=getattr(user, "last_login_at", None),
+        last_login_ip=getattr(user, "last_login_ip", None),
+        created_by=getattr(user, "created_by", None),
     )
 
 

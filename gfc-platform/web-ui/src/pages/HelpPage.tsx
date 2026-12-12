@@ -111,6 +111,34 @@ export function HelpPage() {
               </>
             ),
           },
+          {
+            key: "users",
+            label: "用户管理（角色权限 / 密码重置 / 保护规则）",
+            children: (
+              <>
+                <Typography.Paragraph>
+                  <strong>1. 角色与权限</strong>
+                  <br />
+                  平台固定三档角色：超级管理员拥有全部权限；运维可读写日常配置但不能删除结构性数据、不能进入用户管理与系统设置；审计仅只读。点击「角色权限」可查看完整矩阵。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>2. 账号操作</strong>
+                  <br />
+                  管理员可添加用户、编辑角色、重置密码、启用/禁用、删除账号。重置密码时可「生成随机强密码」并勾选「下次登录强制修改密码」，用户下次登录会被要求先改密。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>3. 登录信息</strong>
+                  <br />
+                  列表展示每个账号的最后登录时间与登录 IP，便于发现异常登录；支持按用户名、登录 IP、创建人搜索，按角色/状态筛选，右上角齿轮可自定义列。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>4. 保护规则</strong>
+                  <br />
+                  不能禁用或删除当前登录账号；不能降级或删除最后一个启用的超级管理员；内置账号 admin 只能禁用不能删除。所有账号变更都会写入「操作日志」。
+                </Typography.Paragraph>
+              </>
+            ),
+          },
         ]}
       />
     </div>

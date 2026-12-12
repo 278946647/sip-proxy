@@ -17,14 +17,14 @@ export function InitialPasswordPage() {
     >
       <Card style={{ width: 420 }}>
         <Typography.Title level={4} style={{ marginTop: 0 }}>
-          首次登录 — 请修改管理员密码
+          请修改密码
         </Typography.Title>
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
           message="安全要求"
-          description="初始密码仅用于首次登录。请设置新的强密码后才能进入系统。"
+          description="管理员要求你在进入系统前设置新密码。请设置新的强密码后再继续。"
         />
         <Form
           form={form}
