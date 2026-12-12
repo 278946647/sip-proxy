@@ -10,16 +10,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { formatApiTime } from "../utils/datetime";
 import { apiGet } from "../api/client";
-import { alertCategory, mapDashboard, type AlertEvent, type NodeRow } from "../types";
-
-function alertTypeLabel(type: string): string {
-  if (type.startsWith("socks_down_")) return "SOCKS 故障";
-  if (type.startsWith("service_down_")) return `服务 ${type.replace("service_down_", "")}`;
-  if (type === "node_offline") return "节点离线";
-  if (type === "client_egress_drift") return "出口漂移";
-  if (type === "config_apply_failed") return "配置失败";
-  return type;
-}
+import { alertCategory, alertTypeLabel, mapDashboard, type AlertEvent, type NodeRow } from "../types";
 
 function countSuffix(ok: number, bad: number, okLabel: string, badLabel: string) {
   return (
@@ -217,7 +208,7 @@ export function DashboardPage() {
           </Card>
         </Col>
         <Col span={10}>
-          <Card title="最近告警">
+          <Card title="最近告警" extra={<Link to="/alerts">查看全部 →</Link>}>
             <Table
               size="small"
               rowKey="id"

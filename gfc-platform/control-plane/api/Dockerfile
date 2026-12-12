@@ -1,8 +1,9 @@
 FROM python:3.12-slim
 WORKDIR /app
 # curl: SOCKS probe; openssh-client + sshpass: WebSSH to reverse tunnels
+# docker.io + docker-compose-v2: 触发备份 / 旁车还原（需挂载 docker.sock）
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl openssh-client sshpass \
+    && apt-get install -y --no-install-recommends curl openssh-client sshpass docker.io docker-compose-v2 \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

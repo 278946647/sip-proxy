@@ -21,6 +21,10 @@ services:
     volumes:
       - gfc-data:/data
       - /var/lib/gfc/reverse-ssh:/data/reverse-ssh
+      # 备份还原：访问宿主机备份目录、部署脚本，并通过 docker.sock 触发备份/旁车还原
+      - /var/lib/gfc/backups:/var/lib/gfc/backups
+      - /opt/sip-proxy/gfc-platform:/opt/sip-proxy/gfc-platform:ro
+      - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test:
         [

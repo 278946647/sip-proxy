@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .admin import router as admin_router
+from .backup import router as backup_router
 from .device_groups import router as device_groups_router
 from .artifacts import admin_router as artifacts_admin_router
 from .upgrade_center import admin_router as upgrade_admin_router
@@ -130,6 +131,7 @@ async def _capture_request_ip(request, call_next):
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(backup_router)
 app.include_router(device_groups_router)
 app.include_router(objects_admin_router)
 app.include_router(artifacts_admin_router)

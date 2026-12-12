@@ -22,8 +22,14 @@ fi
 
 echo "即将恢复备份: ${ARCHIVE}"
 echo "API 容器: ${container}"
-read -r -p "恢复会覆盖当前数据库与密钥，确认请输入 RESTORE: " ans
-[[ "${ans}" == "RESTORE" ]] || { echo "已取消"; exit 1; }
+# 非交互模式（API 旁车触发）：GFC_RESTORE_CONFIRM=1 时跳过人工确认；
+# 手动运维仍必须输入 RESTORE，避免误操作。
+if [[ "${GFC_RESTORE_CONFIRM:-}" != "1" ]]; then
+  read -r -p "恢复会覆盖当前数据库与密钥，确认请输入 RESTORE: " ans
+  [[ "${ans}" == "RESTORE" ]] || { echo "已取消"; exit 1; }
+else
+  echo "GFC_RESTORE_CONFIRM=1，跳过交互确认"
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT

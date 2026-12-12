@@ -3,6 +3,8 @@ import {
   Button,
   Card,
   Checkbox,
+  Descriptions,
+  Drawer,
   Form,
   Input,
   InputNumber,
@@ -175,9 +177,8 @@ type VpnConfig = {
 
 export function NodesPage() {
   const [nodes, setNodes] = useState<NodeRow[]>([]);
-  const [alerts, setAlerts] = useState<
-    { id: number; level: string; type: string; nodeId: number | null; message: string; createdAt: string }[]
-  >([]);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailNode, setDetailNode] = useState<NodeRow | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [vpnOpen, setVpnOpen] = useState(false);
   const [vyosOpen, setVyosOpen] = useState(false);
@@ -348,17 +349,6 @@ export function NodesPage() {
         awgListenPort: (r.awgListenPort as number) || 51820,
       }))
     );
-    const a = await apiGet<Record<string, unknown>[]>("/admin/alerts?limit=100&active_only=true");
-    setAlerts(
-      a.map((x) => ({
-        id: x.id as number,
-        level: x.level as string,
-        type: x.type as string,
-        nodeId: x.node_id as number | null,
-        message: x.message as string,
-        createdAt: x.created_at as string,
-      }))
-    );
   };
 
   const suggestTunnelNetwork = async (nodeId: number) => {
@@ -525,16 +515,12 @@ export function NodesPage() {
             { title: "公网 IP", dataIndex: "publicIp", render: (v) => v || "-" },
             {
               title: "端口",
-              width: 150,
               render: (_, r) => (
-                <Space size={4} wrap>
-                  <Tooltip title="VLESS/Reality TCP 监听端口">
-                    <Tag color="blue">V {r.vlessListenPort}</Tag>
-                  </Tooltip>
-                  <Tooltip title="AWG UDP 监听端口">
-                    <Tag color="purple">A {r.awgListenPort}</Tag>
-                  </Tooltip>
-                </Space>
+                <Tooltip title={`VLESS/Reality TCP ${r.vlessListenPort} · AWG UDP ${r.awgListenPort}`}>
+                  <span style={{ fontFamily: "monospace" }}>
+                    V {r.vlessListenPort} · A {r.awgListenPort}
+                  </span>
+                </Tooltip>
               ),
             },
             { title: "Region", dataIndex: "region" },
@@ -544,41 +530,7 @@ export function NodesPage() {
                 r.online ? <Tag color="green">在线</Tag> : <Tag color="red">离线</Tag>,
             },
             {
-              title: "接入方式",
-              render: (_, r) =>
-                r.connectMode === "openvpn" ? (
-                  <Tooltip
-                    title={
-                      r.vpnSummary?.remote
-                        ? `→ ${r.vpnSummary.remote}:${r.vpnSummary.port} (${r.vpnSummary.dev})`
-                        : "已选 OpenVPN，待完善配置"
-                    }
-                  >
-                    <Tag color="blue">OpenVPN</Tag>
-                  </Tooltip>
-                ) : (
-                  <Tag>以太网直通</Tag>
-                ),
-            },
-            {
-              title: "服务状态",
-              render: (_, r) => {
-                const svc = r.lastMetrics?.services;
-                if (!svc) return "-";
-                return (
-                  <Space size={4} wrap>
-                    {Object.entries(svc).map(([k, v]) => (
-                      <Tag key={k} color={v.active ? "green" : "red"}>
-                        {k}
-                      </Tag>
-                    ))}
-                  </Space>
-                );
-              },
-            },
-            {
               title: "资源",
-              width: 230,
               render: (_, r) => {
                 const sys = r.lastMetrics?.system;
                 if (!sys) {
@@ -588,28 +540,24 @@ export function NodesPage() {
                     </Tooltip>
                   );
                 }
+                const items = [
+                  { label: "CPU", pct: sys.cpu_percent },
+                  { label: "内存", pct: sys.mem_percent },
+                  { label: "磁盘", pct: sys.disk_root?.percent },
+                ];
+                const top = items.reduce(
+                  (a, b) => (b.pct != null && (a.pct == null || b.pct > a.pct) ? b : a),
+                );
                 return (
-                  <Space size={4} wrap>
-                    <Tooltip title={`负载 ${sys.load1 ?? "-"} · 核心 ${sys.cpu_count ?? "-"}`}>
-                      <Tag color={usageColor(sys.cpu_percent)}>CPU {usageText(sys.cpu_percent)}</Tag>
-                    </Tooltip>
-                    <Tooltip
-                      title={`${formatBytes(sys.mem_used_bytes ?? 0)} / ${formatBytes(
-                        sys.mem_total_bytes ?? 0
-                      )}`}
-                    >
-                      <Tag color={usageColor(sys.mem_percent)}>内存 {usageText(sys.mem_percent)}</Tag>
-                    </Tooltip>
-                    <Tooltip
-                      title={`${sys.disk_root?.path ?? "/"} ${formatBytes(
-                        sys.disk_root?.used_bytes ?? 0
-                      )} / ${formatBytes(sys.disk_root?.total_bytes ?? 0)}`}
-                    >
-                      <Tag color={usageColor(sys.disk_root?.percent)}>
-                        磁盘 {usageText(sys.disk_root?.percent)}
-                      </Tag>
-                    </Tooltip>
-                  </Space>
+                  <Tooltip
+                    title={`CPU ${usageText(sys.cpu_percent)} · 内存 ${usageText(
+                      sys.mem_percent
+                    )} · 磁盘 ${usageText(sys.disk_root?.percent)}`}
+                  >
+                    <Tag color={usageColor(top.pct)}>
+                      {top.label} {usageText(top.pct)}
+                    </Tag>
+                  </Tooltip>
                 );
               },
             },
@@ -628,6 +576,15 @@ export function NodesPage() {
               title: "操作",
               render: (_, r) => (
                 <Space wrap>
+                  <Button
+                    type="link"
+                    onClick={() => {
+                      setDetailNode(r);
+                      setDetailOpen(true);
+                    }}
+                  >
+                    详情
+                  </Button>
                   {writable && (
                   <Button
                     type="link"
@@ -697,7 +654,7 @@ export function NodesPage() {
           },
           {
             key: "health",
-            label: "健康与告警",
+            label: "健康状态",
             children: (
               <>
                 <Card
@@ -882,62 +839,6 @@ export function NodesPage() {
                         ellipsis: true,
                         render: (v) => v || "-",
                       },
-                    ]}
-                  />
-                </Card>
-                <Card
-                  title="当前告警"
-                  extra={
-                    writable ? (
-                      <Popconfirm
-                        title="清空全部历史告警？"
-                        description="仅删除数据库中的告警记录，不影响当前监控"
-                        onConfirm={async () => {
-                          try {
-                            const res = await apiDelete<{ deleted: number }>("/admin/alerts");
-                            message.success(`已清理 ${res.deleted} 条告警`);
-                            const a = await apiGet<Record<string, unknown>[]>(
-                              "/admin/alerts?limit=100&active_only=true"
-                            );
-                            setAlerts(
-                              a.map((x) => ({
-                                id: x.id as number,
-                                level: x.level as string,
-                                type: x.type as string,
-                                nodeId: x.node_id as number | null,
-                                message: x.message as string,
-                                createdAt: x.created_at as string,
-                              }))
-                            );
-                          } catch (e) {
-                            message.error(String(e));
-                          }
-                        }}
-                      >
-                        <Button danger size="small">
-                          清空历史告警
-                        </Button>
-                      </Popconfirm>
-                    ) : null
-                  }
-                >
-                  <Table
-                    rowKey="id"
-                    dataSource={alerts}
-                    columns={[
-                      {
-                        title: "级别",
-                        dataIndex: "level",
-                        render: (v: string) => (
-                          <Tag color={v === "critical" ? "red" : v === "warn" ? "orange" : "blue"}>
-                            {v}
-                          </Tag>
-                        ),
-                      },
-                      { title: "类型", dataIndex: "type" },
-                      { title: "节点 ID", dataIndex: "nodeId", render: (v) => v ?? "-" },
-                      { title: "消息", dataIndex: "message", ellipsis: true },
-                      { title: "时间", dataIndex: "createdAt", render: (v) => formatApiTime(v) },
                     ]}
                   />
                 </Card>
@@ -1577,6 +1478,156 @@ export function NodesPage() {
           </Space>
         )}
       </Modal>
+      <Drawer
+        title={detailNode ? `节点详情 — ${detailNode.name}（#${detailNode.id}）` : "节点详情"}
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        width={560}
+        extra={
+          detailNode ? (
+            <Button size="small" onClick={() => void openHealthTrend(detailNode)}>
+              24h 资源趋势
+            </Button>
+          ) : null
+        }
+      >
+        {detailNode ? (
+          <Space direction="vertical" size={20} style={{ width: "100%" }}>
+            <div>
+              <Typography.Title level={5} style={{ margin: "0 0 8px" }}>
+                基本信息
+              </Typography.Title>
+              <Descriptions size="small" column={1} bordered>
+                <Descriptions.Item label="名称">{detailNode.name}</Descriptions.Item>
+                <Descriptions.Item label="节点 Key">{detailNode.nodeKey}</Descriptions.Item>
+                <Descriptions.Item label="公网 IP">{detailNode.publicIp || "-"}</Descriptions.Item>
+                <Descriptions.Item label="Region">{detailNode.region}</Descriptions.Item>
+                <Descriptions.Item label="状态">
+                  {detailNode.online ? <Tag color="green">在线</Tag> : <Tag color="red">离线</Tag>}
+                  {!detailNode.heartbeatSeen && detailNode.online ? (
+                    <Typography.Text type="secondary"> · 心跳未上报</Typography.Text>
+                  ) : null}
+                </Descriptions.Item>
+                <Descriptions.Item label="接入方式">
+                  {detailNode.connectMode === "openvpn" ? (
+                    <Tag color="blue">
+                      OpenVPN
+                      {detailNode.vpnSummary?.remote
+                        ? ` → ${detailNode.vpnSummary.remote}:${detailNode.vpnSummary.port}`
+                        : ""}
+                    </Tag>
+                  ) : (
+                    <Tag>以太网直通</Tag>
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="监听端口">
+                  <span style={{ fontFamily: "monospace" }}>
+                    VLESS {detailNode.vlessListenPort} · AWG {detailNode.awgListenPort}
+                  </span>
+                </Descriptions.Item>
+                <Descriptions.Item label="Agent 版本">
+                  {detailNode.agentVersion || "-"}
+                </Descriptions.Item>
+                <Descriptions.Item label="配置版本">
+                  {detailNode.currentConfigVersion || "-"}
+                </Descriptions.Item>
+                <Descriptions.Item label="最近心跳">
+                  {detailNode.lastSeenAt ? formatApiTime(detailNode.lastSeenAt) : "-"}
+                </Descriptions.Item>
+                <Descriptions.Item label="创建时间">
+                  {detailNode.createdAt ? formatApiTime(detailNode.createdAt) : "-"}
+                </Descriptions.Item>
+              </Descriptions>
+            </div>
+
+            <div>
+              <Typography.Title level={5} style={{ margin: "0 0 8px" }}>
+                服务状态
+              </Typography.Title>
+              {detailNode.lastMetrics?.services ? (
+                <Space size={[8, 8]} wrap>
+                  {Object.entries(detailNode.lastMetrics.services).map(([k, v]) => (
+                    <Tooltip key={k} title={v.message || v.status || "-"}>
+                      <Tag color={v.active ? "green" : "red"}>{k}</Tag>
+                    </Tooltip>
+                  ))}
+                </Space>
+              ) : (
+                <Typography.Text type="secondary">Agent 未上报服务状态</Typography.Text>
+              )}
+            </div>
+
+            <div>
+              <Typography.Title level={5} style={{ margin: "0 0 8px" }}>
+                资源详情
+              </Typography.Title>
+              {detailNode.lastMetrics?.system ? (
+                (() => {
+                  const sys = detailNode.lastMetrics!.system!;
+                  return (
+                    <Descriptions size="small" column={1} bordered>
+                      <Descriptions.Item label="CPU">
+                        <>
+                          <Tag color={usageColor(sys.cpu_percent)}>{usageText(sys.cpu_percent)}</Tag>
+                          <Typography.Text type="secondary">
+                            {" "}· 负载 {sys.load1 ?? "-"}/{sys.load5 ?? "-"}/{sys.load15 ?? "-"} ·{" "}
+                            {sys.cpu_count ?? "-"} 核
+                          </Typography.Text>
+                        </>
+                      </Descriptions.Item>
+                      <Descriptions.Item label="内存">
+                        <>
+                          <Tag color={usageColor(sys.mem_percent)}>{usageText(sys.mem_percent)}</Tag>
+                          <Typography.Text type="secondary">
+                            {" "}· {formatBytes(sys.mem_used_bytes ?? 0)} /{" "}
+                            {formatBytes(sys.mem_total_bytes ?? 0)}
+                          </Typography.Text>
+                        </>
+                      </Descriptions.Item>
+                      <Descriptions.Item label={`磁盘 ${sys.disk_root?.path ?? "/"}`}>
+                        <>
+                          <Tag color={usageColor(sys.disk_root?.percent)}>
+                            {usageText(sys.disk_root?.percent)}
+                          </Tag>
+                          <Typography.Text type="secondary">
+                            {" "}· {formatBytes(sys.disk_root?.used_bytes ?? 0)} /{" "}
+                            {formatBytes(sys.disk_root?.total_bytes ?? 0)} · inode{" "}
+                            {sys.disk_root?.inode_percent ?? "-"}%
+                          </Typography.Text>
+                        </>
+                      </Descriptions.Item>
+                      {sys.disk_var ? (
+                        <Descriptions.Item label={`磁盘 ${sys.disk_var.path}`}>
+                          <>
+                            <Tag color={usageColor(sys.disk_var.percent)}>
+                              {usageText(sys.disk_var.percent)}
+                            </Tag>
+                            <Typography.Text type="secondary">
+                              {" "}· {formatBytes(sys.disk_var.used_bytes ?? 0)} /{" "}
+                              {formatBytes(sys.disk_var.total_bytes ?? 0)}
+                            </Typography.Text>
+                          </>
+                        </Descriptions.Item>
+                      ) : null}
+                      <Descriptions.Item label="运行时长">
+                        {sys.uptime_seconds != null
+                          ? `${Math.floor(sys.uptime_seconds / 86400)} 天 ${Math.floor(
+                              (sys.uptime_seconds % 86400) / 3600
+                            )} 小时`
+                          : "-"}
+                      </Descriptions.Item>
+                    </Descriptions>
+                  );
+                })()
+              ) : (
+                <Typography.Text type="secondary">
+                  Agent 未上报系统指标（需升级到 0.4.0 及以上）
+                </Typography.Text>
+              )}
+            </div>
+          </Space>
+        ) : null}
+      </Drawer>
     </div>
   );
 }

@@ -571,6 +571,16 @@ export function alertCategory(type: string): "socks" | "node" | "client" | "othe
   return "other";
 }
 
+export function alertTypeLabel(type: string): string {
+  if (type.startsWith("socks_down_")) return "SOCKS 故障";
+  if (type.startsWith("service_down_")) return `服务 ${type.replace("service_down_", "")}`;
+  if (type === "node_offline") return "节点离线";
+  if (type === "client_egress_drift") return "出口漂移";
+  if (type === "config_apply_failed") return "配置失败";
+  if (type.startsWith("traffic_quota_")) return "流量配额";
+  return type;
+}
+
 export function mapSocks(raw: Record<string, unknown>): SocksProfile {
   return {
     id: raw.id as number,

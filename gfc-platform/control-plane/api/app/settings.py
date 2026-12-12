@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     # Runtime OTA artifacts (uploaded tar.gz for client upgrades)
     artifacts_dir: str = "/data/artifacts"
 
+    # Backup archive directory (host path, bind-mounted into the API container)
+    backup_dir: str = "/var/lib/gfc/backups"
+    # Path to backup.sh / restore.sh / restore-runner.py (bind-mounted host deploy dir)
+    backup_script_dir: str = "/opt/sip-proxy/gfc-platform/deploy/control"
+
 
 settings = Settings()
 

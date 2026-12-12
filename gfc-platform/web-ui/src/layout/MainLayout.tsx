@@ -1,4 +1,5 @@
 import {
+  BellOutlined,
   DashboardOutlined,
   LineChartOutlined,
   CloudServerOutlined,
@@ -25,6 +26,7 @@ const { Header, Sider, Content } = Layout;
 
 const allMenuItems = [
   { key: "/", icon: <DashboardOutlined />, label: "仪表盘", perm: "dashboard" },
+  { key: "/alerts", icon: <BellOutlined />, label: "告警中心", perm: "alerts" },
   { key: "/nodes", icon: <ClusterOutlined />, label: "转发节点", perm: "nodes" },
   { key: "/lines", icon: <GlobalOutlined />, label: "代理线路", perm: "lines" },
   { key: "/client-devices", icon: <MobileOutlined />, label: "客户端管理", perm: "client-devices" },

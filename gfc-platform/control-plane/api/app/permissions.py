@@ -80,6 +80,7 @@ CLIENT_CRITICAL_PATCH_FIELDS = frozenset({"line_id", "reverse_ssh_port"})
 MENU_KEYS_BY_ROLE: dict[str, list[str]] = {
     "admin": [
         "dashboard",
+        "alerts",
         "nodes",
     "lines",
     "client-devices",
@@ -89,12 +90,14 @@ MENU_KEYS_BY_ROLE: dict[str, list[str]] = {
         "proxies",
         "object-groups",
         "settings",
+        "backup",
         "users",
         "logs",
         "help",
     ],
     "operator": [
         "dashboard",
+        "alerts",
         "nodes",
     "lines",
     "client-devices",
@@ -108,6 +111,7 @@ MENU_KEYS_BY_ROLE: dict[str, list[str]] = {
     ],
     "auditor": [
         "dashboard",
+        "alerts",
         "nodes",
     "lines",
     "client-devices",
