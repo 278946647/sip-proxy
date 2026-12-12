@@ -11,6 +11,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   Upload,
   message,
@@ -47,6 +48,8 @@ interface ObjectGroup {
   is_enabled: boolean;
   created_at: string | null;
   updated_at: string | null;
+  ref_count?: number;
+  ref_clients?: string[];
 }
 
 type ImportResult = {
@@ -54,6 +57,7 @@ type ImportResult = {
   updated: number;
   skipped: number;
   errors: { line: number; name?: string; message: string }[];
+  dry_run?: boolean;
 };
 
 const COLUMN_STORAGE_KEY = "gfc_objects_visible_columns";
@@ -65,6 +69,7 @@ const COLUMN_OPTIONS = [
   { key: "preview", label: "内容预览" },
   { key: "version", label: "版本" },
   { key: "enabled", label: "启用" },
+  { key: "refs", label: "订阅数" },
   { key: "description", label: "描述" },
   { key: "updated", label: "更新时间" },
   { key: "actions", label: "操作" },
@@ -158,6 +163,8 @@ export function ObjectGroupsPage() {
   const [importDup, setImportDup] = useState<"skip" | "overwrite">("skip");
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<number[]>([]);
+  const [batchRunning, setBatchRunning] = useState(false);
 
   useEffect(() => {
     localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(visibleCols));
@@ -238,7 +245,7 @@ export function ObjectGroupsPage() {
     }
   };
 
-  const runImport = async () => {
+  const runImport = async (dryRun: boolean) => {
     if (!importText.trim()) {
       message.warning("请先选择 CSV 文件或粘贴 CSV 内容");
       return;
@@ -246,22 +253,67 @@ export function ObjectGroupsPage() {
     setImporting(true);
     setImportResult(null);
     try {
-      const res = await apiPost<ImportResult>("/admin/objects/groups/import", {
-        csv_text: importText,
-        duplicate: importDup,
-      });
+      const res = await apiPost<ImportResult>(
+        `/admin/objects/groups/import?operator=${localStorage.getItem("gfc_user") || "admin"}`,
+        { csv_text: importText, duplicate: importDup, dry_run: dryRun }
+      );
       setImportResult(res);
-      if (res.errors.length === 0) {
-        message.success(`导入完成：新增 ${res.created}，更新 ${res.updated}，跳过 ${res.skipped}`);
+      if (dryRun) {
+        if (res.errors.length === 0) {
+          message.success("预校验通过，可开始导入");
+        } else {
+          message.warning(`预校验发现 ${res.errors.length} 行问题`);
+        }
       } else {
-        message.warning(`导入完成，但有 ${res.errors.length} 行失败`);
+        if (res.errors.length === 0) {
+          message.success(`导入完成：新增 ${res.created}，更新 ${res.updated}，跳过 ${res.skipped}`);
+        } else {
+          message.warning(`导入完成，但有 ${res.errors.length} 行失败`);
+        }
+        await load();
       }
-      await load();
     } catch (e) {
       message.error(String(e));
     } finally {
       setImporting(false);
     }
+  };
+
+  const batch = async (action: "enable" | "disable" | "delete") => {
+    setBatchRunning(true);
+    try {
+      const res = await apiPost<{ done: number; errors: { id: number; message: string }[] }>(
+        `/admin/objects/groups/batch?operator=${localStorage.getItem("gfc_user") || "admin"}`,
+        { action, ids: selectedKeys }
+      );
+      if (res.errors.length > 0) {
+        message.warning(`完成 ${res.done} 项，${res.errors.length} 项失败`);
+      } else {
+        message.success(`已完成 ${res.done} 项`);
+      }
+      setSelectedKeys([]);
+      await load();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
+  const confirmBatchDelete = () => {
+    const targets = rows.filter((r) => selectedKeys.includes(r.id));
+    const refs = targets.reduce((sum, r) => sum + (r.ref_count ?? 0), 0);
+    Modal.confirm({
+      title: `批量删除 ${targets.length} 个对象组？`,
+      content:
+        refs > 0
+          ? `这些对象组共被 ${refs} 个客户端订阅，删除后对应客户端下次同步将丢弃这些对象组数据。`
+          : "删除后客户端下次同步会自动丢弃这些对象组数据。",
+      okText: "删除",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: () => batch("delete"),
+    });
   };
 
   const columns: ColumnsType<ObjectGroup> = [
@@ -309,6 +361,21 @@ export function ObjectGroupsPage() {
       render: (v) => (v ? formatApiTime(v) : "-"),
     },
     {
+      title: "订阅数",
+      dataIndex: "ref_count",
+      width: 90,
+      render: (v: number | undefined, r: ObjectGroup) => {
+        const n = v ?? 0;
+        if (n === 0) return <Tag>0</Tag>;
+        const clients = (r.ref_clients ?? []).join("、");
+        return (
+          <Tooltip title={`订阅客户端：${clients}${n > (r.ref_clients?.length ?? 0) ? " 等" : ""}`}>
+            <Tag color="blue">{n}</Tag>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: "操作",
       width: 180,
       render: (_, r) => (
@@ -342,7 +409,10 @@ export function ObjectGroupsPage() {
               onClick={async () => {
                 Modal.confirm({
                   title: `删除对象组 "${r.name}"?`,
-                  content: "删除后盒子下次同步会自动丢弃这条对象组数据",
+                  content:
+                    (r.ref_count ?? 0) > 0
+                      ? `该组正被 ${r.ref_count} 个客户端订阅（${(r.ref_clients ?? []).join("、")}${(r.ref_count ?? 0) > (r.ref_clients?.length ?? 0) ? " 等" : ""}），删除后这些客户端下次同步将丢弃该组数据。`
+                      : "删除后盒子下次同步会自动丢弃这条对象组数据",
                   okText: "删除",
                   okButtonProps: { danger: true },
                   cancelText: "取消",
@@ -371,7 +441,8 @@ export function ObjectGroupsPage() {
     enabled: columns[6],
     description: columns[7],
     updated: columns[8],
-    actions: columns[9],
+    refs: columns[9],
+    actions: columns[10],
   };
   const visibleColumns = ALL_COLUMN_KEYS.filter(
     (k) => visibleCols.includes(k) || k === "name" || k === "actions"
@@ -399,7 +470,12 @@ export function ObjectGroupsPage() {
           </Button>
           <Button
             icon={<DownloadOutlined />}
-            onClick={() => void download("/admin/objects/groups/export", "object-groups.csv")}
+            onClick={() =>
+              void download(
+                `/admin/objects/groups/export?operator=${localStorage.getItem("gfc_user") || "admin"}`,
+                "object-groups.csv"
+              )
+            }
           >
             导出
           </Button>
@@ -489,10 +565,35 @@ export function ObjectGroupsPage() {
           />
           <Typography.Text type="secondary">匹配 {filtered.length} / {rows.length}</Typography.Text>
         </Space>
+        {selectedKeys.length > 0 && writable ? (
+          <Space wrap style={{ marginBottom: 12 }}>
+            <Typography.Text strong>已选 {selectedKeys.length} 项</Typography.Text>
+            <Button size="small" loading={batchRunning} onClick={() => void batch("enable")}>
+              批量启用
+            </Button>
+            <Button size="small" loading={batchRunning} onClick={() => void batch("disable")}>
+              批量禁用
+            </Button>
+            <Button size="small" danger loading={batchRunning} onClick={confirmBatchDelete}>
+              批量删除
+            </Button>
+            <Button size="small" type="link" onClick={() => setSelectedKeys([])}>
+              取消选择
+            </Button>
+          </Space>
+        ) : null}
         <Table
           rowKey="id"
           loading={loading}
           dataSource={filtered}
+          rowSelection={
+            writable
+              ? {
+                  selectedRowKeys: selectedKeys,
+                  onChange: (keys) => setSelectedKeys(keys as number[]),
+                }
+              : undefined
+          }
           columns={visibleColumns}
           scroll={{ x: "max-content" }}
           expandable={{
@@ -574,11 +675,30 @@ export function ObjectGroupsPage() {
         title="导入对象组（CSV）"
         open={importOpen}
         onCancel={() => setImportOpen(false)}
-        onOk={() => void runImport()}
-        okText="开始导入"
-        confirmLoading={importing}
         width={680}
         destroyOnClose={false}
+        footer={(_, { CancelBtn }) => (
+          <Space style={{ width: "100%", justifyContent: "space-between" }}>
+            <Button
+              onClick={() => void runImport(true)}
+              loading={importing}
+              disabled={!importText.trim()}
+            >
+              预校验（不写库）
+            </Button>
+            <Space>
+              <CancelBtn />
+              <Button
+                type="primary"
+                onClick={() => void runImport(false)}
+                loading={importing}
+                disabled={!importText.trim()}
+              >
+                开始导入
+              </Button>
+            </Space>
+          </Space>
+        )}
       >
         <Alert
           type="info"
@@ -634,7 +754,7 @@ export function ObjectGroupsPage() {
             <Alert
               type={importResult.errors.length ? "warning" : "success"}
               showIcon
-              message={`新增 ${importResult.created}，更新 ${importResult.updated}，跳过 ${importResult.skipped}，失败 ${importResult.errors.length}`}
+              message={`${importResult.dry_run ? "预校验（未写库）" : "导入"}：新增 ${importResult.created}，更新 ${importResult.updated}，跳过 ${importResult.skipped}，失败 ${importResult.errors.length}`}
             />
             {importResult.errors.length > 0 ? (
               <div style={{ maxHeight: 160, overflow: "auto", marginTop: 8 }}>

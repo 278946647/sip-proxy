@@ -55,6 +55,7 @@ export function HelpPage() {
                   <br />
                   点击「添加对象组」，选择类型后每行填写一条条目。<code>app</code> 类型支持每行 JSON（如 <code>{'{"type":"domain","value":"example.com"}'}</code>）或简写 <code>domain:example.com</code>、<code>ip:1.1.1.1/32</code>。
                   列表行左侧可展开查看该组全部条目；右上角齿轮可自定义显示列，勾选结果会本地保存。
+                  「订阅数」列展示被多少客户端订阅，删除或批量删除时会提示受影响的客户端；勾选多行后可批量启用、禁用或删除。
                 </Typography.Paragraph>
                 <Typography.Paragraph>
                   <strong>3. 搜索与筛选</strong>
@@ -66,13 +67,14 @@ export function HelpPage() {
                   <br />
                   ① 点击「模板下载」获得 <code>object-groups-template.csv</code>（含各类型示例）；
                   ② 用 Excel 或文本编辑器按表头 <code>name, group_type, description, is_enabled, items</code> 填写，<code>items</code> 为单元格内多行条目（Excel 中按 Alt+Enter 换行）；
-                  ③ 点击「导入」选择文件或直接粘贴 CSV 文本，选择同名策略后开始导入。
-                  同名默认「跳过」；选择「覆盖更新」会替换现有组内容，条目变化时自动升版本。导入结果会列出新增、更新、跳过数量及失败行原因。
+                  ③ 点击「导入」选择文件或直接粘贴 CSV 文本，选择同名策略；
+                  ④ 先点「预校验（不写库）」查看新增/更新/跳过/失败报告，确认无误后再点「开始导入」。
+                  导入会校验 IP/网段与域名格式并自动去除组内重复条目，非法条目会按行报出原因。同名默认「跳过」；选择「覆盖更新」会替换现有组内容，条目变化时自动升版本。
                 </Typography.Paragraph>
                 <Typography.Paragraph>
                   <strong>5. 导出与备份</strong>
                   <br />
-                  「导出」下载全部对象组（含禁用）为 CSV，可用于备份或迁移到其他平台，导出文件可直接再次导入。
+                  「导出」下载全部对象组（含禁用）为 CSV，可用于备份或迁移到其他平台，导出文件可直接再次导入。导入、导出与批量操作都会写入「操作日志」便于审计。
                 </Typography.Paragraph>
                 <Typography.Paragraph type="secondary">
                   注意：对象组名称全局唯一；<code>is_enabled</code> 支持 true/false、1/0、禁用等写法；删除对象组后，客户端下次同步会自动丢弃该组数据。

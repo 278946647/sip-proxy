@@ -13,7 +13,9 @@ from __future__ import annotations
 import datetime as dt
 import csv
 import io
+import ipaddress
 import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -25,7 +27,7 @@ from sqlalchemy.orm import selectinload
 
 from .auth_deps import get_current_user
 from .db import get_session
-from .models import ObjectGroup
+from .models import ClientDevice, ObjectGroup, OperationLog
 
 # ---------- schemas ----------
 
@@ -65,6 +67,9 @@ class ObjectGroupOut(BaseModel):
     is_enabled: bool
     created_at: str | None = None
     updated_at: str | None = None
+    # 客户端订阅引用（仅 Admin 列表接口填充）
+    ref_count: int = 0
+    ref_clients: list[str] = Field(default_factory=list)
 
     @classmethod
     def from_model(cls, g: ObjectGroup) -> "ObjectGroupOut":
@@ -88,6 +93,12 @@ class ObjectGroupOut(BaseModel):
 class ObjectGroupImportIn(BaseModel):
     csv_text: str
     duplicate: str = "skip"  # skip=同名跳过 / overwrite=同名覆盖更新
+    dry_run: bool = False  # true=仅预校验，不写库
+
+
+class ObjectGroupBatchIn(BaseModel):
+    action: str  # enable / disable / delete
+    ids: list[int] = Field(default_factory=list)
 
 
 OBJECT_GROUP_CSV_COLUMNS = ["name", "group_type", "description", "is_enabled", "items"]
@@ -130,6 +141,91 @@ def _parse_items_text(group_type: str, text: str) -> list[Any]:
 def _parse_enabled(raw: str | None) -> bool:
     s = (raw or "").strip().lower()
     return s not in ("0", "false", "no", "off", "禁用", "disable", "disabled")
+
+
+_DOMAIN_RE = re.compile(r"^(\*\.)?([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$")
+
+
+def _entry_error(group_type: str, entry: Any) -> str | None:
+    """返回条目格式错误信息；合法返回 None。"""
+    if group_type == "app":
+        if not isinstance(entry, dict):
+            return f"app 条目必须是对象: {entry!r}"
+        kind = entry.get("type")
+        value = str(entry.get("value") or "").strip()
+        if kind not in ("domain", "ip"):
+            return f"app 条目 type 仅支持 domain/ip: {entry!r}"
+        if not value:
+            return f"app 条目 value 为空: {entry!r}"
+        return _entry_error("ip" if kind == "ip" else "domain", value)
+    if not isinstance(entry, str) or not entry.strip():
+        return f"条目为空或不是字符串: {entry!r}"
+    value = entry.strip()
+    if group_type == "ip":
+        try:
+            ipaddress.ip_network(value, strict=False)
+        except ValueError:
+            return f"无效 IP/网段: {value}"
+        return None
+    if group_type == "domain":
+        if not _DOMAIN_RE.match(value):
+            return f"无效域名: {value}"
+        return None
+    return None  # geosite / geoip 仅要求非空字符串
+
+
+def _normalize_items(group_type: str, items: list[Any]) -> list[Any]:
+    """条目格式校验 + 组内去重（保持顺序）；非法条目抛 ValueError。"""
+    out: list[Any] = []
+    seen: set[str] = set()
+    for entry in items or []:
+        err = _entry_error(group_type, entry)
+        if err:
+            raise ValueError(err)
+        key = (
+            entry
+            if isinstance(entry, str)
+            else json.dumps(entry, ensure_ascii=False, sort_keys=True)
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(entry)
+    return out
+
+
+async def _object_group_references(session: AsyncSession) -> dict[int, list[str]]:
+    """统计每个对象组被哪些客户端订阅（subscribed_object_group_ids 为 JSON 数组）。"""
+    refs: dict[int, list[str]] = {}
+    rows = (
+        await session.execute(
+            select(ClientDevice.id, ClientDevice.name, ClientDevice.subscribed_object_group_ids)
+        )
+    ).all()
+    for device_id, name, raw in rows:
+        if not raw:
+            continue
+        try:
+            ids = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(ids, list):
+            continue
+        for gid in ids:
+            try:
+                gid_int = int(gid)
+            except (TypeError, ValueError):
+                continue
+            refs.setdefault(gid_int, []).append(name or f"#{device_id}")
+    return refs
+
+
+async def _log_op(session: AsyncSession, username: str, action: str, detail: str) -> None:
+    session.add(
+        OperationLog(
+            username=username, action=action, target="object_groups", detail=detail[:512]
+        )
+    )
 
 
 def _csv_response(filename: str, rows: list[list[str]]) -> Response:
@@ -184,7 +280,15 @@ async def admin_list_groups(
         stmt = stmt.where(ObjectGroup.is_enabled == True)  # noqa: E712
     stmt = stmt.order_by(ObjectGroup.group_type, ObjectGroup.name)
     rows = (await session.execute(stmt)).scalars().all()
-    return [ObjectGroupOut.from_model(g) for g in rows]
+    refs = await _object_group_references(session)
+    out: list[ObjectGroupOut] = []
+    for g in rows:
+        item = ObjectGroupOut.from_model(g)
+        clients = refs.get(g.id, [])
+        item.ref_count = len(clients)
+        item.ref_clients = clients[:5]
+        out.append(item)
+    return out
 
 
 @admin_router.post("/groups")
@@ -193,6 +297,10 @@ async def admin_create_group(
     session: AsyncSession = Depends(get_session),
 ) -> ObjectGroupOut:
     body.validate()
+    try:
+        items = _normalize_items(body.group_type, body.items)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     existing = (await session.execute(
         select(ObjectGroup).where(ObjectGroup.name == body.name)
     )).scalars().first()
@@ -203,7 +311,7 @@ async def admin_create_group(
         name=body.name,
         group_type=body.group_type,
         description=body.description,
-        items_json=json.dumps(body.items, ensure_ascii=False),
+        items_json=json.dumps(items, ensure_ascii=False),
         version=1,
         is_enabled=body.is_enabled,
         created_at=now,
@@ -219,6 +327,7 @@ async def admin_create_group(
 async def admin_export_groups(
     include_disabled: bool = True,
     session: AsyncSession = Depends(get_session),
+    operator: str = "admin",
 ) -> Response:
     """导出全部对象组为 CSV（items 为单元格内多行文本，可直接再导入）。"""
     stmt = select(ObjectGroup)
@@ -241,6 +350,13 @@ async def admin_export_groups(
                 "\n".join(_items_to_lines(items)),
             ]
         )
+    await _log_op(
+        session,
+        operator,
+        "export_object_groups",
+        f"rows={len(rows)} include_disabled={include_disabled}",
+    )
+    await session.commit()
     return _csv_response("object-groups.csv", rows)
 
 
@@ -267,8 +383,9 @@ async def admin_import_template() -> Response:
 async def admin_import_groups(
     body: ObjectGroupImportIn,
     session: AsyncSession = Depends(get_session),
+    operator: str = "admin",
 ) -> dict[str, Any]:
-    """按模板 CSV 批量导入；同名默认跳过，可选覆盖更新。"""
+    """按模板 CSV 批量导入；同名默认跳过，可选覆盖更新；dry_run=true 仅预校验不写库。"""
     text = (body.csv_text or "").lstrip("\ufeff")
     if not text.strip():
         raise HTTPException(status_code=400, detail="CSV 内容为空")
@@ -295,7 +412,7 @@ async def admin_import_groups(
                 raise ValueError(
                     f"group_type={group_type!r} 无效，可选 {sorted(VALID_GROUP_TYPES)}"
                 )
-            items = _parse_items_text(group_type, items_text)
+            items = _normalize_items(group_type, _parse_items_text(group_type, items_text))
             description = (row.get("description") or "").strip() or None
             is_enabled = _parse_enabled(row.get("is_enabled"))
             now = dt.datetime.now(dt.timezone.utc)
@@ -308,40 +425,92 @@ async def admin_import_groups(
                 if body.duplicate != "overwrite":
                     skipped += 1
                     continue
-                existing.group_type = group_type
-                existing.description = description
-                existing.is_enabled = is_enabled
-                if existing.items_json != items_json:
-                    existing.version = int(existing.version or 0) + 1
-                existing.items_json = items_json
-                existing.updated_at = now
-                session.add(existing)
                 updated += 1
+                if not body.dry_run:
+                    existing.group_type = group_type
+                    existing.description = description
+                    existing.is_enabled = is_enabled
+                    if existing.items_json != items_json:
+                        existing.version = int(existing.version or 0) + 1
+                    existing.items_json = items_json
+                    existing.updated_at = now
+                    session.add(existing)
+                    await session.commit()
             else:
-                session.add(
-                    ObjectGroup(
-                        name=name,
-                        group_type=group_type,
-                        description=description,
-                        items_json=items_json,
-                        version=1,
-                        is_enabled=is_enabled,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                )
                 created += 1
-            await session.commit()
+                if not body.dry_run:
+                    session.add(
+                        ObjectGroup(
+                            name=name,
+                            group_type=group_type,
+                            description=description,
+                            items_json=items_json,
+                            version=1,
+                            is_enabled=is_enabled,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    await session.commit()
         except Exception as exc:  # 单行失败不影响其他行
             await session.rollback()
             errors.append({"line": line_no, "name": name, "message": str(exc)})
 
+    if not body.dry_run:
+        await _log_op(
+            session,
+            operator,
+            "import_object_groups",
+            f"created={created} updated={updated} skipped={skipped} "
+            f"errors={len(errors)} duplicate={body.duplicate}",
+        )
+        await session.commit()
     return {
         "created": created,
         "updated": updated,
         "skipped": skipped,
         "errors": errors,
+        "dry_run": body.dry_run,
     }
+
+
+@admin_router.post("/groups/batch")
+async def admin_batch_groups(
+    body: ObjectGroupBatchIn,
+    session: AsyncSession = Depends(get_session),
+    operator: str = "admin",
+) -> dict[str, Any]:
+    """批量启用/禁用/删除对象组。"""
+    if body.action not in ("enable", "disable", "delete"):
+        raise HTTPException(status_code=400, detail="action 必须是 enable/disable/delete")
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="ids 不能为空")
+
+    done = 0
+    errors: list[dict[str, Any]] = []
+    now = dt.datetime.now(dt.timezone.utc)
+    for gid in body.ids:
+        g = await session.get(ObjectGroup, gid)
+        if not g:
+            errors.append({"id": gid, "message": "对象组不存在"})
+            continue
+        if body.action == "delete":
+            await session.delete(g)
+        else:
+            g.is_enabled = body.action == "enable"
+            g.version = int(g.version or 0) + 1
+            g.updated_at = now
+            session.add(g)
+        done += 1
+    await session.commit()
+    await _log_op(
+        session,
+        operator,
+        "batch_object_groups",
+        f"action={body.action} ids={body.ids} done={done} errors={len(errors)}",
+    )
+    await session.commit()
+    return {"done": done, "errors": errors}
 
 
 @admin_router.get("/groups/{group_id}")
@@ -387,7 +556,11 @@ async def admin_update_group(
 
     items_changed = False
     if body.items is not None:
-        new_json = json.dumps(body.items, ensure_ascii=False)
+        try:
+            normalized = _normalize_items(body.group_type or g.group_type, body.items)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        new_json = json.dumps(normalized, ensure_ascii=False)
         items_changed = (new_json != g.items_json)
         g.items_json = new_json
 
