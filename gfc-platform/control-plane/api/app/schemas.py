@@ -47,6 +47,8 @@ class NodeUpdateIn(BaseModel):
     vpn_config: dict[str, Any] | None = None
     static_routes: list[StaticRouteIn] | None = None
     is_active: bool | None = None
+    vless_listen_port: int | None = Field(default=None, ge=1, le=65535)
+    awg_listen_port: int | None = Field(default=None, ge=1, le=65535)
 
 
 class NodeVpnConfigIn(BaseModel):

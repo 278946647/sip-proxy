@@ -65,7 +65,14 @@ LINE_CRITICAL_PATCH_FIELDS = frozenset(
 )
 
 NODE_CRITICAL_PATCH_FIELDS = frozenset(
-    {"connect_mode", "vpn_config", "static_routes", "is_active"}
+    {
+        "connect_mode",
+        "vpn_config",
+        "static_routes",
+        "is_active",
+        "vless_listen_port",
+        "awg_listen_port",
+    }
 )
 
 CLIENT_CRITICAL_PATCH_FIELDS = frozenset({"line_id", "reverse_ssh_port"})

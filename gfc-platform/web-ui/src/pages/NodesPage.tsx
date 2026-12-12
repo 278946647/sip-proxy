@@ -151,6 +151,8 @@ type NodeRow = {
   } | null;
   monthlyQuotaGb: number | null;
   quotaUsedPercent: number | null;
+  vlessListenPort: number;
+  awgListenPort: number;
 };
 
 type VpnConfig = {
@@ -202,6 +204,7 @@ export function NodesPage() {
   const [heartbeatOk, setHeartbeatOk] = useState(false);
   const [nowTs, setNowTs] = useState(() => Date.now());
   const lastSeenRef = useRef<string | null | undefined>(undefined);
+  const addPortsAppliedRef = useRef(false);
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
   const isAdmin = getUser()?.role === "admin";
@@ -222,6 +225,7 @@ export function NodesPage() {
     setWaitNode(null);
     setHeartbeatOk(false);
     lastSeenRef.current = undefined;
+    addPortsAppliedRef.current = false;
     setAddLoading(true);
     try {
       const s = await apiGet<{ bootstrap_tokens: string }>("/admin/settings/security");
@@ -241,6 +245,8 @@ export function NodesPage() {
         bootstrapToken: primary,
         tproxyIface: "",
         snatIface: "",
+        vlessPort: 1443,
+        awgPort: 51820,
       });
       if (!primary) {
         message.warning("Bootstrap Token 未配置或为空，请先在「平台安全」里确认");
@@ -338,6 +344,8 @@ export function NodesPage() {
         lastMetrics: r.lastMetrics as NodeRow["lastMetrics"],
         monthlyQuotaGb: (r.monthlyQuotaGb as number | null) ?? null,
         quotaUsedPercent: (r.quotaUsedPercent as number | null) ?? null,
+        vlessListenPort: (r.vlessListenPort as number) || 1443,
+        awgListenPort: (r.awgListenPort as number) || 51820,
       }))
     );
     const a = await apiGet<Record<string, unknown>[]>("/admin/alerts?limit=100&active_only=true");
@@ -432,6 +440,21 @@ export function NodesPage() {
     const node = found[0] ?? null;
     setWaitNode(node);
     if (!node) return;
+    if (!addPortsAppliedRef.current) {
+      addPortsAppliedRef.current = true;
+      const v = addForm.getFieldsValue();
+      if (v.vlessPort && v.awgPort) {
+        apiPatch(`/admin/nodes/${node.id}`, {
+          vless_listen_port: v.vlessPort,
+          awg_listen_port: v.awgPort,
+        })
+          .then(() => {
+            message.success(`已应用端口：VLESS ${v.vlessPort} / AWG ${v.awgPort}`);
+            void load();
+          })
+          .catch((e) => message.error(`应用端口失败：${String(e)}`));
+      }
+    }
     if (node.heartbeatSeen) setHeartbeatOk(true);
     if (
       node.lastSeenAt &&
@@ -500,6 +523,20 @@ export function NodesPage() {
               ),
             },
             { title: "公网 IP", dataIndex: "publicIp", render: (v) => v || "-" },
+            {
+              title: "端口",
+              width: 150,
+              render: (_, r) => (
+                <Space size={4} wrap>
+                  <Tooltip title="VLESS/Reality TCP 监听端口">
+                    <Tag color="blue">V {r.vlessListenPort}</Tag>
+                  </Tooltip>
+                  <Tooltip title="AWG UDP 监听端口">
+                    <Tag color="purple">A {r.awgListenPort}</Tag>
+                  </Tooltip>
+                </Space>
+              ),
+            },
             { title: "Region", dataIndex: "region" },
             {
               title: "连通",
@@ -600,6 +637,8 @@ export function NodesPage() {
                         name: r.name,
                         region: r.region,
                         connectMode: r.connectMode,
+                        vlessPort: r.vlessListenPort,
+                        awgPort: r.awgListenPort,
                       });
                       setEditOpen(true);
                     }}
@@ -1006,6 +1045,27 @@ export function NodesPage() {
               >
                 <Input placeholder="例如: eth0 / ens160；如确需自动探测可手填 auto" />
               </Form.Item>
+              <Space style={{ display: "flex" }} align="start">
+                <Form.Item
+                  name="vlessPort"
+                  label="VLESS 监听端口"
+                  rules={[{ required: true, message: "必填" }]}
+                  extra="节点上线后自动应用，默认 1443"
+                >
+                  <InputNumber min={1} max={65535} style={{ width: 150 }} />
+                </Form.Item>
+                <Form.Item
+                  name="awgPort"
+                  label="AWG 监听端口（UDP）"
+                  rules={[{ required: true, message: "必填" }]}
+                  extra="默认 51820"
+                >
+                  <InputNumber min={1} max={65535} style={{ width: 150 }} />
+                </Form.Item>
+              </Space>
+              <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                端口会在节点上线后自动写入并触发一次数据面重建；请提前在云安全组放行 TCP（VLESS）与 UDP（AWG）对应端口。
+              </Typography.Paragraph>
             </Form>
 
             <Typography.Paragraph type="secondary" style={{ marginTop: 14 }}>
@@ -1132,8 +1192,10 @@ export function NodesPage() {
             name: v.name,
             region: v.region,
             connect_mode: v.connectMode,
+            vless_listen_port: v.vlessPort,
+            awg_listen_port: v.awgPort,
           });
-          message.success("已保存，节点下次心跳同步名称");
+          message.success("已保存；端口变更会触发节点重建数据面（短暂断流）");
           setEditOpen(false);
           await load();
         }}
@@ -1154,6 +1216,27 @@ export function NodesPage() {
               ]}
             />
           </Form.Item>
+          <Space style={{ display: "flex" }} align="start">
+            <Form.Item
+              name="vlessPort"
+              label="VLESS 监听端口"
+              rules={[{ required: true, message: "必填" }]}
+              extra="盒子通过此端口连接，默认 1443"
+            >
+              <InputNumber min={1} max={65535} style={{ width: 150 }} />
+            </Form.Item>
+            <Form.Item
+              name="awgPort"
+              label="AWG 监听端口（UDP）"
+              rules={[{ required: true, message: "必填" }]}
+              extra="默认 51820"
+            >
+              <InputNumber min={1} max={65535} style={{ width: 150 }} />
+            </Form.Item>
+          </Space>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            修改端口后节点会在下次拉取配置时重建数据面，已连接盒子会有短暂断流；请同时确认云安全组已放行新端口（VLESS 为 TCP，AWG 为 UDP）。
+          </Typography.Paragraph>
         </Form>
       </Modal>
 

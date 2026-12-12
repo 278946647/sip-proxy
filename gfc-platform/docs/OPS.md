@@ -339,6 +339,44 @@ sysctl net.ipv4.ip_forward
 | PKI 目录 | 备份 `data/pki`（OpenVPN 证书） |
 | 代码升级 | 先控制面 API+Web，再各转发节点 `repair-forward-node.sh` 或重启 agent |
 
+### 7.1 控制平台备份与恢复
+
+备份脚本：`sudo bash deploy/control/backup.sh`
+
+- 数据库使用 SQLite 在线一致性快照（`sqlite3.backup`），不中断 API。
+- 同时打包 `pki/`、`reverse-ssh/`、部署目录 `.env` 与 `docker-compose.yml`。
+- 制品库默认每周一备份（或 `FULL=1` 强制全量），避免日常占用空间。
+- 默认保留 14 天：`BACKUP_KEEP_DAYS=14`；目录：`/var/lib/gfc/backups`。
+- 异地同步：`BACKUP_REMOTE=user@host:/backup/gfc sudo -E bash deploy/control/backup.sh`。
+- 每次备份写 `last.json`（时间、文件名、大小、是否含制品）。
+
+定时任务示例：
+
+```bash
+sudo crontab -e
+# 每天 03:30 备份，并同步到异地
+30 3 * * * BACKUP_REMOTE=backup@10.0.0.9:/data/gfc /bin/bash /opt/sip-proxy/gfc-platform/deploy/control/backup.sh >> /var/log/gfc-backup.log 2>&1
+```
+
+恢复脚本：`sudo bash deploy/control/restore.sh /var/lib/gfc/backups/gfc-backup-YYYYmmdd-HHMMSS.tar.gz`
+
+- 需要输入 `RESTORE` 二次确认；会先把当前库另存到 `/var/lib/gfc/pre-restore-*.db`。
+- 流程：停 API → 还原 `gfc.db`、`pki/`、`reverse-ssh/`（可选 `artifacts/`）→ 启动 API → 等待 `/healthz`。
+- **必须使用原平台备份恢复**。用空库重建会让节点/盒子 token 全部失效，触发盒子重新激活甚至掉线。
+
+故障期间的业务连续性：
+
+- 平台不在数据面路径上：盒子直连转发节点，平台宕机不会中断已建立的隧道；节点 Agent 与 sing-box/awg 独立运行，平台不可达仅影响配置下发与监控。
+- 平台恢复后，盒子心跳自动恢复；由于数据库/token 未变化，无需重装节点或重刷线路码。
+- 建议在系统设置中为平台配置主/备地址（`GFC_PUBLIC_URL`、`GFC_PUBLIC_URL_FALLBACK`），线路码会带上备用地址。
+
+### 7.2 节点自定义监听端口
+
+- 节点编辑页可设置 `VLESS 监听端口`（默认 1443，TCP）与 `AWG 监听端口`（默认 51820，UDP）。
+- 保存后节点配置版本失效，Agent 下次拉取（约 10 秒）重建数据面，已连接盒子会有短暂断流。
+- 请同步在云安全组放行新端口；节点本机入站规则若有限制也需放行。
+- 端口只保存在平台节点配置中，线路码不写端口，改端口无需重刷线路码。
+
 ---
 
 ## 8. 相关文档

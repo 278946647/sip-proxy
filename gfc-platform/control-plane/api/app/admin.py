@@ -94,6 +94,7 @@ from .security import hash_password
 from .timeutil import ensure_utc, parse_json_field, seconds_ago, utc_now
 from .metrics_util import sanitize_last_metrics
 from .node_online import node_is_online
+from .node_ports import apply_ingress_ports, node_ingress_ports, validate_ingress_ports
 from .node_config import build_node_payload
 from .node_health_settings import load_health_thresholds, save_health_thresholds
 from .node_traffic import build_node_traffic_overview, ensure_billing_defaults
@@ -546,6 +547,7 @@ async def list_nodes(session: AsyncSession = Depends(get_session)) -> list[dict[
             seen and created and seen > created + dt.timedelta(seconds=5)
         )
         traffic = await build_node_traffic_overview(session, n)
+        ports = node_ingress_ports(n)
         out.append(
             {
                 "id": n.id,
@@ -563,6 +565,8 @@ async def list_nodes(session: AsyncSession = Depends(get_session)) -> list[dict[
                 "connectMode": n.connect_mode,
                 "vpnSummary": _vpn_summary(n.vpn_config_json),
                 "agentVersion": n.agent_version,
+                "vlessListenPort": ports["vless_listen_port"],
+                "awgListenPort": ports["awg_listen_port"],
                 "lastMetrics": sanitize_last_metrics(
                     parse_json_field(n.last_metrics_json),
                     connect_mode=n.connect_mode,
@@ -583,6 +587,7 @@ async def get_node(node_id: int, session: AsyncSession = Depends(get_session)) -
     if not n:
         raise HTTPException(404, "node not found")
     seen = ensure_utc(n.last_seen_at)
+    ports = node_ingress_ports(n)
     return {
         "id": n.id,
         "nodeKey": n.node_key,
@@ -591,6 +596,8 @@ async def get_node(node_id: int, session: AsyncSession = Depends(get_session)) -
         "country": n.country,
         "publicIp": n.public_ip,
         "isActive": n.is_active,
+        "vless_listen_port": ports["vless_listen_port"],
+        "awg_listen_port": ports["awg_listen_port"],
         "connectMode": n.connect_mode,
         "vpnConfig": parse_json_field(n.vpn_config_json),
         "agentVersion": n.agent_version,
@@ -659,6 +666,16 @@ async def update_node(
         raise HTTPException(404, "node not found")
     body = filter_node_update(operator.role, body)
     data = body.model_dump(exclude_unset=True)
+    port_changes: list[str] = []
+    if "vless_listen_port" in data or "awg_listen_port" in data:
+        vless = data.pop("vless_listen_port", None)
+        awg = data.pop("awg_listen_port", None)
+        err = validate_ingress_ports(vless, awg, n)
+        if err:
+            raise HTTPException(400, err)
+        port_changes = apply_ingress_ports(n, vless, awg)
+        if port_changes:
+            n.current_config_version = None
     if "vpn_config" in data:
         vpn = data.pop("vpn_config")
         n.vpn_config_json = json.dumps(vpn, ensure_ascii=False) if vpn else None
@@ -676,7 +693,13 @@ async def update_node(
     for k, v in data.items():
         setattr(n, k, v)
     session.add(n)
-    await _log_op(session, operator.username, "update_node", n.name)
+    await _log_op(
+        session,
+        operator.username,
+        "update_node",
+        n.name,
+        "；".join(port_changes) if port_changes else None,
+    )
     await session.commit()
     return await get_node(node_id, session)
 

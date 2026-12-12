@@ -94,7 +94,7 @@ def normalize_reality_config(cfg: dict[str, Any]) -> dict[str, Any]:
         or dest.startswith("www.microsoft.com")
         or dest.startswith("microsoft.com")
     )
-    if legacy_sni or listen_port in _LEGACY_REALITY_PORTS or legacy_dest:
+    if legacy_sni or legacy_dest:
         out["listenPort"] = REALITY_DEFAULT_PORT
         out["serverNames"] = [REALITY_DEFAULT_SNI]
         out["dest"] = REALITY_DEFAULT_DEST
