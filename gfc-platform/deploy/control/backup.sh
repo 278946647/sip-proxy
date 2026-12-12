@@ -91,7 +91,7 @@ cleanup() { rm -rf "${STAGE}"; }
 trap cleanup EXIT
 
 echo "==> 备份数据库（sqlite3 在线一致性快照）"
-docker exec "${container}" python - <<'PY'
+docker exec -i "${container}" python - <<'PY'
 import sqlite3
 src = sqlite3.connect("/data/gfc.db")
 dst = sqlite3.connect("/data/.backup-gfc.db")
