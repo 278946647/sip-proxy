@@ -67,3 +67,21 @@ export async function apiDelete<T = void>(path: string): Promise<T> {
   const res = await fetch(`${BASE}${path}`, { method: "DELETE", headers: authHeaders() });
   return handleResponse<T>(res);
 }
+
+/** 下载附件（CSV 导出/模板），复用登录鉴权与统一错误处理。 */
+export async function apiDownload(path: string, filename: string): Promise<void> {
+  const res = await fetch(`${BASE}${path}`, { headers: authHeaders() });
+  if (!res.ok) {
+    await handleResponse<never>(res);
+    return;
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}

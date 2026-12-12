@@ -1,22 +1,33 @@
 import {
+  Alert,
   Button,
+  Card,
   Form,
   Input,
   Modal,
+  Radio,
   Select,
   Space,
   Switch,
   Table,
   Tag,
   Typography,
+  Upload,
   message,
 } from "antd";
-import { PlusOutlined } from "@ant-design/icons";
+import type { ColumnsType } from "antd/es/table";
+import {
+  DownloadOutlined,
+  InboxOutlined,
+  PlusOutlined,
+  UploadOutlined,
+} from "@ant-design/icons";
 import { useEffect, useMemo, useState } from "react";
-import { apiDelete, apiGet, apiPost, apiPut } from "../api/client";
+import { apiDelete, apiDownload, apiGet, apiPost, apiPut } from "../api/client";
 import { getUser } from "../api/auth";
 import { canWrite } from "../utils/permissions";
 import { formatApiTime } from "../utils/datetime";
+import { ColumnSettings } from "../components/ColumnSettings";
 
 const GROUP_TYPES: { value: string; label: string; color: string; hint: string }[] = [
   { value: "ip", label: "IP/网段", color: "blue", hint: "每行一条 CIDR 或 IP，如 192.168.0.0/16" },
@@ -37,6 +48,28 @@ interface ObjectGroup {
   created_at: string | null;
   updated_at: string | null;
 }
+
+type ImportResult = {
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: { line: number; name?: string; message: string }[];
+};
+
+const COLUMN_STORAGE_KEY = "gfc_objects_visible_columns";
+const COLUMN_OPTIONS = [
+  { key: "id", label: "#" },
+  { key: "name", label: "名称" },
+  { key: "type", label: "类型" },
+  { key: "count", label: "条目数" },
+  { key: "preview", label: "内容预览" },
+  { key: "version", label: "版本" },
+  { key: "enabled", label: "启用" },
+  { key: "description", label: "描述" },
+  { key: "updated", label: "更新时间" },
+  { key: "actions", label: "操作" },
+];
+const ALL_COLUMN_KEYS = COLUMN_OPTIONS.map((c) => c.key);
 
 function groupTypeMeta(t: string) {
   return GROUP_TYPES.find((g) => g.value === t) ?? { value: t, label: t, color: "default", hint: "" };
@@ -90,31 +123,84 @@ function formatItemsPreview(items: unknown[], groupType: string): string {
       return String(x);
     }
   };
+  void groupType;
   return head.map(render).join(", ") + tail + `  (共 ${items.length} 条)`;
 }
 
 export function ObjectGroupsPage() {
   const [rows, setRows] = useState<ObjectGroup[]>([]);
+  const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<ObjectGroup | null>(null);
   const [form] = Form.useForm();
   const [itemsText, setItemsText] = useState("");
   const writable = canWrite(getUser());
 
+  const [q, setQ] = useState("");
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "enabled" | "disabled">("all");
+  const [visibleCols, setVisibleCols] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(COLUMN_STORAGE_KEY);
+      if (raw) {
+        const saved = (JSON.parse(raw) as string[]).filter((k) => ALL_COLUMN_KEYS.includes(k));
+        if (saved.length > 0) return saved;
+      }
+    } catch {
+      /* use defaults */
+    }
+    return ALL_COLUMN_KEYS;
+  });
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importFileName, setImportFileName] = useState("");
+  const [importDup, setImportDup] = useState<"skip" | "overwrite">("skip");
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(visibleCols));
+  }, [visibleCols]);
+
   const load = async () => {
-    const data = await apiGet<ObjectGroup[]>("/admin/objects/groups?include_disabled=true");
-    setRows(data);
+    setLoading(true);
+    try {
+      const data = await apiGet<ObjectGroup[]>("/admin/objects/groups?include_disabled=true");
+      setRows(data);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
     void load().catch((e) => message.error(String(e)));
   }, []);
 
-
   const stats = useMemo(() => {
     const enabled = rows.filter((r) => r.is_enabled).length;
     return { total: rows.length, enabled, disabled: rows.length - enabled };
   }, [rows]);
+
+  const filtered = useMemo(() => {
+    const kw = q.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (typeFilter && r.group_type !== typeFilter) return false;
+      if (statusFilter === "enabled" && !r.is_enabled) return false;
+      if (statusFilter === "disabled" && r.is_enabled) return false;
+      if (!kw) return true;
+      const haystack = [
+        r.name,
+        r.description ?? "",
+        (r.items ?? [])
+          .map((x) => (typeof x === "string" ? x : JSON.stringify(x)))
+          .join(" "),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(kw);
+    });
+  }, [rows, q, typeFilter, statusFilter]);
 
   const submit = async () => {
     try {
@@ -144,14 +230,191 @@ export function ObjectGroupsPage() {
     }
   };
 
+  const download = async (path: string, filename: string) => {
+    try {
+      await apiDownload(path, filename);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const runImport = async () => {
+    if (!importText.trim()) {
+      message.warning("请先选择 CSV 文件或粘贴 CSV 内容");
+      return;
+    }
+    setImporting(true);
+    setImportResult(null);
+    try {
+      const res = await apiPost<ImportResult>("/admin/objects/groups/import", {
+        csv_text: importText,
+        duplicate: importDup,
+      });
+      setImportResult(res);
+      if (res.errors.length === 0) {
+        message.success(`导入完成：新增 ${res.created}，更新 ${res.updated}，跳过 ${res.skipped}`);
+      } else {
+        message.warning(`导入完成，但有 ${res.errors.length} 行失败`);
+      }
+      await load();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const columns: ColumnsType<ObjectGroup> = [
+    { title: "#", dataIndex: "id", width: 56 },
+    { title: "名称", dataIndex: "name", width: 180 },
+    {
+      title: "类型",
+      dataIndex: "group_type",
+      width: 110,
+      render: (v: string) => {
+        const m = groupTypeMeta(v);
+        return <Tag color={m.color}>{m.label}</Tag>;
+      },
+    },
+    {
+      title: "条目数",
+      dataIndex: "items",
+      width: 90,
+      render: (v: unknown[]) => (v ? v.length : 0),
+    },
+    {
+      title: "内容预览",
+      dataIndex: "items",
+      ellipsis: true,
+      render: (v: unknown[], r: ObjectGroup) => formatItemsPreview(v, r.group_type),
+    },
+    {
+      title: "版本",
+      dataIndex: "version",
+      width: 70,
+      render: (v: number) => <Tag>{v}</Tag>,
+    },
+    {
+      title: "启用",
+      dataIndex: "is_enabled",
+      width: 80,
+      render: (v: boolean) =>
+        v ? <Tag color="green">启用</Tag> : <Tag color="default">禁用</Tag>,
+    },
+    { title: "描述", dataIndex: "description", ellipsis: true, render: (v) => v || "-" },
+    {
+      title: "更新时间",
+      dataIndex: "updated_at",
+      width: 170,
+      render: (v) => (v ? formatApiTime(v) : "-"),
+    },
+    {
+      title: "操作",
+      width: 180,
+      render: (_, r) => (
+        <>
+          {writable && (
+            <Button
+              type="link"
+              onClick={() => {
+                setEditing(r);
+                form.setFieldsValue({
+                  name: r.name,
+                  group_type: r.group_type,
+                  description: r.description,
+                  is_enabled: r.is_enabled,
+                });
+                const arr = (r.items ?? []) as unknown[];
+                setItemsText(
+                  arr.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("\n")
+                );
+                setOpen(true);
+                setTimeout(() => form.setFieldsValue({ group_type: r.group_type }), 0);
+              }}
+            >
+              编辑
+            </Button>
+          )}
+          {writable && (
+            <Button
+              type="link"
+              danger
+              onClick={async () => {
+                Modal.confirm({
+                  title: `删除对象组 "${r.name}"?`,
+                  content: "删除后盒子下次同步会自动丢弃这条对象组数据",
+                  okText: "删除",
+                  okButtonProps: { danger: true },
+                  cancelText: "取消",
+                  onOk: async () => {
+                    await apiDelete(`/admin/objects/groups/${r.id}`);
+                    message.success("已删除");
+                    await load();
+                  },
+                });
+              }}
+            >
+              删除
+            </Button>
+          )}
+        </>
+      ),
+    },
+  ];
+  const columnByKey: Record<string, ColumnsType<ObjectGroup>[number]> = {
+    id: columns[0],
+    name: columns[1],
+    type: columns[2],
+    count: columns[3],
+    preview: columns[4],
+    version: columns[5],
+    enabled: columns[6],
+    description: columns[7],
+    updated: columns[8],
+    actions: columns[9],
+  };
+  const visibleColumns = ALL_COLUMN_KEYS.filter(
+    (k) => visibleCols.includes(k) || k === "name" || k === "actions"
+  ).map((k) => columnByKey[k]);
+
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 16 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          对象目录中心
-        </Typography.Title>
-        {writable && (
-          <Space>
+        <div>
+          <Typography.Title level={4} style={{ margin: 0 }}>
+            对象目录中心
+          </Typography.Title>
+          <Typography.Text type="secondary">
+            集中维护 IP/域名/应用/GeoSite/GeoIP 对象供客户端订阅，支持 CSV 模板批量导入导出
+          </Typography.Text>
+        </div>
+        <Space wrap>
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={() =>
+              void download("/admin/objects/groups/import-template", "object-groups-template.csv")
+            }
+          >
+            模板下载
+          </Button>
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={() => void download("/admin/objects/groups/export", "object-groups.csv")}
+          >
+            导出
+          </Button>
+          {writable && (
+            <Button
+              icon={<UploadOutlined />}
+              onClick={() => {
+                setImportOpen(true);
+                setImportResult(null);
+              }}
+            >
+              导入
+            </Button>
+          )}
+          {writable && (
             <Button
               type="primary"
               icon={<PlusOutlined />}
@@ -164,131 +427,86 @@ export function ObjectGroupsPage() {
             >
               添加对象组
             </Button>
-          </Space>
-        )}
+          )}
+        </Space>
       </div>
 
-      <Space size="large" style={{ marginBottom: 16 }}>
-        <Typography.Text>
-          总计 <Typography.Text strong>{stats.total}</Typography.Text>
-        </Typography.Text>
-        <Typography.Text type="success">
-          启用 <Typography.Text strong>{stats.enabled}</Typography.Text>
-        </Typography.Text>
-        <Typography.Text type="secondary">
-          禁用 <Typography.Text strong>{stats.disabled}</Typography.Text>
-        </Typography.Text>
+      <Space size="middle" style={{ marginBottom: 16 }} wrap>
+        <Tag
+          color={statusFilter === "all" ? "processing" : "default"}
+          style={{ cursor: "pointer" }}
+          onClick={() => setStatusFilter("all")}
+        >
+          总计 {stats.total}
+        </Tag>
+        <Tag
+          color={statusFilter === "enabled" ? "success" : "default"}
+          style={{ cursor: "pointer" }}
+          onClick={() => setStatusFilter(statusFilter === "enabled" ? "all" : "enabled")}
+        >
+          启用 {stats.enabled}
+        </Tag>
+        <Tag
+          color={statusFilter === "disabled" ? "warning" : "default"}
+          style={{ cursor: "pointer" }}
+          onClick={() => setStatusFilter(statusFilter === "disabled" ? "all" : "disabled")}
+        >
+          禁用 {stats.disabled}
+        </Tag>
       </Space>
 
-      <Table
-        rowKey="id"
-        dataSource={rows}
-        columns={[
-          { title: "#", dataIndex: "id", width: 56 },
-          { title: "名称", dataIndex: "name", width: 180 },
-          {
-            title: "类型",
-            dataIndex: "group_type",
-            width: 110,
-            render: (v: string) => {
-              const m = groupTypeMeta(v);
-              return <Tag color={m.color}>{m.label}</Tag>;
-            },
-          },
-          {
-            title: "条目数",
-            dataIndex: "items",
-            width: 90,
-            render: (v: unknown[]) => (v ? v.length : 0),
-          },
-          {
-            title: "内容预览",
-            dataIndex: "items",
-            ellipsis: true,
-            render: (v: unknown[], r: ObjectGroup) => formatItemsPreview(v, r.group_type),
-          },
-          {
-            title: "版本",
-            dataIndex: "version",
-            width: 70,
-            render: (v: number) => <Tag>{v}</Tag>,
-          },
-          {
-            title: "启用",
-            dataIndex: "is_enabled",
-            width: 80,
-            render: (v: boolean) =>
-              v ? <Tag color="green">启用</Tag> : <Tag color="default">禁用</Tag>,
-          },
-          { title: "描述", dataIndex: "description", ellipsis: true, render: (v) => v || "-" },
-          {
-            title: "更新时间",
-            dataIndex: "updated_at",
-            width: 170,
-            render: (v) => (v ? formatApiTime(v) : "-"),
-          },
-          {
-            title: "操作",
-            width: 180,
-            render: (_, r) => (
-              <>
-                {writable && (
-                  <Button
-                    type="link"
-                    onClick={() => {
-                      setEditing(r);
-                      const meta = groupTypeMeta(r.group_type);
-                      form.setFieldsValue({
-                        name: r.name,
-                        group_type: r.group_type,
-                        description: r.description,
-                        is_enabled: r.is_enabled,
-                      });
-                      // items → 文本
-                      const arr = (r.items ?? []) as unknown[];
-                      setItemsText(
-                        arr
-                          .map((x) =>
-                            typeof x === "string" ? x : JSON.stringify(x),
-                          )
-                          .join("\n"),
-                      );
-                      setOpen(true);
-                      // 触发一次类型 hint 更新
-                      setTimeout(() => form.setFieldsValue({ group_type: r.group_type }), 0);
-                      void meta;
-                    }}
-                  >
-                    编辑
-                  </Button>
-                )}
-                {writable && (
-                  <Button
-                    type="link"
-                    danger
-                    onClick={async () => {
-                      Modal.confirm({
-                        title: `删除对象组 "${r.name}"?`,
-                        content: "删除后盒子下次同步会自动丢弃这条对象组数据",
-                        okText: "删除",
-                        okButtonProps: { danger: true },
-                        cancelText: "取消",
-                        onOk: async () => {
-                          await apiDelete(`/admin/objects/groups/${r.id}`);
-                          message.success("已删除");
-                          await load();
-                        },
-                      });
-                    }}
-                  >
-                    删除
-                  </Button>
-                )}
-              </>
+      <Card>
+        <Space wrap style={{ marginBottom: 12 }}>
+          <ColumnSettings
+            columns={COLUMN_OPTIONS}
+            value={visibleCols}
+            onChange={setVisibleCols}
+            onReset={() => setVisibleCols(ALL_COLUMN_KEYS)}
+          />
+          <Input.Search
+            allowClear
+            placeholder="搜索名称 / 描述 / 条目内容"
+            style={{ width: 260 }}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <Select
+            allowClear
+            placeholder="类型"
+            style={{ width: 140 }}
+            value={typeFilter}
+            onChange={(v) => setTypeFilter(v ?? null)}
+            options={GROUP_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+          />
+          <Select
+            style={{ width: 120 }}
+            value={statusFilter}
+            onChange={(v) => setStatusFilter(v)}
+            options={[
+              { value: "all", label: "全部状态" },
+              { value: "enabled", label: "仅启用" },
+              { value: "disabled", label: "仅禁用" },
+            ]}
+          />
+          <Typography.Text type="secondary">匹配 {filtered.length} / {rows.length}</Typography.Text>
+        </Space>
+        <Table
+          rowKey="id"
+          loading={loading}
+          dataSource={filtered}
+          columns={visibleColumns}
+          scroll={{ x: "max-content" }}
+          expandable={{
+            rowExpandable: (r) => (r.items?.length ?? 0) > 0,
+            expandedRowRender: (r) => (
+              <pre style={{ margin: 0, maxHeight: 240, overflow: "auto", fontSize: 12 }}>
+                {(r.items ?? [])
+                  .map((x) => (typeof x === "string" ? x : JSON.stringify(x)))
+                  .join("\n")}
+              </pre>
             ),
-          },
-        ]}
-      />
+          }}
+        />
+      </Card>
 
       <Modal
         title={editing ? `编辑对象组 #${editing.id}` : "新建对象组"}
@@ -321,13 +539,6 @@ export function ObjectGroupsPage() {
                 value: t.value,
                 label: `${t.label}  (${t.value})`,
               }))}
-              onChange={(v) => {
-                const hint = GROUP_TYPES.find((t) => t.value === v)?.hint ?? "";
-                form.setFields([
-                  { name: "group_type", value: v },
-                ]);
-                void hint;
-              }}
             />
           </Form.Item>
           <Form.Item noStyle shouldUpdate={(prev, cur) => prev.group_type !== cur.group_type}>
@@ -357,6 +568,85 @@ export function ObjectGroupsPage() {
             <Switch />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title="导入对象组（CSV）"
+        open={importOpen}
+        onCancel={() => setImportOpen(false)}
+        onOk={() => void runImport()}
+        okText="开始导入"
+        confirmLoading={importing}
+        width={680}
+        destroyOnClose={false}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="使用「模板下载」的格式：name, group_type, description, is_enabled, items；items 为单元格内多行条目。"
+        />
+        <Upload.Dragger
+          accept=".csv,text/csv"
+          maxCount={1}
+          showUploadList={false}
+          beforeUpload={async (file) => {
+            const text = await file.text();
+            setImportText(text);
+            setImportFileName(file.name);
+            setImportResult(null);
+            return false;
+          }}
+        >
+          <p style={{ fontSize: 28, margin: 0 }}>
+            <InboxOutlined />
+          </p>
+          <p style={{ margin: "8px 0 0" }}>点击或拖拽 CSV 文件到此，或在下方直接粘贴内容</p>
+        </Upload.Dragger>
+        {importFileName ? (
+          <Typography.Text type="secondary" style={{ display: "block", marginTop: 8 }}>
+            已选择：{importFileName}
+          </Typography.Text>
+        ) : null}
+        <Input.TextArea
+          style={{ marginTop: 12, fontFamily: "monospace" }}
+          rows={6}
+          placeholder="也可以直接粘贴 CSV 文本（首行为表头）"
+          value={importText}
+          onChange={(e) => {
+            setImportText(e.target.value);
+            setImportResult(null);
+          }}
+        />
+        <Space style={{ marginTop: 12 }}>
+          <Typography.Text>同名对象组：</Typography.Text>
+          <Radio.Group
+            value={importDup}
+            onChange={(e) => setImportDup(e.target.value)}
+            options={[
+              { value: "skip", label: "跳过（保留现有）" },
+              { value: "overwrite", label: "覆盖更新（条目变化自动升版本）" },
+            ]}
+          />
+        </Space>
+        {importResult ? (
+          <div style={{ marginTop: 16 }}>
+            <Alert
+              type={importResult.errors.length ? "warning" : "success"}
+              showIcon
+              message={`新增 ${importResult.created}，更新 ${importResult.updated}，跳过 ${importResult.skipped}，失败 ${importResult.errors.length}`}
+            />
+            {importResult.errors.length > 0 ? (
+              <div style={{ maxHeight: 160, overflow: "auto", marginTop: 8 }}>
+                {importResult.errors.map((err) => (
+                  <Typography.Text key={err.line} type="danger" style={{ display: "block" }}>
+                    第 {err.line} 行{err.name ? `（${err.name}）` : ""}：{err.message}
+                  </Typography.Text>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </Modal>
     </div>
   );
