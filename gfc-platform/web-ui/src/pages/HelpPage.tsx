@@ -82,6 +82,35 @@ export function HelpPage() {
               </>
             ),
           },
+          {
+            key: "oplogs",
+            label: "操作日志（记录范围 / 筛选 / 导出 / 保留策略）",
+            children: (
+              <>
+                <Typography.Paragraph>
+                  <strong>1. 记录范围</strong>
+                  <br />
+                  平台内的写操作都会记录：节点更新/删除/静态路由与 VPN 配置、线路创建/更新/删除/传输切换、代理创建/更新/删除、客户端更新与批量运维、固件升级、恢复出厂、反向 SSH、设备分组、对象目录导入导出与批量操作、流量计费与周期重置、用户与系统设置变更、告警清除等。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>2. 动作与风险</strong>
+                  <br />
+                  日志会同时显示中文操作名、所属模块和风险级别。删除节点、删除线路、切换传输、修改安全设置、删除用户等高危操作会标红，便于快速审计。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>3. 筛选与查看</strong>
+                  <br />
+                  顶部统计卡展示今日操作数、今日高危操作、今日活跃用户和日志总量；可按时间范围、用户、模块、操作类型、风险级别和关键字（对象/详情/用户）筛选，点击「详情」查看完整内容和来源 IP。
+                  右上角齿轮可自定义显示列并本地保存。
+                </Typography.Paragraph>
+                <Typography.Paragraph>
+                  <strong>4. 导出与保留策略</strong>
+                  <br />
+                  「导出」按当前筛选条件导出 CSV（最多 5000 条，Excel 可直接打开）。管理员可在「保留设置」调整日志保留天数，默认 90 天，超过保留期的日志会每天自动清理。
+                </Typography.Paragraph>
+              </>
+            ),
+          },
         ]}
       />
     </div>

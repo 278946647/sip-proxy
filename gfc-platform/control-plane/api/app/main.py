@@ -23,6 +23,7 @@ from .auth_routes import router as auth_router
 from .remote_proxy import root_shim_router, router as remote_router
 from .webssh import router as webssh_router
 from .email_settings import load_smtp_settings
+from .oplog import reset_request_ip, set_request_ip
 from .platform_secrets import ensure_platform_secrets, get_bootstrap_tokens
 from .db import async_session_factory, engine, get_session
 from .alerts import send_email
@@ -112,6 +113,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _capture_request_ip(request, call_next):
+    """把请求来源 IP 存入 contextvar，供操作日志记录使用。"""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[0].strip() if forwarded else ""
+    if not ip and request.client:
+        ip = request.client.host
+    token = set_request_ip(ip or None)
+    try:
+        return await call_next(request)
+    finally:
+        reset_request_ip(token)
 
 app.include_router(auth_router)
 app.include_router(admin_router)

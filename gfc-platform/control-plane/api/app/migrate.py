@@ -155,6 +155,15 @@ def _migrate_sync(sync_conn: Connection) -> None:
             if col not in existing:
                 sync_conn.execute(text(sql))
 
+    if _table_exists(sync_conn, "operation_logs"):
+        existing = _cols(sync_conn, "operation_logs")
+        for col, sql in {
+            "source_ip": "ALTER TABLE operation_logs ADD COLUMN source_ip VARCHAR(64)",
+            "result": "ALTER TABLE operation_logs ADD COLUMN result VARCHAR(16) DEFAULT 'success'",
+        }.items():
+            if col not in existing:
+                sync_conn.execute(text(sql))
+
     # P3: 移除 hy2 / 直播目录能力，清理遗留表与字段（数据已备份为 JSON）。
     for table in (
         "live_resolve_results",

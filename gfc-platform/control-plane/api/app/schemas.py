@@ -499,6 +499,31 @@ class OperationLogOut(BaseModel):
     target: str
     detail: str | None
     created_at: dt.datetime
+    action_label: str = ""
+    module: str = "system"
+    module_label: str = "其他"
+    risk: str = "normal"
+    source_ip: str | None = None
+    result: str = "success"
+
+
+class OperationLogStats(BaseModel):
+    today_total: int = 0
+    today_high_risk: int = 0
+    today_users: int = 0
+    total: int = 0
+
+
+class PaginatedOperationLogs(BaseModel):
+    items: list[OperationLogOut]
+    total: int
+    page: int
+    page_size: int
+    stats: OperationLogStats
+
+
+class OperationLogSettingsIn(BaseModel):
+    retention_days: int = 90
 
 
 class PaginatedLines(BaseModel):

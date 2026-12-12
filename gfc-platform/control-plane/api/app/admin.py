@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import datetime as dt
+import io
 import json
 import re
 import secrets
@@ -10,6 +12,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -67,6 +70,16 @@ from .reverse_ssh import (
     sync_authorized_keys,
     tunnel_ready,
 )
+from .oplog import (
+    action_catalog,
+    action_meta,
+    actions_for_module,
+    cleanup_operation_logs,
+    get_request_ip,
+    high_risk_actions,
+    load_operation_log_settings,
+    save_operation_log_settings,
+)
 from .policies import (
     assert_client_device_deletable,
     assert_line_code_refresh_allowed,
@@ -99,6 +112,9 @@ from .schemas import (
     NodeUpdateIn,
     NodeVpnConfigIn,
     OperationLogOut,
+    PaginatedOperationLogs,
+    OperationLogStats,
+    OperationLogSettingsIn,
     ClientDeviceBatchIn,
     ClientDeviceBatchResult,
     ClientDeviceDetailOut,
@@ -213,7 +229,14 @@ async def _log_op(
     detail: str | None = None,
 ) -> None:
     session.add(
-        OperationLog(username=username, action=action, target=target, detail=detail)
+        OperationLog(
+            username=username,
+            action=action,
+            target=target,
+            detail=detail,
+            source_ip=get_request_ip(),
+            result="success",
+        )
     )
 
 
@@ -1481,6 +1504,7 @@ async def update_socks(
     socks_id: int,
     body: SocksProfileUpdate,
     session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
 ) -> SocksProfileOut:
     sp = await session.get(SocksProfile, socks_id)
     if not sp:
@@ -1498,6 +1522,7 @@ async def update_socks(
     for k, v in data.items():
         setattr(sp, k, v)
     session.add(sp)
+    await _log_op(session, operator.username, "update_socks", sp.name)
     await session.commit()
     await session.refresh(sp)
     return _socks_to_out(sp)
@@ -1587,11 +1612,17 @@ async def probe_socks_profile(
 
 
 @router.delete("/socks/{socks_id}", dependencies=[Depends(require_action("delete"))])
-async def delete_socks(socks_id: int, session: AsyncSession = Depends(get_session)) -> dict[str, bool]:
+async def delete_socks(
+    socks_id: int,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, bool]:
     sp = await session.get(SocksProfile, socks_id)
     if not sp:
         raise HTTPException(404, "socks not found")
+    name = sp.name
     await session.delete(sp)
+    await _log_op(session, operator.username, "delete_socks", name, f"id={socks_id}")
     await session.commit()
     return {"ok": True}
 
@@ -2067,27 +2098,245 @@ async def delete_user(
     return {"ok": True}
 
 
-@router.get("/operation-logs", response_model=list[OperationLogOut])
+def _oplog_conditions(
+    start: dt.datetime | None,
+    end: dt.datetime | None,
+    username: str | None,
+    module: str | None,
+    action: str | None,
+    risk: str | None,
+    keyword: str | None,
+) -> list[Any]:
+    conds: list[Any] = []
+    if start is not None:
+        conds.append(OperationLog.created_at >= ensure_utc(start))
+    if end is not None:
+        conds.append(OperationLog.created_at <= ensure_utc(end))
+    if username:
+        conds.append(OperationLog.username == username)
+    if action:
+        conds.append(OperationLog.action == action)
+    elif module:
+        target_actions = actions_for_module(module)
+        if target_actions:
+            conds.append(OperationLog.action.in_(sorted(target_actions)))
+        else:
+            conds.append(OperationLog.action.like(f"{module}%"))
+    if risk == "high":
+        high = high_risk_actions()
+        if high:
+            conds.append(OperationLog.action.in_(sorted(high)))
+    if keyword:
+        kw = f"%{keyword.strip()}%"
+        conds.append(
+            or_(
+                OperationLog.target.like(kw),
+                OperationLog.detail.like(kw),
+                OperationLog.username.like(kw),
+                OperationLog.action.like(kw),
+            )
+        )
+    return conds
+
+
+def _oplog_out(o: OperationLog) -> OperationLogOut:
+    meta = action_meta(o.action)
+    return OperationLogOut(
+        id=o.id,
+        username=o.username,
+        action=o.action,
+        target=o.target,
+        detail=o.detail,
+        created_at=o.created_at,
+        action_label=meta["action_label"],
+        module=meta["module"],
+        module_label=meta["module_label"],
+        risk=meta["risk"],
+        source_ip=getattr(o, "source_ip", None),
+        result=getattr(o, "result", None) or "success",
+    )
+
+
+_oplog_last_cleanup: dt.datetime | None = None
+
+
+async def _maybe_cleanup_operation_logs(session: AsyncSession) -> None:
+    global _oplog_last_cleanup
+    now = utc_now()
+    if _oplog_last_cleanup and (now - _oplog_last_cleanup).total_seconds() < 3600:
+        return
+    _oplog_last_cleanup = now
+    try:
+        await cleanup_operation_logs(session)
+    except Exception:  # 清理失败不影响日志查询
+        await session.rollback()
+
+
+async def _oplog_stats(session: AsyncSession) -> OperationLogStats:
+    cst = dt.timezone(dt.timedelta(hours=8))
+    today = utc_now().astimezone(cst).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_utc = today.astimezone(dt.timezone.utc)
+    high = high_risk_actions()
+    today_total = (
+        await session.execute(
+            select(func.count())
+            .select_from(OperationLog)
+            .where(OperationLog.created_at >= today_utc)
+        )
+    ).scalar_one()
+    today_high = 0
+    if high:
+        today_high = (
+            await session.execute(
+                select(func.count())
+                .select_from(OperationLog)
+                .where(
+                    OperationLog.created_at >= today_utc,
+                    OperationLog.action.in_(sorted(high)),
+                )
+            )
+        ).scalar_one()
+    today_users = (
+        await session.execute(
+            select(func.count(func.distinct(OperationLog.username))).where(
+                OperationLog.created_at >= today_utc
+            )
+        )
+    ).scalar_one()
+    total = (
+        await session.execute(select(func.count()).select_from(OperationLog))
+    ).scalar_one()
+    return OperationLogStats(
+        today_total=int(today_total or 0),
+        today_high_risk=int(today_high or 0),
+        today_users=int(today_users or 0),
+        total=int(total or 0),
+    )
+
+
+@router.get("/operation-logs", response_model=PaginatedOperationLogs)
 async def list_operation_logs(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    start: dt.datetime | None = None,
+    end: dt.datetime | None = None,
+    username: str | None = None,
+    module: str | None = None,
+    action: str | None = None,
+    risk: str | None = None,
+    keyword: str | None = None,
     session: AsyncSession = Depends(get_session),
-    limit: int = Query(200, le=500),
-) -> list[OperationLogOut]:
+) -> PaginatedOperationLogs:
+    await _maybe_cleanup_operation_logs(session)
+    conds = _oplog_conditions(start, end, username, module, action, risk, keyword)
+    total = (
+        await session.execute(
+            select(func.count()).select_from(OperationLog).where(*conds)
+        )
+    ).scalar_one()
     rows = (
         await session.execute(
-            select(OperationLog).order_by(OperationLog.id.desc()).limit(limit)
+            select(OperationLog)
+            .where(*conds)
+            .order_by(OperationLog.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
         )
     ).scalars().all()
-    return [
-        OperationLogOut(
-            id=o.id,
-            username=o.username,
-            action=o.action,
-            target=o.target,
-            detail=o.detail,
-            created_at=o.created_at,
+    return PaginatedOperationLogs(
+        items=[_oplog_out(o) for o in rows],
+        total=int(total or 0),
+        page=page,
+        page_size=page_size,
+        stats=await _oplog_stats(session),
+    )
+
+
+@router.get("/operation-logs/meta")
+async def operation_log_meta(
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    users = (
+        await session.execute(
+            select(OperationLog.username).distinct().order_by(OperationLog.username)
         )
-        for o in rows
-    ]
+    ).scalars().all()
+    return {
+        "users": [u for u in users if u],
+        "actions": action_catalog(),
+    }
+
+
+@router.get("/operation-logs/export")
+async def export_operation_logs(
+    start: dt.datetime | None = None,
+    end: dt.datetime | None = None,
+    username: str | None = None,
+    module: str | None = None,
+    action: str | None = None,
+    risk: str | None = None,
+    keyword: str | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    conds = _oplog_conditions(start, end, username, module, action, risk, keyword)
+    rows = (
+        await session.execute(
+            select(OperationLog)
+            .where(*conds)
+            .order_by(OperationLog.id.desc())
+            .limit(5000)
+        )
+    ).scalars().all()
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        ["时间", "用户", "模块", "操作", "风险", "对象", "详情", "来源IP", "结果"]
+    )
+    for o in rows:
+        meta = action_meta(o.action)
+        writer.writerow(
+            [
+                o.created_at.isoformat() if o.created_at else "",
+                o.username,
+                meta["module_label"],
+                meta["action_label"],
+                "高危" if meta["risk"] == "high" else "普通",
+                o.target,
+                o.detail or "",
+                getattr(o, "source_ip", None) or "",
+                getattr(o, "result", None) or "success",
+            ]
+        )
+    return Response(
+        content="\ufeff" + buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="operation-logs.csv"'},
+    )
+
+
+@router.get("/settings/operation-log")
+async def get_operation_log_settings(
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    return await load_operation_log_settings(session)
+
+
+@router.put("/settings/operation-log", dependencies=[Depends(require_admin)])
+async def put_operation_log_settings(
+    body: OperationLogSettingsIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    data = await save_operation_log_settings(session, body.retention_days)
+    await _log_op(
+        session,
+        operator.username,
+        "update_operation_log_settings",
+        "operation_logs",
+        f"retention_days={data['retention_days']}",
+    )
+    await session.commit()
+    return data
 
 
 @router.get("/meta/countries")
