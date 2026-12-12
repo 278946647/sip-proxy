@@ -8,7 +8,6 @@ import {
   Popconfirm,
   Select,
   Space,
-  Switch,
   Table,
   Tag,
   message,
@@ -16,22 +15,12 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { apiDelete, apiGet } from "../api/client";
+import { apiDelete } from "../api/client";
 import { getUser } from "../api/auth";
 import { canWrite } from "../utils/permissions";
 import { formatApiTime } from "../utils/datetime";
 import { alertCategory, alertTypeLabel, type AlertEvent } from "../types";
-
-type AlertRaw = {
-  id: number;
-  node_id: number | null;
-  line_id: number | null;
-  device_id: number | null;
-  level: string;
-  type: string;
-  message: string;
-  created_at: string;
-};
+import { fetchAlertsOnce, useActiveAlerts } from "../hooks/useActiveAlerts";
 
 const LEVEL_COLOR: Record<string, string> = {
   critical: "red",
@@ -45,54 +34,38 @@ const LEVEL_OPTIONS = [
   { value: "info", label: "信息" },
 ];
 
-function mapAlert(r: AlertRaw): AlertEvent {
-  return {
-    id: r.id,
-    nodeId: r.node_id,
-    lineId: r.line_id,
-    deviceId: r.device_id,
-    level: r.level,
-    type: r.type,
-    message: r.message,
-    createdAt: r.created_at,
-  };
-}
-
 export function AlertsPage() {
-  const [alerts, setAlerts] = useState<AlertEvent[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [activeOnly, setActiveOnly] = useState(true);
-  const [level, setLevel] = useState<string | undefined>();
-  const [typeFilter, setTypeFilter] = useState<string | undefined>();
-  const [keyword, setKeyword] = useState("");
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  // 活跃告警走共享 hook（与顶部条/菜单点同源，全局 30s 轮询）
+  const { alerts: activeAlerts, loading: activeLoading, refresh } = useActiveAlerts();
   const writable = canWrite(getUser());
 
-  const load = async () => {
-    setLoading(true);
+  // 历史告警单独拉取（不进共享缓存），按需查看
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyAlerts, setHistoryAlerts] = useState<AlertEvent[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const loadHistory = async () => {
+    setHistoryLoading(true);
     try {
-      const params = new URLSearchParams({ limit: "500" });
-      if (activeOnly) params.set("active_only", "true");
-      const rows = await apiGet<AlertRaw[]>(`/admin/alerts?${params.toString()}`);
-      setAlerts(rows.map(mapAlert));
+      setHistoryAlerts(await fetchAlertsOnce(false));
     } catch (e) {
       message.error(String(e));
     } finally {
-      setLoading(false);
+      setHistoryLoading(false);
     }
   };
 
   useEffect(() => {
-    load();
+    if (showHistory) void loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeOnly]);
+  }, [showHistory]);
 
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const t = setInterval(load, 30000);
-    return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRefresh, activeOnly]);
+  const alerts = showHistory ? historyAlerts : activeAlerts;
+  const loading = showHistory ? historyLoading : activeLoading;
+
+  const [level, setLevel] = useState<string | undefined>();
+  const [typeFilter, setTypeFilter] = useState<string | undefined>();
+  const [keyword, setKeyword] = useState("");
 
   const typeOptions = useMemo(() => {
     const set = new Set(alerts.map((a) => a.type));
@@ -107,14 +80,15 @@ export function AlertsPage() {
         if (keyword && !`${a.message} ${a.type}`.toLowerCase().includes(keyword.toLowerCase())) return false;
         return true;
       }),
-    [alerts, level, typeFilter, keyword],
+    [alerts, level, typeFilter, keyword]
   );
 
   const clearAll = async () => {
     try {
       await apiDelete("/admin/alerts");
       message.success("已清空历史告警");
-      load();
+      void refresh();
+      if (showHistory) void loadHistory();
     } catch (e) {
       message.error(String(e));
     }
@@ -175,11 +149,14 @@ export function AlertsPage() {
     <div>
       <Card>
         <Space wrap>
-          <Button icon={<ReloadOutlined />} onClick={load}>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => (showHistory ? loadHistory() : refresh())}
+          >
             刷新
           </Button>
-          <Checkbox checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)}>
-            仅当前告警
+          <Checkbox checked={showHistory} onChange={(e) => setShowHistory(e.target.checked)}>
+            显示历史告警
           </Checkbox>
           <Select
             allowClear
@@ -204,9 +181,6 @@ export function AlertsPage() {
             onSearch={setKeyword}
             onChange={(e) => setKeyword(e.target.value)}
           />
-          <span style={{ marginLeft: 8 }}>
-            自动刷新 <Switch size="small" checked={autoRefresh} onChange={setAutoRefresh} />
-          </span>
           {writable && (
             <Popconfirm title="确认清空所有历史告警？" onConfirm={clearAll} okText="清空" cancelText="取消">
               <Button danger>清空告警</Button>
