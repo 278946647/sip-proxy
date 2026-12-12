@@ -27,6 +27,7 @@ export function LoginPage() {
       style={{
         minHeight: "100vh",
         display: "flex",
+        flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
         background: "linear-gradient(135deg, #e6f4ff 0%, #f5f5f5 100%)",
