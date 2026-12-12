@@ -5,7 +5,7 @@ WORKDIR /app
 # Debian trixie 的 docker.io 包仅含 daemon，不含 docker 客户端，故直接下载静态二进制。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl openssh-client sshpass ca-certificates \
-    && curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker.tgz -o /tmp/docker.tgz \
+    && curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz -o /tmp/docker.tgz \
     && tar -xzf /tmp/docker.tgz -C /usr/local/bin --strip-components=1 docker/docker \
     && chmod +x /usr/local/bin/docker \
     && rm -rf /tmp/docker.tgz /var/lib/apt/lists/*
