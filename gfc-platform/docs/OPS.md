@@ -345,18 +345,32 @@ sysctl net.ipv4.ip_forward
 
 - 数据库使用 SQLite 在线一致性快照（`sqlite3.backup`），不中断 API。
 - 同时打包 `pki/`、`reverse-ssh/`、部署目录 `.env` 与 `docker-compose.yml`。
-- 制品库默认每周一备份（或 `FULL=1` 强制全量），避免日常占用空间。
-- 默认保留 14 天：`BACKUP_KEEP_DAYS=14`；目录：`/var/lib/gfc/backups`。
-- 异地同步：`BACKUP_REMOTE=user@host:/backup/gfc sudo -E bash deploy/control/backup.sh`。
-- 每次备份写 `last.json`（时间、文件名、大小、是否含制品）。
+- 制品库（固件/OTA）按配置频率备份，默认每 30 天一次（不常变、体积大）；`FULL=1` 可强制本次全量。
+- 保留策略为双条件：超过 `BACKUP_KEEP_DAYS`（默认 14 天）或超过 `BACKUP_MAX_COUNT`（默认 30 份）的最旧备份会被清理，防止磁盘顶爆。
+- 目录：`/var/lib/gfc/backups`；每次备份写 `last.json`（时间、文件名、大小、是否含制品、当前频率与保留参数）。
 
-定时任务示例：
+**配置文件**：`/etc/gfc/backup.conf`（首次运行自动从 `backup.conf.example` 生成，位于机器本地、不随部署被覆盖）。所有参数均可手动修改，均有默认值；命令行环境变量优先级最高。
 
 ```bash
-sudo crontab -e
-# 每天 03:30 备份，并同步到异地
-30 3 * * * BACKUP_REMOTE=backup@10.0.0.9:/data/gfc /bin/bash /opt/sip-proxy/gfc-platform/deploy/control/backup.sh >> /var/log/gfc-backup.log 2>&1
+# 查看 / 编辑配置
+sudo vi /etc/gfc/backup.conf
+#   BACKUP_CRON="30 3 * * *"      # 核心备份频率（cron 表达式）
+#   BACKUP_KEEP_DAYS=14           # 保留天数
+#   BACKUP_MAX_COUNT=30           # 最多保留份数
+#   ARTIFACT_EVERY_DAYS=30        # 制品备份频率（天）
+#   BACKUP_REMOTE="user@host:/backup/gfc"   # 异地同步目标，留空不同步
+
+# 改完频率后一键写入 / 更新定时任务（幂等，不会重复写入）
+sudo bash /opt/sip-proxy/gfc-platform/deploy/control/backup.sh --install-cron
+sudo crontab -l | grep gfc-backup
+
+# 立即手动备份一次
+sudo bash /opt/sip-proxy/gfc-platform/deploy/control/backup.sh
+# 强制全量（含制品库）
+FULL=1 sudo -E bash /opt/sip-proxy/gfc-platform/deploy/control/backup.sh
 ```
+
+> 说明：固件/OTA 制品本身不会变化，建议在控制平台之外另做异地备份；本地制品备份仅作冷备，频率可按需拉长。
 
 恢复脚本：`sudo bash deploy/control/restore.sh /var/lib/gfc/backups/gfc-backup-YYYYmmdd-HHMMSS.tar.gz`
 
