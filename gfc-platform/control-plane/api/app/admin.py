@@ -2262,7 +2262,7 @@ async def operation_log_meta(
         )
     ).scalars().all()
     return {
-        "users": [u for u in users if u],
+        "users": [u for u in users if u and len(u) <= 64 and "{" not in u],
         "actions": action_catalog(),
     }
 
