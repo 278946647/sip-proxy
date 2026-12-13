@@ -3053,6 +3053,8 @@ async def bind_device_egress(
     device = await session.get(ClientDevice, device_id)
     if not device:
         raise HTTPException(404, "client device not found")
+    if not device.line_id:
+        raise HTTPException(400, "设备尚未绑定主出口线路，无法绑定分流出口")
     line = await session.get(Line, body.line_id)
     if not line:
         raise HTTPException(404, "line not found")
