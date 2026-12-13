@@ -17,9 +17,11 @@ CLIENT_CONFIG_SCHEMA_VERSION = 3
 # 顶层格式版本（盒子 reconcile 比对此字段判断是否需要全量重建）
 CLIENT_FORMAT_VERSION = "1.0"
 
+from sqlalchemy import select
+
 from .awg_util import decrypt_secret, ensure_node_awg_config
 from .line_code import encode_line_code
-from .models import ClientDevice, Line, Node, SocksProfile
+from .models import AwgPeer, ClientDevice, DeviceEgress, Line, Node, SocksProfile
 from .reality_util import REALITY_DEFAULT_PORT, REALITY_DEFAULT_SNI, ensure_node_reality_config
 from .server_url_util import public_server_urls
 
@@ -111,7 +113,80 @@ async def build_client_payload_async(
     session: Any,
     awg_peer: Any | None = None,
 ) -> dict[str, Any]:
-    return build_client_payload(device, line, node, socks, awg_peer)
+    payload = build_client_payload(device, line, node, socks, awg_peer)
+    egresses = await build_secondary_egresses(session, device)
+    # 缺省字段等价于空数组：无分流出口的老设备 payload 保持不变，避免触发多余重下发。
+    if egresses:
+        payload["secondary_egresses"] = egresses
+    return payload
+
+
+def secondary_egress_ref(line_id: int) -> str:
+    """分流出口在盒子上对应的隧道标识（ADR-0004 D5）。"""
+    return f"pline-{line_id}"
+
+
+async def build_secondary_egresses(
+    session: Any,
+    device: ClientDevice,
+) -> list[dict[str, Any]]:
+    """设备的分流出口（role=secondary，已启用）。
+
+    只下发隧道参数；落地出口（SOCKS/直连）由转发节点按线路配置完成。
+    iface/mark/table/pref 由盒子分配器决定（ADR-0004 D4），平台不下发。
+    """
+    rows = (
+        await session.execute(
+            select(DeviceEgress)
+            .where(DeviceEgress.device_id == device.id)
+            .where(DeviceEgress.role == "secondary")
+            .where(DeviceEgress.is_enabled.is_(True))
+            .order_by(DeviceEgress.id)
+        )
+    ).scalars().all()
+
+    out: list[dict[str, Any]] = []
+    for egress in rows:
+        line = await session.get(Line, egress.line_id)
+        if line is None or not line.is_enabled:
+            continue
+        if (getattr(line, "transport", None) or "reality").strip().lower() != "awg":
+            continue
+        node = await session.get(Node, line.node_id)
+        if node is None or not (node.public_ip or "").strip():
+            continue
+        peer = (
+            await session.execute(
+                select(AwgPeer)
+                .where(AwgPeer.line_id == line.id, AwgPeer.status == "active")
+                .limit(1)
+            )
+        ).scalars().first()
+        if peer is None:
+            continue
+
+        awg = _build_awg_client_block(line, node, peer)
+        awg.pop("iface", None)  # 盒子上由分配器赋 awgN
+        node_awg = ensure_node_awg_config(
+            node.awg_config_json, node.awg_pool_cidr or "10.66.0.0/16"
+        )
+        out.append(
+            {
+                "lineId": line.id,
+                "platformRef": secondary_egress_ref(line.id),
+                "label": egress.label or line.name,
+                "transport": "awg",
+                "bandwidthMbps": line.bandwidth_mbps,
+                "node": {
+                    "id": node.id,
+                    "name": node.name,
+                    "address": (node.public_ip or "").strip(),
+                    "port": int(node_awg.get("listenPort") or 51820),
+                },
+                "awg": awg,
+            }
+        )
+    return out
 
 
 def build_client_payload(

@@ -100,6 +100,11 @@ ACTION_META: dict[str, tuple[str, str, str]] = {
     "update_security_settings": ("修改安全设置", "settings", "high"),
     "update_node_health_settings": ("修改节点健康阈值", "settings", "normal"),
     "update_operation_log_settings": ("修改日志保留策略", "settings", "high"),
+    # 设备出口（ADR-0004）
+    "egress_bind": ("绑定分流出口", "client", "normal"),
+    "egress_update": ("修改分流出口", "client", "normal"),
+    "egress_unbind": ("解绑分流出口", "client", "normal"),
+    "egress_force_clean": ("强制清理分流出口", "client", "high"),
     # 告警
     "clear_alerts": ("清除告警", "alert", "normal"),
     "alert_ack": ("确认告警", "alert", "normal"),

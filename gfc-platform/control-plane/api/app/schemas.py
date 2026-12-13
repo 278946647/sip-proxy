@@ -753,6 +753,36 @@ class ClientDeviceReclaimIn(BaseModel):
     name: str | None = Field(default=None, max_length=128)
 
 
+class DeviceEgressIn(BaseModel):
+    """绑定分流出口（ADR-0004）。"""
+
+    line_id: int
+    label: str | None = Field(default=None, max_length=64)
+
+
+class DeviceEgressPatchIn(BaseModel):
+    label: str | None = Field(default=None, max_length=64)
+    is_enabled: bool | None = None
+
+
+class DeviceEgressOut(BaseModel):
+    id: int
+    device_id: int
+    line_id: int
+    role: str
+    label: str | None = None
+    is_enabled: bool
+    platform_ref: str | None = None
+    line_name: str | None = None
+    node_id: int | None = None
+    node_name: str | None = None
+    country: str | None = None
+    transport: str | None = None
+    bandwidth_mbps: int | None = None
+    created_by: str
+    created_at: dt.datetime
+
+
 class ClientDeviceTombstonePurgeIn(BaseModel):
     ids: list[int] = Field(min_length=1)
     # 删除墓碑 = 解除 device_key 黑名单，设备再上线会被当作新设备入库。

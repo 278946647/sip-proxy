@@ -622,6 +622,30 @@ class AwgPeer(Base):
     )
 
 
+class DeviceEgress(Base):
+    """设备出口：主出口（role=primary）+ 分流出口（role=secondary，ADR-0004）。
+
+    一条线路仍只服务一个设备（line_id 唯一）；一个设备可挂多条分流出口。
+    """
+
+    __tablename__ = "device_egress"
+    __table_args__ = (UniqueConstraint("line_id", name="uq_device_egress_line"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    device_id: Mapped[int] = mapped_column(
+        ForeignKey("client_devices.id", ondelete="CASCADE"), index=True
+    )
+    line_id: Mapped[int] = mapped_column(ForeignKey("lines.id", ondelete="RESTRICT"))
+    # primary | secondary
+    role: Mapped[str] = mapped_column(String(16), default="secondary")
+    label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="admin")
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
+    )
+
+
 class TransportSwitchLog(Base):
     """Audit for manual transport changes. No automatic writes exist."""
 

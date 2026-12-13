@@ -40,7 +40,12 @@ from .platform_secrets import (
     save_security_settings,
     security_to_public,
 )
-from .client_config import encode_platform_bootstrap_code, line_code_fingerprint, refresh_line_code
+from .client_config import (
+    encode_platform_bootstrap_code,
+    line_code_fingerprint,
+    refresh_line_code,
+    secondary_egress_ref,
+)
 from .artifacts import queue_device_upgrade
 from .tunnel_health import evaluate_tunnel
 from .models import (
@@ -49,6 +54,7 @@ from .models import (
     ClientDevice,
     ClientDeviceGroupMember,
     ClientDeviceTombstone,
+    DeviceEgress,
     FlowStat,
     Line,
     Node,
@@ -109,6 +115,9 @@ from .node_traffic import build_node_traffic_overview, ensure_billing_defaults
 from .schemas import (
     AlertHandleIn,
     AlertOut,
+    DeviceEgressIn,
+    DeviceEgressOut,
+    DeviceEgressPatchIn,
     DashboardOut,
     FlowStatOut,
     LineCreateIn,
@@ -2922,6 +2931,304 @@ async def reclaim_client_device(
     )
     await session.commit()
     return await get_client_device(device.id, session)
+
+
+# ---------- 设备出口（主出口 + 分流出口，ADR-0004） ----------
+
+MAX_DEVICE_EGRESSES = 5  # 含主出口（ADR-0004 D6）
+
+
+def _version_tuple(text: str | None) -> tuple[int, int, int] | None:
+    nums = re.findall(r"\d+", text or "")
+    if not nums:
+        return None
+    padded = (nums + ["0", "0"])[:3]
+    return tuple(int(n) for n in padded)  # type: ignore[return-value]
+
+
+def _firmware_supports(device: ClientDevice, line: Line) -> bool:
+    """未知版本放行；显式低于线路 min_firmware_version 才拦截。"""
+    minimum = getattr(line, "min_firmware_version", None)
+    if not minimum:
+        return True
+    current = _version_tuple(getattr(device, "agent_version", None))
+    required = _version_tuple(minimum)
+    if current is None or required is None:
+        return True
+    return current >= required
+
+
+async def _egress_rows_out(
+    session: AsyncSession,
+    device: ClientDevice,
+    rows: list[DeviceEgress],
+) -> list[DeviceEgressOut]:
+    line_ids = [r.line_id for r in rows]
+    primary = await session.get(Line, device.line_id) if device.line_id else None
+    if primary is not None:
+        line_ids.append(primary.id)
+    lines = {
+        ln.id: ln
+        for ln in (
+            await session.execute(
+                select(Line).where(Line.id.in_(line_ids)).options(selectinload(Line.node))
+            )
+        ).scalars().all()
+    }
+
+    out: list[DeviceEgressOut] = []
+    if primary is not None:
+        out.append(
+            DeviceEgressOut(
+                id=0,
+                device_id=device.id,
+                line_id=primary.id,
+                role="primary",
+                label="主出口",
+                is_enabled=primary.is_enabled,
+                platform_ref=None,
+                line_name=primary.name,
+                node_id=primary.node_id,
+                node_name=primary.node.name if primary.node else None,
+                country=primary.country,
+                transport=primary.transport,
+                bandwidth_mbps=primary.bandwidth_mbps,
+                created_by=primary.created_by,
+                created_at=primary.created_at,
+            )
+        )
+    for row in rows:
+        line = lines.get(row.line_id)
+        out.append(
+            DeviceEgressOut(
+                id=row.id,
+                device_id=device.id,
+                line_id=row.line_id,
+                role=row.role,
+                label=row.label,
+                is_enabled=row.is_enabled,
+                platform_ref=secondary_egress_ref(row.line_id),
+                line_name=line.name if line else None,
+                node_id=line.node_id if line else None,
+                node_name=line.node.name if line and line.node else None,
+                country=line.country if line else None,
+                transport=line.transport if line else None,
+                bandwidth_mbps=line.bandwidth_mbps if line else None,
+                created_by=row.created_by,
+                created_at=row.created_at,
+            )
+        )
+    return out
+
+
+@router.get("/client-devices/{device_id}/egresses", response_model=list[DeviceEgressOut])
+async def list_device_egresses(
+    device_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> list[DeviceEgressOut]:
+    device = await session.get(ClientDevice, device_id)
+    if not device:
+        raise HTTPException(404, "client device not found")
+    rows = (
+        await session.execute(
+            select(DeviceEgress)
+            .where(DeviceEgress.device_id == device_id)
+            .order_by(DeviceEgress.role.asc(), DeviceEgress.id.asc())
+        )
+    ).scalars().all()
+    return await _egress_rows_out(session, device, list(rows))
+
+
+@router.post(
+    "/client-devices/{device_id}/egresses",
+    response_model=DeviceEgressOut,
+    dependencies=[Depends(require_action("write_safe"))],
+)
+async def bind_device_egress(
+    device_id: int,
+    body: DeviceEgressIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> DeviceEgressOut:
+    device = await session.get(ClientDevice, device_id)
+    if not device:
+        raise HTTPException(404, "client device not found")
+    line = await session.get(Line, body.line_id)
+    if not line:
+        raise HTTPException(404, "line not found")
+    if not line.is_enabled:
+        raise HTTPException(400, "线路未启用，无法作为分流出口")
+    if (line.transport or "reality").strip().lower() != "awg":
+        raise HTTPException(400, "首期仅支持 awg 线路作为分流出口")
+
+    existing_rows = (
+        await session.execute(
+            select(DeviceEgress).where(DeviceEgress.device_id == device_id)
+        )
+    ).scalars().all()
+    if any(r.line_id == line.id for r in existing_rows):
+        raise HTTPException(409, "该线路已绑定（或待清理），请先解绑/强制清理")
+    enabled_count = sum(1 for r in existing_rows if r.is_enabled)
+    if enabled_count + 1 >= MAX_DEVICE_EGRESSES:  # +1 = 主出口
+        raise HTTPException(400, f"设备出口数量已达上限 {MAX_DEVICE_EGRESSES}（含主出口）")
+
+    # 线路不能被其他设备占用（含被当作主出口）
+    holder = (
+        await session.execute(
+            select(ClientDevice.id)
+            .where(ClientDevice.line_id == line.id)
+            .where(ClientDevice.id != device_id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if holder is not None:
+        raise HTTPException(409, f"线路已绑定到设备 #{holder}")
+
+    # 出口节点必须互不相同（含主出口，ADR-0004 D7）
+    other_node_ids: set[int] = set()
+    if device.line_id:
+        primary_line = await session.get(Line, device.line_id)
+        if primary_line is not None:
+            other_node_ids.add(primary_line.node_id)
+    for row in existing_rows:
+        if not row.is_enabled:
+            continue
+        bound_line = await session.get(Line, row.line_id)
+        if bound_line is not None:
+            other_node_ids.add(bound_line.node_id)
+    if line.node_id in other_node_ids:
+        raise HTTPException(400, "分流出口节点必须与现有出口不同")
+
+    if not _firmware_supports(device, line):
+        raise HTTPException(
+            400, "设备固件低于该线路要求，请先升级固件后再绑定分流出口"
+        )
+
+    peer = await _awg_peer_for_line(session, line.id)
+    if peer is None or (peer.status or "active") != "active":
+        raise HTTPException(400, "线路缺少可用的 AWG peer，请先在线路上完成 AWG 参数下发")
+
+    egress = DeviceEgress(
+        device_id=device_id,
+        line_id=line.id,
+        role="secondary",
+        label=(body.label or "").strip() or line.name,
+        is_enabled=True,
+        created_by=operator.username,
+    )
+    session.add(egress)
+    await session.flush()
+    rows_out = await _egress_rows_out(session, device, [egress])
+    created_out = next(r for r in rows_out if r.role == "secondary")
+    await _log_op(
+        session,
+        operator.username,
+        "egress_bind",
+        f"device#{device_id}",
+        f"line={line.id} ref={secondary_egress_ref(line.id)}",
+    )
+    await session.commit()
+    return created_out
+
+
+@router.patch(
+    "/client-devices/{device_id}/egresses/{egress_id}",
+    response_model=DeviceEgressOut,
+    dependencies=[Depends(require_action("write_safe"))],
+)
+async def update_device_egress(
+    device_id: int,
+    egress_id: int,
+    body: DeviceEgressPatchIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> DeviceEgressOut:
+    device = await session.get(ClientDevice, device_id)
+    egress = await session.get(DeviceEgress, egress_id)
+    if not device or not egress or egress.device_id != device_id:
+        raise HTTPException(404, "egress not found")
+    if body.label is not None:
+        egress.label = body.label.strip() or None
+    if body.is_enabled is not None:
+        egress.is_enabled = body.is_enabled
+    session.add(egress)
+    await session.flush()
+    rows_out = await _egress_rows_out(session, device, [egress])
+    updated_out = next(r for r in rows_out if r.role == "secondary")
+    await _log_op(
+        session,
+        operator.username,
+        "egress_update",
+        f"device#{device_id}",
+        f"line={egress.line_id} enabled={egress.is_enabled}",
+    )
+    await session.commit()
+    return updated_out
+
+
+@router.delete(
+    "/client-devices/{device_id}/egresses/{egress_id}",
+    dependencies=[Depends(require_action("write_safe"))],
+)
+async def unbind_device_egress(
+    device_id: int,
+    egress_id: int,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """软解绑：保留记录并禁用，等待盒子侧确认隧道已清理（或 orphan）。"""
+    egress = await session.get(DeviceEgress, egress_id)
+    if not egress or egress.device_id != device_id:
+        raise HTTPException(404, "egress not found")
+    line_id = egress.line_id
+    egress.is_enabled = False
+    session.add(egress)
+    await _log_op(
+        session,
+        operator.username,
+        "egress_unbind",
+        f"device#{device_id}",
+        f"line={line_id} ref={secondary_egress_ref(line_id)}",
+    )
+    await session.commit()
+    return {
+        "ok": True,
+        "pending_cleanup": True,
+        "platform_ref": secondary_egress_ref(line_id),
+        "message": (
+            "已停止下发该分流出口；若盒子端仍有策略引用，隧道会保留并标记 orphan，"
+            "清理策略后可执行强制清理。"
+        ),
+    }
+
+
+@router.post(
+    "/client-devices/{device_id}/egresses/{egress_id}/force-clean",
+    dependencies=[Depends(require_action("write_safe"))],
+)
+async def force_clean_device_egress(
+    device_id: int,
+    egress_id: int,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """强制清理：删除平台记录，释放线路占用（需确认盒子端策略已解除）。"""
+    egress = await session.get(DeviceEgress, egress_id)
+    if not egress or egress.device_id != device_id:
+        raise HTTPException(404, "egress not found")
+    if egress.is_enabled:
+        raise HTTPException(400, "请先解绑再强制清理")
+    line_id = egress.line_id
+    await session.delete(egress)
+    await _log_op(
+        session,
+        operator.username,
+        "egress_force_clean",
+        f"device#{device_id}",
+        f"line={line_id} ref={secondary_egress_ref(line_id)}",
+    )
+    await session.commit()
+    return {"ok": True, "line_id": line_id}
 
 
 @router.get("/client-devices/{device_id}", response_model=ClientDeviceDetailOut)
