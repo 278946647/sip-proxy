@@ -2993,7 +2993,7 @@ async def _egress_rows_out(
                 country=primary.country,
                 transport=primary.transport,
                 bandwidth_mbps=primary.bandwidth_mbps,
-                created_by=primary.created_by,
+                created_by="system",
                 created_at=primary.created_at,
             )
         )
@@ -3068,6 +3068,8 @@ async def bind_device_egress(
             select(DeviceEgress).where(DeviceEgress.device_id == device_id)
         )
     ).scalars().all()
+    if line.id == device.line_id:
+        raise HTTPException(409, "该线路已是设备主出口，无需重复绑定")
     if any(r.line_id == line.id for r in existing_rows):
         raise HTTPException(409, "该线路已绑定（或待清理），请先解绑/强制清理")
     enabled_count = sum(1 for r in existing_rows if r.is_enabled)
