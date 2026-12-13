@@ -452,6 +452,19 @@ class UserBatchIn(BaseModel):
     ids: list[int] = Field(default_factory=list)
 
 
+class AlertQuietHoursIn(BaseModel):
+    enabled: bool = False
+    start: str = Field(default="22:00", max_length=5)
+    end: str = Field(default="08:00", max_length=5)
+
+
+class AlertFilterIn(BaseModel):
+    min_level: str = Field(default="info", pattern="^(info|warn|critical)$")
+    types_allow: list[str] = Field(default_factory=list)
+    types_deny: list[str] = Field(default_factory=list)
+    quiet_hours: AlertQuietHoursIn = Field(default_factory=AlertQuietHoursIn)
+
+
 class EmailSettingsIn(BaseModel):
     host: str = Field(min_length=1)
     port: int = Field(default=587, ge=1, le=65535)
@@ -460,6 +473,7 @@ class EmailSettingsIn(BaseModel):
     mail_from: str = Field(min_length=1)
     mail_to: str = Field(min_length=1)
     starttls: bool = False
+    alert_filter: AlertFilterIn | None = None
 
 
 class SecuritySettingsIn(BaseModel):

@@ -24,6 +24,7 @@ from .db import get_session
 from .email_settings import (
     _dict_to_config,
     load_smtp_settings,
+    normalize_alert_filter,
     save_smtp_settings,
     smtp_to_public,
 )
@@ -1941,6 +1942,11 @@ async def put_email_settings(
     operator: PlatformUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     existing = await load_smtp_settings(session) or {}
+    raw_filter = (
+        body.alert_filter.model_dump()
+        if body.alert_filter is not None
+        else (existing.get("alert_filter") or existing.get("alertFilter"))
+    )
     stored = {
         "host": body.host.strip(),
         "port": body.port,
@@ -1949,6 +1955,7 @@ async def put_email_settings(
         "mail_from": body.mail_from.strip(),
         "mail_to": body.mail_to.strip(),
         "starttls": body.starttls,
+        "alert_filter": normalize_alert_filter(raw_filter),
     }
     await save_smtp_settings(session, stored)
     await _log_op(session, operator.username, "update_email_settings", "smtp")

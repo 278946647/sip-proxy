@@ -27,7 +27,7 @@ from .email_settings import load_smtp_settings
 from .oplog import reset_request_ip, set_request_ip
 from .platform_secrets import ensure_platform_secrets, get_bootstrap_tokens
 from .db import async_session_factory, engine, get_session
-from .alerts import send_email
+from .alerts import notify_alert
 from .migrate import migrate_sqlite
 from .models import AwgPeer, Base, ConfigBundle, Line, Node, NodeToken, PlatformUser, SocksProfile
 from .node_config import build_node_payload, payload_version
@@ -302,9 +302,11 @@ async def ack_config(
     node = await _auth_node(session, authorization)
     if body.status == "failed":
         msg = body.message or f"config {body.version} apply failed"
-        send_email(
+        notify_alert(
             subject=f"[GFC] Config apply failed on node {node.name}({node.id})",
             body=msg,
+            level="critical",
+            alert_type="config_apply_failed",
         )
         await emit_alert(
             session,

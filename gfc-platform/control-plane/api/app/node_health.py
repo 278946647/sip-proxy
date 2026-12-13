@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .alerts import notify_alert, send_email
+from .alerts import notify_alert
 from .models import AlertEvent, Node, NodeHealthSample
 from .node_health_settings import load_health_thresholds
 from .node_traffic import (
@@ -195,6 +195,8 @@ async def _check_resource_alerts(
             notify_alert(
                 subject=f"[GFC] Node {level}: {node.name} {label} {value:.0f}%",
                 body=msg,
+                level=level,
+                alert_type=alert_type,
             )
 
 
@@ -229,7 +231,7 @@ async def _check_traffic_quota_alerts(session: AsyncSession, node: Node) -> None
         message=msg,
     )
     if created:
-        notify_alert(subject=subject, body=msg)
+        notify_alert(subject=subject, body=msg, level=level, alert_type=alert_type)
 
 
 async def emit_alert(
@@ -312,7 +314,12 @@ async def process_heartbeat_metrics(
             message=msg,
         )
         if created:
-            send_email(subject=f"[GFC] Service down on {node.name}: {svc}", body=msg)
+            notify_alert(
+                subject=f"[GFC] Service down on {node.name}: {svc}",
+                body=msg,
+                level="critical",
+                alert_type=alert_type,
+            )
 
     if metrics.get("control_plane_reachable") is False:
         await emit_alert(

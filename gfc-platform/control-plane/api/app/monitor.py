@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .alerts import send_email
+from .alerts import notify_alert
 from .db import async_session_factory
 from .models import ClientDevice, Line, Node, SocksProfile
 from .node_health import emit_alert
@@ -52,9 +52,11 @@ async def check_nodes_offline(
                 message=msg,
             )
             if created:
-                send_email(
+                notify_alert(
                     subject=f"[GFC] Node offline: {node.name}",
                     body=msg,
+                    level="critical",
+                    alert_type="node_offline",
                 )
 
 
@@ -96,7 +98,12 @@ async def check_clients_offline(
             message=msg,
         )
         if created:
-            send_email(subject=f"[GFC] Client offline: {device.name}", body=msg)
+            notify_alert(
+                subject=f"[GFC] Client offline: {device.name}",
+                body=msg,
+                level="critical",
+                alert_type="client_offline",
+            )
 
 
 async def check_tunnel_health(
@@ -149,7 +156,12 @@ async def check_tunnel_health(
             message=msg,
         )
         if created:
-            send_email(subject=f"[GFC] Tunnel {label}: {device.name}", body=msg)
+            notify_alert(
+                subject=f"[GFC] Tunnel {label}: {device.name}",
+                body=msg,
+                level=level,
+                alert_type=alert_type,
+            )
 
 
 async def probe_all_socks(session: AsyncSession) -> None:
@@ -176,9 +188,11 @@ async def probe_all_socks(session: AsyncSession) -> None:
                 alert_type=f"socks_down_{sp.id}",
                 message=msg,
             )
-            send_email(
+            notify_alert(
                 subject=f"[GFC] SOCKS offline: {sp.name}",
                 body=msg,
+                level="warn",
+                alert_type=f"socks_down_{sp.id}",
             )
 
 

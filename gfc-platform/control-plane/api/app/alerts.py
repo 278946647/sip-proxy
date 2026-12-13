@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import smtplib
 from email.message import EmailMessage
 
-from .email_settings import SmtpConfig, get_smtp_config
+from .email_settings import SmtpConfig, alert_email_allowed, get_smtp_config
+
+logger = logging.getLogger(__name__)
 
 
 def send_email(subject: str, body: str, *, cfg: SmtpConfig | None = None) -> None:
@@ -38,8 +41,16 @@ def send_feishu(text: str, *, webhook_url: str | None = None) -> None:
     _ = (text, webhook_url)
 
 
-def notify_alert(subject: str, body: str) -> None:
-    """Deliver operational alert via configured channels."""
+def notify_alert(
+    subject: str,
+    body: str,
+    *,
+    level: str = "info",
+    alert_type: str = "",
+) -> None:
+    """Deliver operational alert via configured channels, honouring the alert filter."""
+    if not alert_email_allowed(alert_type=alert_type, level=level):
+        logger.info("alert notification suppressed (type=%s level=%s)", alert_type, level)
+        return
     send_email(subject=subject, body=body)
     send_feishu(f"{subject}\n{body}")
-
