@@ -42,17 +42,8 @@ type MenuNode = {
 /** 菜单树：顶级业务保持扁平，低频管理类收进手风琴分组。 */
 const menuTree: MenuNode[] = [
   { key: "/", label: "仪表盘", icon: <DashboardOutlined />, perm: "dashboard" },
-  {
-    key: "client",
-    label: "客户端",
-    icon: <MobileOutlined />,
-    perm: "",
-    children: [
-      { key: "/client-devices", label: "客户端管理", icon: <MobileOutlined />, perm: "client-devices" },
-      { key: "/device-groups", label: "设备分组", icon: <GroupOutlined />, perm: "device-groups" },
-    ],
-  },
   { key: "/nodes", label: "转发节点", icon: <ClusterOutlined />, perm: "nodes" },
+  { key: "/client-devices", label: "客户端管理", icon: <MobileOutlined />, perm: "client-devices" },
   { key: "/lines", label: "代理线路", icon: <GlobalOutlined />, perm: "lines" },
   { key: "/traffic", label: "节点流量", icon: <LineChartOutlined />, perm: "traffic" },
   { key: "/proxies", label: "代理配置", icon: <CloudServerOutlined />, perm: "proxies" },
@@ -64,6 +55,7 @@ const menuTree: MenuNode[] = [
     perm: "",
     children: [
       { key: "/alerts", label: "告警中心", icon: <BellOutlined />, perm: "alerts" },
+      { key: "/device-groups", label: "设备分组", icon: <GroupOutlined />, perm: "device-groups" },
       { key: "/users", label: "用户管理", icon: <UserOutlined />, perm: "users" },
       { key: "/logs", label: "操作日志", icon: <FileTextOutlined />, perm: "logs" },
     ],
