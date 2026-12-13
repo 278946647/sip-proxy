@@ -459,6 +459,9 @@ class AlertEvent(Base):
     line_id: Mapped[int | None] = mapped_column(
         ForeignKey("lines.id", ondelete="SET NULL"), nullable=True
     )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("client_devices.id", ondelete="SET NULL"), nullable=True
+    )
     level: Mapped[str] = mapped_column(String(16))
     type: Mapped[str] = mapped_column(String(64))
     message: Mapped[str] = mapped_column(String(512))

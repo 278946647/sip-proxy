@@ -35,6 +35,7 @@ from .platform_secrets import (
 )
 from .client_config import encode_platform_bootstrap_code, line_code_fingerprint, refresh_line_code
 from .artifacts import queue_device_upgrade
+from .tunnel_health import evaluate_tunnel
 from .models import (
     AlertEvent,
     AwgPeer,
@@ -264,41 +265,7 @@ async def _awg_peer_for_line(
 
 def _line_health_status(line: Line, node: Node | None) -> str:
     """Display-only health; never used to change transport."""
-    if (getattr(line, "transport", None) or "reality") != "awg":
-        return "unknown"
-    if not node or not node.last_metrics_json:
-        return "unknown"
-    try:
-        metrics = json.loads(node.last_metrics_json)
-    except (json.JSONDecodeError, TypeError):
-        return "unknown"
-    awg = metrics.get("awg") if isinstance(metrics, dict) else None
-    if not isinstance(awg, dict):
-        return "unknown"
-    peers = awg.get("peers")
-    if not isinstance(peers, list) or not peers:
-        return "unknown"
-    inner = (getattr(line, "awg_inner_ip", None) or "").strip()
-    target = next(
-        (p for p in peers if isinstance(p, dict) and p.get("innerIp") == inner),
-        None,
-    )
-    if target is None:
-        return "unknown"
-    if target.get("ifaceUp") is False:
-        return "critical"
-    age = target.get("handshakeAgeSec")
-    try:
-        age_value = int(age)
-    except (TypeError, ValueError):
-        return "unknown"
-    if age_value <= 0:
-        return "critical"
-    if age_value > 600:
-        return "critical"
-    if age_value > 180:
-        return "degraded"
-    return "healthy"
+    return evaluate_tunnel(line, node, line.client_device).status
 
 
 def _transport_snapshot(line: Line) -> dict[str, Any]:
@@ -1412,10 +1379,16 @@ async def reapply_awg(
 async def line_health(
     line_id: int, session: AsyncSession = Depends(get_session)
 ) -> LineHealthOut:
-    line = await session.get(Line, line_id)
+    line = (
+        await session.execute(
+            select(Line)
+            .where(Line.id == line_id)
+            .options(selectinload(Line.node), selectinload(Line.client_device))
+        )
+    ).scalars().first()
     if not line:
         raise HTTPException(404, "line not found")
-    node = await session.get(Node, line.node_id)
+    node = line.node
     metrics: dict[str, Any] = {}
     if node and node.last_metrics_json:
         parsed = parse_json_field(node.last_metrics_json)
@@ -1678,6 +1651,7 @@ async def list_alerts(
                 id=int(a["id"]),
                 node_id=a.get("node_id"),
                 line_id=a.get("line_id"),
+                device_id=a.get("device_id"),
                 level=a["level"],
                 type=a["type"],
                 message=a["message"],
@@ -1693,6 +1667,7 @@ async def list_alerts(
             id=a.id,
             node_id=a.node_id,
             line_id=a.line_id,
+            device_id=a.device_id,
             level=a.level,
             type=a.type,
             message=a.message,
@@ -2567,6 +2542,13 @@ def _derive_client_device_states(
         except json.JSONDecodeError:
             pass
 
+    # 隧道连通性：客户端与节点都在线时，再用两端上报的握手/接口状态判定。
+    tunnel = evaluate_tunnel(line, node, device)
+    if tunnel.status == "critical":
+        return management_state, "degraded", "tunnel_down", True
+    if tunnel.status == "degraded":
+        return management_state, "degraded", "tunnel_degraded", True
+
     return management_state, "active", None, True
 
 
@@ -2905,6 +2887,7 @@ async def get_client_device(
             metrics = None
 
     line = device.line
+    tunnel = evaluate_tunnel(line, line.node if line else None, device)
     ssh_url = None
     web_url = None
     flash_url = None
@@ -2921,6 +2904,9 @@ async def get_client_device(
         line_country=line.country if line else None,
         line_transport=line.transport if line else None,
         node_name=line.node.name if line and line.node else None,
+        tunnel_state=tunnel.status,
+        tunnel_detail=tunnel.detail,
+        tunnel_handshake_age_sec=tunnel.handshake_age_sec,
         egress_drift_since=device.egress_drift_since,
         ssh_connect_url=ssh_url,
         web_remote_url=web_url,

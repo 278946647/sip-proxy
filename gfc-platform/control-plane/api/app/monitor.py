@@ -5,17 +5,27 @@ import logging
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from .alerts import send_email
 from .db import async_session_factory
-from .models import Node, SocksProfile
+from .models import ClientDevice, Line, Node, SocksProfile
 from .node_health import emit_alert
 from .node_online import node_is_online
 from .settings import settings
 from .socks_probe import probe_socks, socks_profile_fields
-from .timeutil import ensure_utc
+from .timeutil import ensure_utc, seconds_ago
+from .tunnel_health import evaluate_tunnel
 
 logger = logging.getLogger(__name__)
+
+# 隧道故障需连续确认的采集轮次（monitor 默认 60s/轮，约 3 分钟）才告警，过滤抖动。
+CLIENT_TUNNEL_CONFIRM_TICKS = 3
+
+
+def _client_online(device: ClientDevice) -> bool:
+    ago = seconds_ago(device.last_seen_at)
+    return ago is not None and ago <= settings.client_offline_threshold_seconds
 
 
 async def check_nodes_offline(
@@ -46,6 +56,100 @@ async def check_nodes_offline(
                     subject=f"[GFC] Node offline: {node.name}",
                     body=msg,
                 )
+
+
+async def check_clients_offline(
+    session: AsyncSession,
+    online_state: dict[int, bool],
+) -> None:
+    """客户端心跳丢失告警（仅针对已绑线且线路启用的设备）。"""
+    devices = (
+        await session.execute(
+            select(ClientDevice)
+            .where(ClientDevice.is_active.is_(True))
+            .where(ClientDevice.line_id.is_not(None))
+            .options(selectinload(ClientDevice.line))
+        )
+    ).scalars().all()
+    for device in devices:
+        line = device.line
+        if line is None or not line.is_enabled:
+            online_state.pop(device.id, None)
+            continue
+
+        online = _client_online(device)
+        prev = online_state.get(device.id)
+        online_state[device.id] = online
+        if prev is None or not prev or online:
+            continue
+
+        seen = ensure_utc(device.last_seen_at)
+        last = seen.isoformat() if seen else "never"
+        msg = f"设备 {device.name}(#{device.id}) 离线 — 最后心跳 {last}"
+        created = await emit_alert(
+            session,
+            node_id=line.node_id,
+            line_id=line.id,
+            device_id=device.id,
+            level="critical",
+            alert_type="client_offline",
+            message=msg,
+        )
+        if created:
+            send_email(subject=f"[GFC] Client offline: {device.name}", body=msg)
+
+
+async def check_tunnel_health(
+    session: AsyncSession,
+    streaks: dict[int, int],
+) -> None:
+    """客户端 ↔ 转发节点隧道连通告警，连续 N 轮异常才推送。"""
+    devices = (
+        await session.execute(
+            select(ClientDevice)
+            .where(ClientDevice.is_active.is_(True))
+            .where(ClientDevice.line_id.is_not(None))
+            .options(selectinload(ClientDevice.line).selectinload(Line.node))
+        )
+    ).scalars().all()
+    for device in devices:
+        line = device.line
+        node = line.node if line is not None else None
+        if (
+            line is None
+            or not line.is_enabled
+            or node is None
+            or not _client_online(device)
+            or not node_is_online(node)
+        ):
+            streaks.pop(device.id, None)
+            continue
+
+        tunnel = evaluate_tunnel(line, node, device)
+        if tunnel.status not in ("critical", "degraded"):
+            streaks.pop(device.id, None)
+            continue
+
+        streak = streaks.get(device.id, 0) + 1
+        streaks[device.id] = streak
+        if streak < CLIENT_TUNNEL_CONFIRM_TICKS:
+            continue
+
+        alert_type = "tunnel_down" if tunnel.status == "critical" else "tunnel_degraded"
+        level = "critical" if tunnel.status == "critical" else "warn"
+        label = "不通" if tunnel.status == "critical" else "异常"
+        msg = f"设备 {device.name}(#{device.id}) 到节点 {node.name} 隧道{label}：{tunnel.detail}"
+        created = await emit_alert(
+            session,
+            node_id=line.node_id,
+            line_id=line.id,
+            device_id=device.id,
+            level=level,
+            alert_type=alert_type,
+            message=msg,
+        )
+        if created:
+            send_email(subject=f"[GFC] Tunnel {label}: {device.name}", body=msg)
 
 
 async def probe_all_socks(session: AsyncSession) -> None:
@@ -80,12 +184,16 @@ async def probe_all_socks(session: AsyncSession) -> None:
 
 async def monitor_loop(stop: asyncio.Event) -> None:
     online_state: dict[int, bool] = {}
+    client_online_state: dict[int, bool] = {}
+    tunnel_streaks: dict[int, int] = {}
     interval = max(15, settings.monitor_interval_seconds)
     logger.info("monitor loop started (interval=%ss)", interval)
     while not stop.is_set():
         try:
             async with async_session_factory() as session:
                 await check_nodes_offline(session, online_state)
+                await check_clients_offline(session, client_online_state)
+                await check_tunnel_health(session, tunnel_streaks)
                 await probe_all_socks(session)
                 await session.commit()
         except Exception:

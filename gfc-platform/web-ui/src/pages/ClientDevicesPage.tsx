@@ -108,6 +108,17 @@ function managementTag(state: ClientDeviceListItem["managementState"]) {
   );
 }
 
+const SERVICE_REASON_HINT: Record<string, string> = {
+  line_disabled: "线路已禁用",
+  line_deleted: "线路已删除",
+  line_unbound: "未绑线",
+  awaiting_line: "托管·待分配",
+  node_offline: "节点离线",
+  agent_not_active: "Agent 未就绪",
+  tunnel_down: "客户端到转发节点隧道不通",
+  tunnel_degraded: "客户端到转发节点隧道异常",
+};
+
 function serviceTag(item: ClientDeviceListItem) {
   if (item.serviceReason === "awaiting_line") {
     return <Tag color="blue">托管·待分配</Tag>;
@@ -120,7 +131,12 @@ function serviceTag(item: ClientDeviceListItem) {
     unknown: { color: "default", label: "—" },
   };
   const meta = map[item.serviceState] ?? map.unknown;
-  return <Tag color={meta.color}>{meta.label}</Tag>;
+  const hint = item.serviceReason ? SERVICE_REASON_HINT[item.serviceReason] : undefined;
+  return (
+    <Tag color={meta.color} title={hint}>
+      {meta.label}
+    </Tag>
+  );
 }
 
 function matchesTab(item: ClientDeviceListItem, tab: DeviceTab) {

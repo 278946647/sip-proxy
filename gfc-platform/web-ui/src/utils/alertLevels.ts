@@ -38,7 +38,12 @@ function matchesMenu(menuKey: string, type: string): boolean {
         type === "traffic_quota_warn_85"
       );
     case "client-devices":
-      return type === "client_egress_drift";
+      return (
+        type === "client_egress_drift" ||
+        type === "client_offline" ||
+        type === "tunnel_down" ||
+        type === "tunnel_degraded"
+      );
     case "proxies":
       return type.startsWith("socks_down_");
     default:

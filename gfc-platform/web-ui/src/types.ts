@@ -115,6 +115,10 @@ export type ClientDeviceDetail = ClientDeviceListItem & {
   lineCountry: string | null;
   lineTransport: string | null;
   nodeName: string | null;
+  /** 客户端 ↔ 转发节点隧道连通判定 */
+  tunnelState: "healthy" | "degraded" | "critical" | "unknown";
+  tunnelDetail: string | null;
+  tunnelHandshakeAgeSec: number | null;
   /** 期望出口与实际策略路由不一致的起始时间 */
   egressDriftSince: string | null;
   egress: DeviceEgress | null;
@@ -452,6 +456,9 @@ export function mapClientDeviceDetail(raw: Record<string, unknown>): ClientDevic
     lineCountry: (raw.line_country as string | null) ?? null,
     lineTransport: (raw.line_transport as string | null) ?? null,
     nodeName: (raw.node_name as string | null) ?? null,
+    tunnelState: (raw.tunnel_state as ClientDeviceDetail["tunnelState"]) || "unknown",
+    tunnelDetail: (raw.tunnel_detail as string | null) ?? null,
+    tunnelHandshakeAgeSec: (raw.tunnel_handshake_age_sec as number | null) ?? null,
     egressDriftSince: (raw.egress_drift_since as string | null) ?? null,
     egress: normalizeDeviceEgress(rawMetrics?.egress),
     sshConnectUrl: (raw.ssh_connect_url as string | null) ?? null,
@@ -559,7 +566,14 @@ export function mapDashboard(raw: Record<string, unknown>): Dashboard {
 
 export function alertCategory(type: string): "socks" | "node" | "client" | "other" {
   if (type.startsWith("socks_down_")) return "socks";
-  if (type === "client_egress_drift") return "client";
+  if (
+    type === "client_egress_drift" ||
+    type === "client_offline" ||
+    type === "tunnel_down" ||
+    type === "tunnel_degraded"
+  ) {
+    return "client";
+  }
   if (
     type.startsWith("service_down_") ||
     type === "node_offline" ||
@@ -576,6 +590,9 @@ export function alertTypeLabel(type: string): string {
   if (type.startsWith("service_down_")) return `服务 ${type.replace("service_down_", "")}`;
   if (type === "node_offline") return "节点离线";
   if (type === "client_egress_drift") return "出口漂移";
+  if (type === "client_offline") return "客户端离线";
+  if (type === "tunnel_down") return "隧道不通";
+  if (type === "tunnel_degraded") return "隧道异常";
   if (type === "config_apply_failed") return "配置失败";
   if (type.startsWith("traffic_quota_")) return "流量配额";
   return type;

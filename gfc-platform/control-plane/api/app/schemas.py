@@ -675,6 +675,10 @@ class ClientDeviceDetailOut(ClientDeviceListItem):
     line_country: str | None = None
     line_transport: str | None = None
     node_name: str | None = None
+    # 客户端 ↔ 转发节点隧道连通判定（healthy/degraded/critical/unknown）
+    tunnel_state: str = "unknown"
+    tunnel_detail: str | None = None
+    tunnel_handshake_age_sec: int | None = None
     # 出口漂移起始时间（期望出口与实际策略路由不一致时记录）
     egress_drift_since: dt.datetime | None = None
     ssh_connect_url: str | None = None

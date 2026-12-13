@@ -43,6 +43,7 @@ const OPTIONAL_COLUMNS = [
   { key: "country", label: "国家" },
   { key: "bandwidthMbps", label: "带宽" },
   { key: "transport", label: "传输" },
+  { key: "tunnelState", label: "隧道" },
   { key: "clientDeviceName", label: "客户端" },
   { key: "labels", label: "标签" },
   { key: "remark", label: "备注" },
@@ -50,7 +51,7 @@ const OPTIONAL_COLUMNS = [
   { key: "createdAt", label: "创建时间" },
 ] as const;
 
-const DEFAULT_VISIBLE_COLUMNS = ["lineType", "nodeName", "clientDeviceName", "labels", "isEnabled"];
+const DEFAULT_VISIBLE_COLUMNS = ["lineType", "nodeName", "transport", "tunnelState", "clientDeviceName", "labels", "isEnabled"];
 
 function loadVisibleColumns(): string[] {
   try {
@@ -69,6 +70,14 @@ function loadVisibleColumns(): string[] {
 const LINE_TYPE_META: Record<string, { label: string; color: string; hint: string }> = {
   client: { label: "盒子线路", color: "blue", hint: "GFC 盒子通过线路码激活接入" },
   forward: { label: "骨干源 IP", color: "orange", hint: "VyOS/骨干按源 IP 段匹配接入" },
+};
+
+// 隧道健康：后端按节点侧 AWG 握手 / 客户端 egress 上报综合判定。
+const TUNNEL_STATE_META: Record<string, { label: string; color: string }> = {
+  healthy: { label: "隧道正常", color: "green" },
+  degraded: { label: "隧道异常", color: "orange" },
+  critical: { label: "隧道不通", color: "red" },
+  unknown: { label: "—", color: "default" },
 };
 
 export function LinesPage() {
@@ -329,6 +338,16 @@ export function LinesPage() {
                 ) : null}
               </Space>
             ),
+          },
+          {
+            key: "tunnelState",
+            title: "隧道",
+            dataIndex: "healthStatus",
+            width: 110,
+            render: (v: string) => {
+              const meta = TUNNEL_STATE_META[v] ?? TUNNEL_STATE_META.unknown;
+              return <Tag color={meta.color}>{meta.label}</Tag>;
+            },
           },
           {
             key: "clientDeviceName",

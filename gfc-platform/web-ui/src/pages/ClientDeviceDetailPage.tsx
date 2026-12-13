@@ -49,6 +49,8 @@ const SERVICE_REASON_LABEL: Record<string, string> = {
   awaiting_line: "托管·待分配",
   node_offline: "节点离线",
   agent_not_active: "Agent 未就绪",
+  tunnel_down: "隧道不通",
+  tunnel_degraded: "隧道异常",
 };
 
 const PROXY_MODE_LABEL: Record<DeviceProxyMode, string> = {
@@ -525,6 +527,22 @@ export function ClientDeviceDetailPage() {
                   ) : (
                     <Tag color="green">已启用</Tag>
                   )}
+                </Descriptions.Item>
+                <Descriptions.Item label="隧道">
+                  {device.tunnelState === "healthy" ? (
+                    <Tag color="green">隧道正常</Tag>
+                  ) : device.tunnelState === "degraded" ? (
+                    <Tag color="orange">隧道异常</Tag>
+                  ) : device.tunnelState === "critical" ? (
+                    <Tag color="red">隧道不通</Tag>
+                  ) : (
+                    <Tag>未上报</Tag>
+                  )}
+                  {device.tunnelDetail ? (
+                    <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+                      {device.tunnelDetail}
+                    </Typography.Text>
+                  ) : null}
                 </Descriptions.Item>
               </Descriptions>
             ) : (

@@ -237,6 +237,7 @@ async def emit_alert(
     *,
     node_id: int | None = None,
     line_id: int | None = None,
+    device_id: int | None = None,
     level: str,
     alert_type: str,
     message: str,
@@ -253,6 +254,8 @@ async def emit_alert(
         stmt = stmt.where(AlertEvent.node_id == node_id)
     if line_id is not None:
         stmt = stmt.where(AlertEvent.line_id == line_id)
+    if device_id is not None:
+        stmt = stmt.where(AlertEvent.device_id == device_id)
     existing = (await session.execute(stmt)).scalar_one_or_none()
     if existing is not None:
         return False
@@ -261,6 +264,7 @@ async def emit_alert(
         AlertEvent(
             node_id=node_id,
             line_id=line_id,
+            device_id=device_id,
             level=level,
             type=alert_type,
             message=message[:512],

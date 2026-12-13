@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .models import ClientDevice, Node, SocksProfile
+from .models import ClientDevice, Line, Node, SocksProfile
 from .node_health_settings import load_health_thresholds
 from .node_online import node_is_online
 from .node_traffic import (
@@ -18,6 +18,7 @@ from .node_traffic import (
 from .settings import settings
 from .socks_parse import format_socks_address
 from .timeutil import ensure_utc, seconds_ago, utc_now
+from .tunnel_health import evaluate_tunnel
 
 # 出口漂移需持续该时长才告警，过滤切换 awg/vless 时的短暂抖动。
 EGRESS_DRIFT_ALERT_SECONDS = 120
@@ -248,17 +249,66 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
         await session.execute(
             select(ClientDevice)
             .where(ClientDevice.is_active.is_(True))
-            .options(selectinload(ClientDevice.line))
+            .options(selectinload(ClientDevice.line).selectinload(Line.node))
         )
     ).scalars().all()
     for device in devices:
+        line = device.line
+        # 客户端离线 / 隧道不通：仅对「已绑线且线路启用」的设备判定，
+        # 未绑线或被主动关停的设备不产生业务级告警。
+        if device.line_id is not None and line is not None and line.is_enabled:
+            seen_ago = seconds_ago(device.last_seen_at)
+            online = (
+                seen_ago is not None
+                and seen_ago <= settings.client_offline_threshold_seconds
+            )
+            if not online:
+                seen = ensure_utc(device.last_seen_at)
+                last = seen.isoformat() if seen else "never"
+                out.append(
+                    {
+                        "id": _alert_id("client_offline", device_id=device.id),
+                        "node_id": line.node_id,
+                        "line_id": line.id,
+                        "device_id": device.id,
+                        "level": "critical",
+                        "type": "client_offline",
+                        "message": f"设备 {device.name}(#{device.id}) 离线 — 最后心跳 {last}",
+                        "created_at": now,
+                    }
+                )
+            elif line.node is not None and node_is_online(line.node):
+                tunnel = evaluate_tunnel(line, line.node, device)
+                if tunnel.status in ("critical", "degraded"):
+                    alert_type = (
+                        "tunnel_down" if tunnel.status == "critical" else "tunnel_degraded"
+                    )
+                    out.append(
+                        {
+                            "id": _alert_id(
+                                alert_type, line.node_id, line.id, device.id
+                            ),
+                            "node_id": line.node_id,
+                            "line_id": line.id,
+                            "device_id": device.id,
+                            "level": "critical" if tunnel.status == "critical" else "warn",
+                            "type": alert_type,
+                            "message": (
+                                f"设备 {device.name}(#{device.id}) 到节点 "
+                                f"{line.node.name} 隧道"
+                                f"{'不通' if tunnel.status == 'critical' else '异常'}："
+                                f"{tunnel.detail}"
+                            ),
+                            "created_at": now,
+                        }
+                    )
+
         if device.egress_drift_since is None:
             continue
         seen_ago = seconds_ago(device.last_seen_at)
         if seen_ago is None or seen_ago > settings.client_offline_threshold_seconds:
             # 离线设备不产生漂移告警（离线已有独立状态）
             continue
-        line = device.line
         if line is None or not line.is_enabled or line.transport != "awg":
             # 仅 AWG 出口线路存在期望/实际出口的概念
             continue

@@ -82,6 +82,7 @@ def _migrate_sync(sync_conn: Connection) -> None:
     }
     alert_cols = {
         "line_id": "ALTER TABLE alert_events ADD COLUMN line_id INTEGER",
+        "device_id": "ALTER TABLE alert_events ADD COLUMN device_id INTEGER",
     }
     user_cols = {
         "password_hash": "ALTER TABLE platform_users ADD COLUMN password_hash VARCHAR(255)",
