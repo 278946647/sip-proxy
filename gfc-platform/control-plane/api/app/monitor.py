@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from .alert_handling import prune_resolved
 from .alerts import notify_alert
 from .db import async_session_factory
 from .models import ClientDevice, Line, Node, SocksProfile
@@ -209,6 +210,7 @@ async def monitor_loop(stop: asyncio.Event) -> None:
                 await check_clients_offline(session, client_online_state)
                 await check_tunnel_health(session, tunnel_streaks)
                 await probe_all_socks(session)
+                await prune_resolved(session)
                 await session.commit()
         except Exception:
             logger.exception("monitor tick failed")

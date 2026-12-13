@@ -9,6 +9,11 @@ export function isTopBannerCritical(type: string): boolean {
 const NODE_RESOURCE_CRITICAL = /^node_(cpu|mem|disk|inode)_critical$/;
 const NODE_RESOURCE_WARN = /^node_(cpu|mem|disk|inode)_warn$/;
 
+/** 已确认/挂起/延后的告警不再计入顶部条与菜单/铃铛提示。 */
+export function isAlertHandled(a: AlertEvent): boolean {
+  return a.handling != null;
+}
+
 /** 某个菜单下的 critical / warn 告警数量（用于菜单红/黄点提示）。 */
 export function menuAlertCounts(
   menuKey: string,
@@ -17,6 +22,7 @@ export function menuAlertCounts(
   let critical = 0;
   let warn = 0;
   for (const a of alerts) {
+    if (isAlertHandled(a)) continue;
     const hit = matchesMenu(menuKey, a.type);
     if (!hit) continue;
     if (a.level === "critical") critical++;

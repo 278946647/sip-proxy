@@ -470,6 +470,33 @@ class AlertEvent(Base):
     )
 
 
+class AlertHandling(Base):
+    """告警处理状态：确认 / 挂起 / 延后。按 dedup_key 关联实时告警。"""
+
+    __tablename__ = "alert_handlings"
+    __table_args__ = (UniqueConstraint("dedup_key", name="uq_alert_handling_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dedup_key: Mapped[str] = mapped_column(String(191), index=True)
+    alert_type: Mapped[str] = mapped_column(String(64))
+    node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    line_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # ack | snoozed | deferred
+    status: Mapped[str] = mapped_column(String(16))
+    handled_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
+    )
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)
+    )
+    # None 且 status != ack 表示挂起不自动解除（需手动恢复）
+    expires_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class FlowStat(Base):
     __tablename__ = "flow_stats"
 

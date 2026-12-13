@@ -18,6 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .active_alerts import compute_active_alerts
+from .alert_handling import (
+    alert_dedup_key,
+    handling_public,
+    load_handlings,
+    set_handling,
+)
 from .alerts import send_test_email
 from .auth_deps import get_current_user, require_action, require_admin
 from .db import get_session
@@ -101,6 +107,7 @@ from .node_config import build_node_payload
 from .node_health_settings import load_health_thresholds, save_health_thresholds
 from .node_traffic import build_node_traffic_overview, ensure_billing_defaults
 from .schemas import (
+    AlertHandleIn,
     AlertOut,
     DashboardOut,
     FlowStatOut,
@@ -1645,21 +1652,28 @@ async def list_alerts(
     active_only: bool = Query(True, description="Only current faults (default)"),
 ) -> list[AlertOut]:
     if active_only:
-        rows = await compute_active_alerts(session)
-        rows = rows[:limit]
-        return [
-            AlertOut(
-                id=int(a["id"]),
-                node_id=a.get("node_id"),
-                line_id=a.get("line_id"),
-                device_id=a.get("device_id"),
-                level=a["level"],
-                type=a["type"],
-                message=a["message"],
-                created_at=a["created_at"],
+        all_rows = await compute_active_alerts(session)
+        handlings = await load_handlings(session)
+        out: list[AlertOut] = []
+        for a in all_rows[:limit]:
+            key = alert_dedup_key(
+                str(a["type"]), a.get("node_id"), a.get("line_id"), a.get("device_id")
             )
-            for a in rows
-        ]
+            out.append(
+                AlertOut(
+                    id=int(a["id"]),
+                    node_id=a.get("node_id"),
+                    line_id=a.get("line_id"),
+                    device_id=a.get("device_id"),
+                    level=a["level"],
+                    type=a["type"],
+                    message=a["message"],
+                    created_at=a["created_at"],
+                    dedup_key=key,
+                    handling=handling_public(handlings.get(key)),
+                )
+            )
+        return out
     hist = (
         await session.execute(select(AlertEvent).order_by(AlertEvent.id.desc()).limit(limit))
     ).scalars().all()
@@ -1676,6 +1690,50 @@ async def list_alerts(
         )
         for a in hist
     ]
+
+
+@router.post("/alerts/handle", dependencies=[Depends(require_action("write_safe"))])
+async def handle_alert(
+    body: AlertHandleIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    alert_type = (body.alert_type or "").strip()
+    node_id, line_id, device_id = body.node_id, body.line_id, body.device_id
+
+    if body.dedup_key:
+        parts = body.dedup_key.split(":")
+        if len(parts) != 4:
+            raise HTTPException(400, "dedup_key 格式不正确")
+        try:
+            node_id = int(parts[1]) or None
+            line_id = int(parts[2]) or None
+            device_id = int(parts[3]) or None
+        except ValueError as e:
+            raise HTTPException(400, "dedup_key 格式不正确") from e
+        alert_type = alert_type or parts[0]
+    if not alert_type:
+        raise HTTPException(400, "缺少 alert_type 或 dedup_key")
+
+    handling = await set_handling(
+        session,
+        alert_type=alert_type,
+        node_id=node_id,
+        line_id=line_id,
+        device_id=device_id,
+        action=body.action,
+        minutes=body.minutes,
+        operator=operator.username,
+    )
+    await _log_op(
+        session,
+        operator.username,
+        f"alert_{body.action}",
+        alert_type,
+        f"node={node_id} line={line_id} device={device_id} minutes={body.minutes}",
+    )
+    await session.commit()
+    return {"ok": True, "handling": handling}
 
 
 def _bucket_flow_stats(rows: list[FlowStat], *, max_points: int = 120) -> list[FlowStatOut]:

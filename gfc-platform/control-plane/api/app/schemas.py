@@ -326,6 +326,13 @@ class DashboardOut(BaseModel):
     socks_alert_open: int = 0
 
 
+class AlertHandlingOut(BaseModel):
+    status: str
+    handled_by: str
+    handled_at: dt.datetime
+    expires_at: dt.datetime | None = None
+
+
 class AlertOut(BaseModel):
     id: int
     node_id: int | None
@@ -335,6 +342,21 @@ class AlertOut(BaseModel):
     type: str
     message: str
     created_at: dt.datetime
+    dedup_key: str | None = None
+    handling: AlertHandlingOut | None = None
+
+
+class AlertHandleIn(BaseModel):
+    """告警处理：确认 / 挂起 / 延后 / 恢复未处理。"""
+
+    action: str = Field(pattern="^(ack|snooze|defer|resume)$")
+    dedup_key: str | None = Field(default=None, max_length=191)
+    alert_type: str | None = Field(default=None, max_length=64)
+    node_id: int | None = None
+    line_id: int | None = None
+    device_id: int | None = None
+    # 挂起/延后时长（分钟）；挂起为空表示不自动解除
+    minutes: int | None = Field(default=None, ge=0, le=43200)
 
 
 class FlowStatOut(BaseModel):

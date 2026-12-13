@@ -102,6 +102,10 @@ ACTION_META: dict[str, tuple[str, str, str]] = {
     "update_operation_log_settings": ("修改日志保留策略", "settings", "high"),
     # 告警
     "clear_alerts": ("清除告警", "alert", "normal"),
+    "alert_ack": ("确认告警", "alert", "normal"),
+    "alert_snooze": ("挂起告警", "alert", "normal"),
+    "alert_defer": ("延后告警", "alert", "normal"),
+    "alert_resume": ("恢复告警", "alert", "normal"),
 }
 
 # 历史遗留/未登记动作归入对应模块的兜底映射

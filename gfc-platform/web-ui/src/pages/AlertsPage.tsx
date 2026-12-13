@@ -1,8 +1,9 @@
-import { ReloadOutlined } from "@ant-design/icons";
+import { DownOutlined, ReloadOutlined } from "@ant-design/icons";
 import {
   Button,
   Card,
   Checkbox,
+  Dropdown,
   Empty,
   Input,
   Popconfirm,
@@ -10,16 +11,18 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   message,
 } from "antd";
+import type { MenuProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { apiDelete } from "../api/client";
+import { apiDelete, apiPost } from "../api/client";
 import { getUser } from "../api/auth";
 import { canWrite } from "../utils/permissions";
 import { formatApiTime } from "../utils/datetime";
-import { alertCategory, alertTypeLabel, type AlertEvent } from "../types";
+import { alertCategory, alertTypeLabel, type AlertEvent, type AlertHandling } from "../types";
 import { fetchAlertsOnce, useActiveAlerts } from "../hooks/useActiveAlerts";
 
 const LEVEL_COLOR: Record<string, string> = {
@@ -33,6 +36,46 @@ const LEVEL_OPTIONS = [
   { value: "warn", label: "警告" },
   { value: "info", label: "信息" },
 ];
+
+const STATUS_OPTIONS = [
+  { value: "open", label: "未处理" },
+  { value: "ack", label: "已确认" },
+  { value: "snoozed", label: "已挂起" },
+  { value: "deferred", label: "已延后" },
+];
+
+const HANDLE_ITEMS: MenuProps["items"] = [
+  { key: "ack:", label: "确认" },
+  { type: "divider" },
+  { key: "snooze:60", label: "挂起 1 小时" },
+  { key: "snooze:240", label: "挂起 4 小时" },
+  { key: "snooze:1440", label: "挂起 24 小时" },
+  { key: "snooze:0", label: "挂起（不限期，手动恢复）" },
+  { type: "divider" },
+  { key: "defer:30", label: "延后 30 分钟再提醒" },
+  { key: "defer:120", label: "延后 2 小时再提醒" },
+  { key: "defer:1440", label: "延后 24 小时再提醒" },
+  { type: "divider" },
+  { key: "resume:", label: "恢复未处理" },
+];
+
+function statusTag(h?: AlertHandling | null) {
+  if (!h) return <Tag>未处理</Tag>;
+  if (h.status === "ack") {
+    return (
+      <Tooltip title={`${h.handledBy} 于 ${formatApiTime(h.handledAt)} 确认`}>
+        <Tag color="blue">已确认</Tag>
+      </Tooltip>
+    );
+  }
+  const label = h.status === "snoozed" ? "已挂起" : "已延后";
+  const text = h.expiresAt ? `${label}至 ${formatApiTime(h.expiresAt)}` : `${label}（不限期）`;
+  return (
+    <Tooltip title={`${h.handledBy} 于 ${formatApiTime(h.handledAt)} 处理`}>
+      <Tag color={h.status === "snoozed" ? "orange" : "purple"}>{text}</Tag>
+    </Tooltip>
+  );
+}
 
 export function AlertsPage() {
   // 活跃告警走共享 hook（与顶部条/菜单点同源，全局 30s 轮询）
@@ -65,6 +108,7 @@ export function AlertsPage() {
 
   const [level, setLevel] = useState<string | undefined>();
   const [typeFilter, setTypeFilter] = useState<string | undefined>();
+  const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [keyword, setKeyword] = useState("");
 
   const typeOptions = useMemo(() => {
@@ -77,10 +121,13 @@ export function AlertsPage() {
       alerts.filter((a) => {
         if (level && a.level !== level) return false;
         if (typeFilter && a.type !== typeFilter) return false;
+        if (statusFilter === "open" && a.handling) return false;
+        if (statusFilter && statusFilter !== "open" && a.handling?.status !== statusFilter)
+          return false;
         if (keyword && !`${a.message} ${a.type}`.toLowerCase().includes(keyword.toLowerCase())) return false;
         return true;
       }),
-    [alerts, level, typeFilter, keyword]
+    [alerts, level, typeFilter, statusFilter, keyword]
   );
 
   const clearAll = async () => {
@@ -94,12 +141,41 @@ export function AlertsPage() {
     }
   };
 
+  const handleAlert = async (a: AlertEvent, action: string, minutes: string) => {
+    try {
+      await apiPost("/admin/alerts/handle", {
+        action,
+        dedup_key: a.dedupKey ?? null,
+        alert_type: a.type,
+        minutes: minutes ? Number(minutes) : null,
+      });
+      const label =
+        action === "ack"
+          ? "已确认"
+          : action === "resume"
+            ? "已恢复未处理"
+            : action === "snooze"
+              ? "已挂起"
+              : "已延后";
+      message.success(label);
+      void refresh();
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
   const columns: ColumnsType<AlertEvent> = [
     {
       title: "级别",
       dataIndex: "level",
       width: 80,
       render: (v: string) => <Tag color={LEVEL_COLOR[v] || "default"}>{v}</Tag>,
+    },
+    {
+      title: "处理状态",
+      width: 170,
+      render: (_, r) =>
+        showHistory ? <span style={{ color: "#999" }}>-</span> : statusTag(r.handling),
     },
     {
       title: "类型",
@@ -145,6 +221,30 @@ export function AlertsPage() {
     },
   ];
 
+  if (!showHistory) {
+    columns.push({
+      title: "操作",
+      width: 90,
+      fixed: "right",
+      render: (_, r) =>
+        writable ? (
+          <Dropdown
+            menu={{
+              items: HANDLE_ITEMS,
+              onClick: ({ key }) => {
+                const [action, minutes] = key.split(":");
+                void handleAlert(r, action, minutes);
+              },
+            }}
+          >
+            <Button size="small">
+              处理 <DownOutlined />
+            </Button>
+          </Dropdown>
+        ) : null,
+    });
+  }
+
   return (
     <div>
       <Card>
@@ -166,6 +266,16 @@ export function AlertsPage() {
             onChange={setLevel}
             options={LEVEL_OPTIONS}
           />
+          {!showHistory && (
+            <Select
+              allowClear
+              placeholder="处理状态"
+              style={{ width: 130 }}
+              value={statusFilter}
+              onChange={setStatusFilter}
+              options={STATUS_OPTIONS}
+            />
+          )}
           <Select
             allowClear
             placeholder="类型"
@@ -195,6 +305,7 @@ export function AlertsPage() {
           loading={loading}
           dataSource={filtered}
           columns={columns}
+          scroll={{ x: 1000 }}
           pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }}
           locale={{ emptyText: <Empty description="暂无告警" /> }}
         />

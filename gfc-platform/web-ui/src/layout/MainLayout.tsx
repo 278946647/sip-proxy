@@ -24,7 +24,7 @@ import { clearAuth, getUser, refreshCurrentUser } from "../api/auth";
 import { apiPost } from "../api/client";
 import { canMenu, roleLabel } from "../utils/permissions";
 import { useActiveAlerts } from "../hooks/useActiveAlerts";
-import { menuAlertCounts } from "../utils/alertLevels";
+import { isAlertHandled, menuAlertCounts } from "../utils/alertLevels";
 import { CriticalAlertBanner } from "../components/CriticalAlertBanner";
 import type { AlertEvent } from "../types";
 import { APP_VERSION } from "../version";
@@ -176,7 +176,9 @@ export function MainLayout() {
     document.getElementById("gfc-content")?.scrollTo({ top: 0 });
   }, [loc.pathname]);
 
-  const criticalCount = alerts.filter((a) => a.level === "critical").length;
+  const criticalCount = alerts.filter(
+    (a) => a.level === "critical" && !isAlertHandled(a)
+  ).length;
 
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdForm] = Form.useForm();

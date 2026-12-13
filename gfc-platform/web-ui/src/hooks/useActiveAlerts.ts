@@ -12,6 +12,13 @@ type AlertRaw = {
   type: string;
   message: string;
   created_at: string;
+  dedup_key?: string | null;
+  handling?: {
+    status: "ack" | "snoozed" | "deferred";
+    handled_by: string;
+    handled_at: string;
+    expires_at: string | null;
+  } | null;
 };
 
 function mapAlert(r: AlertRaw): AlertEvent {
@@ -24,6 +31,15 @@ function mapAlert(r: AlertRaw): AlertEvent {
     type: r.type,
     message: r.message,
     createdAt: r.created_at,
+    dedupKey: r.dedup_key ?? null,
+    handling: r.handling
+      ? {
+          status: r.handling.status,
+          handledBy: r.handling.handled_by,
+          handledAt: r.handling.handled_at,
+          expiresAt: r.handling.expires_at,
+        }
+      : null,
   };
 }
 

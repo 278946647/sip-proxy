@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .alert_handling import is_alert_muted
 from .alerts import notify_alert
 from .models import AlertEvent, Node, NodeHealthSample
 from .node_health_settings import load_health_thresholds
@@ -245,6 +246,16 @@ async def emit_alert(
     message: str,
 ) -> bool:
     """Insert alert if no duplicate of same type within dedup window. Returns True if created."""
+    if await is_alert_muted(
+        session,
+        alert_type=alert_type,
+        node_id=node_id,
+        line_id=line_id,
+        device_id=device_id,
+    ):
+        # 已确认/挂起/延后的告警：不再重复入库与发信，故障恢复后标记会自动清理。
+        return False
+
     cutoff = utc_now() - dt.timedelta(minutes=settings.alert_dedup_minutes)
     stmt = (
         select(AlertEvent.id)

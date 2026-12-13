@@ -3,7 +3,7 @@ import { Button, Space } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useActiveAlerts } from "../hooks/useActiveAlerts";
-import { formatBannerMessage, isTopBannerCritical } from "../utils/alertLevels";
+import { formatBannerMessage, isAlertHandled, isTopBannerCritical } from "../utils/alertLevels";
 
 const ROTATE_MS = 4000;
 
@@ -20,7 +20,11 @@ export function CriticalAlertBanner() {
   const list = useMemo(
     () =>
       alerts.filter(
-        (a) => a.level === "critical" && isTopBannerCritical(a.type) && !dismissed.has(a.id)
+        (a) =>
+          a.level === "critical" &&
+          isTopBannerCritical(a.type) &&
+          !isAlertHandled(a) &&
+          !dismissed.has(a.id)
       ),
     [alerts, dismissed]
   );

@@ -280,6 +280,14 @@ export type SocksProfile = {
   createdAt: string | null;
 };
 
+/** 告警处理状态：ack 已确认 / snoozed 已挂起 / deferred 已延后。 */
+export type AlertHandling = {
+  status: "ack" | "snoozed" | "deferred";
+  handledBy: string;
+  handledAt: string;
+  expiresAt: string | null;
+};
+
 export type AlertEvent = {
   id: number;
   nodeId: number | null;
@@ -289,6 +297,8 @@ export type AlertEvent = {
   type: string;
   message: string;
   createdAt: string;
+  dedupKey?: string | null;
+  handling?: AlertHandling | null;
 };
 
 export type FlowStat = {
