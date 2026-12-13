@@ -11,8 +11,9 @@ const (
 	TypeGRE       = "gre"
 	TypeSystem    = "system"
 
-	SourceUser   = "user"
-	SourceSystem = "system"
+	SourceUser     = "user"
+	SourceSystem   = "system"
+	SourcePlatform = "platform" // 控制平台下发的分流出口（ADR-0004，只读）
 
 	DirName  = "tunnels"
 	FileName = "tunnels.json"
@@ -69,10 +70,19 @@ type Tunnel struct {
 	Enabled     bool      `json:"enabled"`
 	Addresses   []string  `json:"addresses"`
 	ListenPort  int       `json:"listen_port,omitempty"`
+	MTU         int       `json:"mtu,omitempty"`
 	Peers       []Peer    `json:"peers"`
 	Awg         AwgParams `json:"awg,omitempty"`
 	Description string    `json:"description,omitempty"`
 	Source      string    `json:"source,omitempty"`
+
+	// PlatformRef/SpecHash/Orphan are platform-egress bookkeeping (ADR-0004).
+	// PlatformRef is the control-plane identity ("pline-<lineId>"), SpecHash is
+	// the last applied spec fingerprint (skip no-op re-applies), and Orphan
+	// means the platform unbound the egress while local policies still use it.
+	PlatformRef string `json:"platform_ref,omitempty"`
+	SpecHash    string `json:"spec_hash,omitempty"`
+	Orphan      bool   `json:"orphan,omitempty"`
 
 	// PublicKey is the local interface public key derived from the private key.
 	// It is safe to persist and display; PrivateKey never is.

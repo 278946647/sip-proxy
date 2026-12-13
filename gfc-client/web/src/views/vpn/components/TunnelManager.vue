@@ -262,7 +262,11 @@ async function applyOne(t: PRTunnel) {
 
 async function remove(t: PRTunnel) {
   if (t.source === 'system') return
-  if (!window.confirm(`确认删除隧道「${t.name}」？将清理其 UCI 接口、ip rule 与路由表。`)) return
+  const hint =
+    t.source === 'platform'
+      ? `确认清理平台隧道「${t.name}」？请先确认本地策略已不再引用该隧道。`
+      : `确认删除隧道「${t.name}」？将清理其 UCI 接口、ip rule 与路由表。`
+  if (!window.confirm(hint)) return
   try {
     const res = await policyRoutingApi.deleteTunnel(t.id)
     if (!res.ok) {
@@ -320,6 +324,7 @@ onMounted(load)
           <tr v-for="t in visibleTunnels" :key="t.id">
             <td data-label="名称">
               {{ t.name }}
+              <span v-if="t.source === 'platform' && t.orphan" class="badge danger">orphan</span>
               <div v-if="t.description" class="sub">{{ t.description }}</div>
             </td>
             <td data-label="类型"><span class="kind" :class="t.type">{{ TYPE_LABEL[t.type] || t.type }}</span></td>
@@ -339,15 +344,22 @@ onMounted(load)
             </td>
             <td data-label="来源">
               <span v-if="t.source === 'system'" class="badge">系统</span>
+              <span v-else-if="t.source === 'platform'" class="badge platform">平台</span>
               <span v-else class="badge user">用户</span>
             </td>
             <td data-label="操作" class="row-actions">
-              <template v-if="t.source !== 'system'">
+              <template v-if="t.source === 'system'">
+                <span class="muted">只读</span>
+              </template>
+              <template v-else-if="t.source === 'platform'">
+                <span v-if="!t.orphan" class="muted">平台托管（只读）</span>
+                <button v-else class="link danger" @click="remove(t)">解除引用并清理</button>
+              </template>
+              <template v-else>
                 <button class="link" @click="openEdit(t)">编辑</button>
                 <button class="link" @click="applyOne(t)">应用</button>
                 <button class="link danger" @click="remove(t)">删除</button>
               </template>
-              <span v-else class="muted">只读</span>
             </td>
           </tr>
         </tbody>
@@ -477,6 +489,8 @@ th { font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--
 .kind.system { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
 .badge { font-size: 10px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
 .badge.user { background: var(--brand-soft); color: var(--brand); }
+.badge.platform { background: color-mix(in srgb, #7c5cff 14%, transparent); color: #7c5cff; }
+.badge.danger { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); margin-left: 6px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
 .dot.up { background: var(--ok); }
 .dot.down { background: var(--danger); }

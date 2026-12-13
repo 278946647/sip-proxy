@@ -154,7 +154,7 @@ onMounted(load)
               <span class="dot" :class="t.status?.link_up ? 'up' : 'down'"></span>
               {{ t.status?.link_up ? 'UP' : 'DOWN' }}
             </td>
-            <td>{{ t.source === 'system' ? '系统' : '用户' }}</td>
+            <td>{{ t.source === 'system' ? '系统' : t.source === 'platform' ? '平台' : '用户' }}</td>
             <td class="mono small">
               <template v-if="t.public_key">
                 {{ t.public_key.slice(0, 14) }}…

@@ -156,7 +156,7 @@ CREATE INDEX idx_device_egress_device ON device_egress (device_id);
 |------|------|
 | 新增 `pline-<id>` | 用分配器取 `awgN / mark / table / pref`，写 UCI + `tunnels.json`（`source=platform`），仅 reload 该隧道 |
 | 参数变更（同 `platformRef`） | 原地更新 peer/awg 参数，reload，不重建 iface |
-| 下发集合中已不存在该 `platformRef` | 若无策略引用 → 删除隧道并释放资源；若有引用 → `enabled=false` + 标记 `orphan`，保留资源，上报平台 |
+| 下发集合中已不存在该 `platformRef` | 若无策略引用 → 删除隧道并释放资源；若有引用 → 保持 `enabled=true` 并标记 `orphan`，保留资源，上报平台（禁用会让 `policyrouting` 校验拒绝整份策略集，反而阻断后续 apply，故只标记不停用） |
 | orphan 存在时收到同 `platformRef` 的新下发 | **拒绝重建**，回报冲突（D8）；需门店先删除相关策略或管理员执行「强制清理 orphan」 |
 | 隧道握手失败 | 保持配置，标记 `down`，上报状态；策略命中流量按既有语义回落默认出口 |
 | 平台删除线路 | 等同于「下发集合移除」，走上面的 orphan/删除分支 |
@@ -292,7 +292,7 @@ conntrack -L 2>/dev/null | grep <终端IP>
 curl --interface awg1 -s https://ifconfig.me
 
 # 5. 解绑与 orphan
-#    平台解绑 → 若策略仍引用：tunnels.json 中该条 enabled=false，平台显示 orphan
+#    平台解绑 → 若策略仍引用：tunnels.json 中该条 orphan=true（仍启用），平台显示 orphan
 #    清理策略后平台强制清理 → 隧道与 iface 释放
 
 # 6. 重启恢复

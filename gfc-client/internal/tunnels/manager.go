@@ -148,6 +148,9 @@ func normalizeTunnel(in Tunnel, list []Tunnel, updating *Tunnel) (Tunnel, error)
 		if in.ListenPort < 0 || in.ListenPort > 65535 {
 			return Tunnel{}, fmt.Errorf("监听端口无效: %d", in.ListenPort)
 		}
+		if in.MTU != 0 && (in.MTU < 576 || in.MTU > 9000) {
+			return Tunnel{}, fmt.Errorf("MTU 无效: %d（0 或 576–9000）", in.MTU)
+		}
 		if len(in.Peers) == 0 {
 			return Tunnel{}, fmt.Errorf("至少需要一个 Peer")
 		}
@@ -274,6 +277,7 @@ func normalizeGRE(in *Tunnel) error {
 		return fmt.Errorf("GRE Key 无效: %d（0–4294967295）", in.GREKey)
 	}
 	in.ListenPort = 0
+	in.MTU = 0
 	in.Peers = nil
 	in.Awg = AwgParams{}
 	in.PrivateKey = ""
@@ -385,6 +389,7 @@ func (m *Manager) Create(in Tunnel) (View, error) {
 			return View{}, err
 		}
 	}
+	refreshNAT()
 	out := in
 	out.PrivateKey = ""
 	return View{Tunnel: out, Status: ReadStatus(out)}, nil
@@ -411,6 +416,9 @@ func (m *Manager) Update(id string, in Tunnel) (View, error) {
 	if list[idx].Source == SourceSystem {
 		return View{}, fmt.Errorf("系统隧道不可修改")
 	}
+	if list[idx].Source == SourcePlatform {
+		return View{}, fmt.Errorf("隧道 %q 由控制平台下发，不能手工修改（请到平台调整分流出口）", list[idx].Name)
+	}
 	prev := list[idx]
 	in.ID = prev.ID
 	in.Source = SourceUser
@@ -433,6 +441,7 @@ func (m *Manager) Update(id string, in Tunnel) (View, error) {
 	} else {
 		_ = m.RemoveRules(in)
 	}
+	refreshNAT()
 	out := in
 	out.PrivateKey = ""
 	return View{Tunnel: out, Status: ReadStatus(out)}, nil
@@ -465,7 +474,11 @@ func (m *Manager) Delete(id string) error {
 		return err
 	}
 	next := append(append([]Tunnel{}, list[:idx]...), list[idx+1:]...)
-	return save(m.cfg, next)
+	if err := save(m.cfg, next); err != nil {
+		return err
+	}
+	refreshNAT()
+	return nil
 }
 
 // ApplyOne (re)programs a single tunnel's routing rules.

@@ -114,6 +114,34 @@ load_awg_endpoint() {
 	json_path "$BUNDLE" awg.endpoint
 }
 
+# 分流出口（awg1..N 等自定义/平台隧道）的 SNAT + MSS 钳制。
+# 隧道由 gfc-api 写入 UCI（原生隧道 + ADR-0004 平台下发的 pline-*），
+# 这里按 UCI 枚举接口，避免再解析 tunnels.json。系统 awg0 由上面的
+# masquerade 逻辑单独处理，TUN_IFACE 是本地单箱出口，均跳过。
+load_tunnel_nat_rules() {
+	local sec proto addr
+	uci -q show network 2>/dev/null | sed -n 's/^\(network\.[^=]*\)=interface$/\1/p' | while read -r key; do
+		sec="${key#network.}"
+		[ "$sec" = "$AWG_IFACE" ] && continue
+		[ "$sec" = "$TUN_IFACE" ] && continue
+		proto="$(uci -q get "network.$sec.proto" 2>/dev/null || true)"
+		case "$proto" in
+			amneziawg|wireguard) ;;
+			*) continue ;;
+		esac
+		addr="$(uci -q get "network.$sec.addresses" 2>/dev/null || true)"
+		[ -n "$addr" ] || continue
+		# 取首个地址并去掉掩码；仅 IPv4（分流出口首期不支持 IPv6）。
+		addr="${addr%% *}"
+		addr="${addr%%/*}"
+		case "$addr" in
+			""|*:*) continue ;;
+		esac
+		printf '    oifname "%s" meta nfproto ipv4 snat ip to %s\n' "$sec" "$addr"
+		printf '    oifname "%s" tcp flags syn tcp option maxseg size set %s\n' "$sec" "$AWG_MSS"
+	done
+}
+
 awg_output_exclude_rule() {
 	local ep
 	[ "$(load_transport)" = "awg" ] || return 0
@@ -398,7 +426,7 @@ apply_bypass_policy_host_routes() {
 }
 
 apply_wan_nat() {
-	local proxy_mode masq_match isp hitch err
+	local proxy_mode masq_match isp hitch err tunnel_nat
 	proxy_mode="$(load_proxy_mode)"
 	masq_match="    oifname \"$WAN_IFACE\" masquerade"
 	if [ "$proxy_mode" = "bypass" ]; then
@@ -434,6 +462,13 @@ apply_wan_nat() {
     oifname \"$AWG_IFACE\" tcp flags syn tcp option maxseg size set $AWG_MSS"
 		fi
 	fi
+	# 自定义/平台分流出口：LAN 命中策略走 awgN 时源地址仍是内网 IP，
+	# 必须 SNAT 成该隧道 inner IP，否则节点侧无回程路由。
+	tunnel_nat="$(load_tunnel_nat_rules)"
+	if [ -n "$tunnel_nat" ]; then
+		masq_match="$masq_match
+$tunnel_nat"
+	fi
 	err="$(mktemp)"
 	nft delete table inet nat 2>/dev/null || true
 	if ! nft -f - <<EOF 2>"$err"
@@ -461,6 +496,13 @@ EOF
 	if [ "$proxy_mode" = "transparent" ]; then
 		apply_trans_dns_snat || true
 	fi
+}
+
+# 只刷新 inet nat（隧道新增/删除后由 gfc-agent 调用），
+# 避免为了新增一条 awgN 的 SNAT 去整份重放路由与 nft。
+refresh_nat_rules() {
+	apply_wan_nat || echo "WARN: apply_wan_nat failed" >&2
+	echo "gfc routing: nat refreshed (tunnels=$(load_tunnel_nat_rules | wc -l))"
 }
 
 # DNS replies must keep the resolver the client asked (NFT §9.4). Insert at
@@ -2339,6 +2381,7 @@ case "$ACTION" in
 	stop) stop_rules ;;
 	restart) stop_rules; start_rules ;;
 	refresh-trans) refresh_trans ;;
+	refresh-nat) refresh_nat_rules ;;
 	leave-trans) teardown_trans_bridge ;;
 	status)
 		echo "scheme=$ROUTING_SCHEME proxy=$(load_proxy_mode) lan=$LAN_IFACE wan=$WAN_IFACE cidr=$LAN_CIDR tun=$TUN_IFACE mark=$MARK table=$TABLE redirect=$REDIRECT_PORT ssh=$SSH_PORT"

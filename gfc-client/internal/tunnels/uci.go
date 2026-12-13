@@ -112,6 +112,9 @@ func writeUCI(cfg *config.Config, t Tunnel, newPrivateKey string) error {
 	if t.ListenPort > 0 {
 		lines = append(lines, fmt.Sprintf("set network.%s.listen_port=%s", ifname, uciQuote(fmt.Sprintf("%d", t.ListenPort))))
 	}
+	if t.MTU > 0 {
+		lines = append(lines, fmt.Sprintf("set network.%s.mtu=%s", ifname, uciQuote(fmt.Sprintf("%d", t.MTU))))
+	}
 	for _, addr := range t.Addresses {
 		if strings.TrimSpace(addr) == "" {
 			continue

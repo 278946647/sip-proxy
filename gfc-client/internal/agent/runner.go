@@ -1,4 +1,4 @@
-﻿package agent
+package agent
 
 import (
 	"crypto/sha256"
@@ -28,6 +28,7 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/stats"
 	"github.com/278946647/sip-proxy/gfc-client/internal/store"
 	"github.com/278946647/sip-proxy/gfc-client/internal/traffic"
+	"github.com/278946647/sip-proxy/gfc-client/internal/tunnels"
 	"github.com/278946647/sip-proxy/gfc-client/internal/upgrade"
 )
 
@@ -47,6 +48,12 @@ type Runner struct {
 	platformMetaVersion  string        // 上次已同步的订阅指纹
 	platformApplyPending bool // platform 对象已 mirror 到 policyrouting store 但 nft apply 未确认成功
 	lastPlatformApplyAttempt time.Time
+
+	// ADR-0004 分流出口：平台下发 secondary_egresses[] → pline-<id> 隧道。
+	tunnels             *tunnels.Manager
+	egressStates        []tunnels.PlatformEgressState
+	egressSpecHash      string
+	lastEgressReconcile time.Time
 }
 
 func NewRunner(cfg *config.Config, st *store.Store) *Runner {
@@ -64,6 +71,7 @@ func NewRunner(cfg *config.Config, st *store.Store) *Runner {
 		activation:           activation.New(cfg, st, engine),
 		revSSH:               reversessh.New(cfg),
 		objectsStore:         objStore,
+		tunnels:              tunnels.New(cfg),
 		platformSyncInterval: envDuration("GFC_PLATFORM_SYNC_INTERVAL", 5*time.Minute),
 		platformMetaInterval: metaInterval,
 	}
@@ -232,7 +240,7 @@ func (r *Runner) tick() {
 	_ = metrics.WriteStatus(r.cfg.Paths.StatusFile, m, device)
 
 	pubKey, _ := r.revSSH.EnsureKeypair()
-	hb, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, pubKey, nil, proxymode.CommittedMode(r.cfg), upgrade.LocalVersion(), upgrade.BaseVersion(), upgrade.BoardModel(), upgrade.RuntimeArch(), nil)
+	hb, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, pubKey, nil, proxymode.CommittedMode(r.cfg), upgrade.LocalVersion(), upgrade.BaseVersion(), upgrade.BoardModel(), upgrade.RuntimeArch(), nil, r.heartbeatEgresses())
 	r.pendingReverseSSH = false
 	if err != nil {
 		fmt.Printf("heartbeat: %v\n", err)
@@ -269,7 +277,7 @@ func (r *Runner) tick() {
 		if active {
 			status["active"] = true
 		}
-		if _, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, "", status, proxymode.CommittedMode(r.cfg), upgrade.LocalVersion(), upgrade.BaseVersion(), upgrade.BoardModel(), upgrade.RuntimeArch(), deviceCmdAck); err != nil {
+		if _, err := client.Heartbeat(m, r.cfg.DeviceName, nil, nil, "", status, proxymode.CommittedMode(r.cfg), upgrade.LocalVersion(), upgrade.BaseVersion(), upgrade.BoardModel(), upgrade.RuntimeArch(), deviceCmdAck, r.heartbeatEgresses()); err != nil {
 			fmt.Printf("heartbeat status: %v\n", err)
 		}
 		// 仅在状态变化时打印，避免默认关闭状态下每 3 秒刷一条日志。
@@ -312,6 +320,8 @@ func (r *Runner) tick() {
 
 	r.applyPlatformDeviceName(payload2)
 	r.mergePayloadProxyMode(payload2)
+	// ADR-0004 阶段 B：平台下发的分流出口 reconcile（与主出口 apply 独立）。
+	r.reconcilePlatformEgresses(payload2)
 	r.reconcileRoutingScheme(payload2, bundle.Version, state.AppliedVersion)
 	if cp := client.ActiveServer(); cp != "" {
 		payload2["controlPlaneServers"] = []any{cp}
@@ -743,3 +753,60 @@ func (r *Runner) policyRoutingEnv() policyrouting.Env {
 	return env
 }
 
+// heartbeatEgresses converts the last reconcile snapshot for the heartbeat.
+func (r *Runner) heartbeatEgresses() []controlplane.EgressStatus {
+	if len(r.egressStates) == 0 {
+		return nil
+	}
+	out := make([]controlplane.EgressStatus, 0, len(r.egressStates))
+	for _, e := range r.egressStates {
+		out = append(out, controlplane.EgressStatus{
+			PlatformRef:   e.PlatformRef,
+			LineID:        e.LineID,
+			Iface:         e.Iface,
+			Status:        e.Status,
+			LastHandshake: e.LastHandshake,
+			Orphan:        e.Orphan,
+			Mark:          e.Mark,
+			Table:         e.Table,
+			Pref:          e.Pref,
+			RxBytes:       e.RxBytes,
+			TxBytes:       e.TxBytes,
+			Message:       e.Message,
+		})
+	}
+	return out
+}
+
+// reconcilePlatformEgresses applies payload.secondary_egresses[] to the box
+// (ADR-0004 阶段 B). Throttled: runs when the desired set changes, and at most
+// once a minute otherwise (to refresh link/handshake state for heartbeats).
+func (r *Runner) reconcilePlatformEgresses(payload map[string]any) {
+	specs := tunnels.ParsePlatformEgresses(payload)
+	hash := tunnels.PlatformSpecFingerprint(specs)
+	if hash == r.egressSpecHash && !r.lastEgressReconcile.IsZero() &&
+		time.Since(r.lastEgressReconcile) < time.Minute {
+		return
+	}
+	r.lastEgressReconcile = time.Now()
+	refsFn := func(id string) ([]tunnels.Ref, error) {
+		refs, err := policyrouting.NewService(r.cfg, r.policyRoutingEnv).TunnelRefs(id)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]tunnels.Ref, 0, len(refs))
+		for _, ref := range refs {
+			out = append(out, tunnels.Ref{PolicyID: ref.PolicyID, PolicyName: ref.PolicyName})
+		}
+		return out, nil
+	}
+	res := r.tunnels.ReconcilePlatformEgresses(specs, refsFn)
+	r.egressStates = res.States
+	r.egressSpecHash = hash
+	for _, msg := range res.Errors {
+		fmt.Printf("platform egress: %s\n", msg)
+	}
+	if res.Changed {
+		fmt.Printf("platform egress reconciled: %d egress(es)\n", len(res.States))
+	}
+}

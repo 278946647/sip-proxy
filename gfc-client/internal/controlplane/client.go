@@ -130,6 +130,22 @@ type DeviceCommand struct {
 	DownloadURL  string `json:"download_url"`
 }
 
+// EgressStatus reports one platform-managed secondary egress (ADR-0004 §4.4).
+type EgressStatus struct {
+	PlatformRef   string `json:"platformRef"`
+	LineID        int    `json:"lineId,omitempty"`
+	Iface         string `json:"iface,omitempty"`
+	Status        string `json:"status"`
+	LastHandshake int64  `json:"lastHandshake,omitempty"`
+	Orphan        bool   `json:"orphan"`
+	Mark          string `json:"mark,omitempty"`
+	Table         string `json:"table,omitempty"`
+	Pref          int    `json:"pref,omitempty"`
+	RxBytes       int64  `json:"rxBytes,omitempty"`
+	TxBytes       int64  `json:"txBytes,omitempty"`
+	Message       string `json:"message,omitempty"`
+}
+
 func (c *Client) Heartbeat(
 	metrics map[string]any,
 	deviceName string,
@@ -139,6 +155,7 @@ func (c *Client) Heartbeat(
 	proxyMode, agentVersion string,
 	baseVersion, boardModel, arch string,
 	deviceCommandAck map[string]any,
+	egresses []EgressStatus,
 ) (*HeartbeatResult, error) {
 	body := map[string]any{
 		"metrics":       metrics,
@@ -169,6 +186,9 @@ func (c *Client) Heartbeat(
 	}
 	if deviceCommandAck != nil {
 		body["device_command_ack"] = deviceCommandAck
+	}
+	if len(egresses) > 0 {
+		body["egresses"] = egresses
 	}
 	var resp HeartbeatResult
 	if err := c.requestJSON("POST", "/clients/heartbeat", body, true, &resp); err != nil {

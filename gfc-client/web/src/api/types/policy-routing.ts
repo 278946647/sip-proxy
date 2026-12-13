@@ -223,6 +223,10 @@ export interface PRTunnel {
   public_key?: string
   private_key?: string
   status?: PRTunnelStatus
+  // ADR-0004：平台下发的分流出口隧道标记。
+  platform_ref?: string
+  orphan?: boolean
+  mtu?: number
 }
 
 export interface PRTunnelKeypair {
