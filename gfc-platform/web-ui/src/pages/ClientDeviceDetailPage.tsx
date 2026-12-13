@@ -209,21 +209,18 @@ export function ClientDeviceDetailPage() {
     setEgresses(rows.map(mapDeviceEgressRow));
   };
 
-  // 可绑定的分流线路：AWG、启用、未占线、节点与本设备现有出口均不同。
+  // 可绑定的分流线路：AWG、启用、未被占用。允许多条线路共用同一转发节点
+  // （不同 SOCKS 出口，区分靠每条线路的隧道 inner IP），但线路本身不可重复。
   const egressCandidates = useMemo(() => {
     if (!device) return [];
     const usedLineIds = new Set(egresses.map((r) => r.lineId));
-    const usedNodeIds = new Set(
-      egresses.map((r) => r.nodeId).filter((nodeId): nodeId is number => nodeId != null)
-    );
     return lines.filter(
       (ln) =>
         ln.transport === "awg" &&
         ln.isEnabled &&
         ln.id !== device.lineId &&
         ln.clientDeviceId == null &&
-        !usedLineIds.has(ln.id) &&
-        !usedNodeIds.has(ln.nodeId)
+        !usedLineIds.has(ln.id)
     );
   }, [device, egresses, lines]);
 
@@ -762,7 +759,7 @@ export function ClientDeviceDetailPage() {
                     !device.lineId
                       ? "请先绑定主出口线路"
                       : egressCandidates.length === 0
-                        ? "没有满足条件的 AWG 线路（需启用、未被占用、节点不重复）"
+                        ? "没有满足条件的 AWG 线路（需启用、未被占用）"
                         : undefined
                   }
                 >
@@ -1293,7 +1290,8 @@ export function ClientDeviceDetailPage() {
       >
         <Typography.Paragraph type="secondary">
           绑定后平台立即下发配置，盒子自动建立 awgN 隧道，并按策略路由将命中流量分流到该出口。
-          仅列出与现有出口节点不同、未被占用的 AWG 线路（含主出口最多 5 个）。
+          仅列出未被占用的 AWG 线路（含主出口最多 5 个）。多条线路可共用同一转发节点，
+          分别走各自的 SOCKS 出口（如同一马来西亚节点下的越南、泰国线路）。
         </Typography.Paragraph>
         <Space direction="vertical" style={{ width: "100%" }}>
           <Select
@@ -1303,7 +1301,7 @@ export function ClientDeviceDetailPage() {
             value={egressLineId}
             onChange={setEgressLineId}
             optionFilterProp="label"
-            notFoundContent="没有满足条件的 AWG 线路（需启用、未被占用、节点不重复）"
+            notFoundContent="没有满足条件的 AWG 线路（需启用、未被占用）"
             options={egressCandidates.map((ln) => ({
               value: ln.id,
               label: `${lineBindingLabel(ln.tid, ln.nodeName, ln.country)}${ln.name ? ` · ${ln.name}` : ""}`,

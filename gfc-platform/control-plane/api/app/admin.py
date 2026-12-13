@@ -3100,6 +3100,13 @@ async def bind_device_egress(
         raise HTTPException(400, "线路未启用，无法作为分流出口")
     if (line.transport or "reality").strip().lower() != "awg":
         raise HTTPException(400, "首期仅支持 awg 线路作为分流出口")
+    # 节点按 peer 内网 IP 选择该线路的 SOCKS 出口，只有 client 类型线路
+    # 会进入节点的 client_ingress 用户表；forward 类型按 source_cidrs 匹配，
+    # 绑定过来会变成无出口的黑洞流量。
+    if (getattr(line, "line_type", None) or "client").strip().lower() != "client":
+        raise HTTPException(
+            400, "仅 client 类型线路可作为分流出口（节点按 peer 内网 IP 选择 SOCKS 出口）"
+        )
 
     existing_rows = (
         await session.execute(
@@ -3126,21 +3133,8 @@ async def bind_device_egress(
     if holder is not None:
         raise HTTPException(409, f"线路已绑定到设备 #{holder}")
 
-    # 出口节点必须互不相同（含主出口，ADR-0004 D7）
-    other_node_ids: set[int] = set()
-    if device.line_id:
-        primary_line = await session.get(Line, device.line_id)
-        if primary_line is not None:
-            other_node_ids.add(primary_line.node_id)
-    for row in existing_rows:
-        if not row.is_enabled:
-            continue
-        bound_line = await session.get(Line, row.line_id)
-        if bound_line is not None:
-            other_node_ids.add(bound_line.node_id)
-    if line.node_id in other_node_ids:
-        raise HTTPException(400, "分流出口节点必须与现有出口不同")
-
+    # 出口允许共用同一转发节点（如一个马来西亚节点挂多条越南/泰国 SOCKS 线路），
+    # 节点侧按每条线路的 peer inner IP 区分 SOCKS 出口；这里只要求线路不重复。
     if not _firmware_supports(device, line):
         raise HTTPException(
             400, "设备固件低于该线路要求，请先升级固件后再绑定分流出口"

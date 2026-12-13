@@ -69,7 +69,7 @@
 | D4 | **`iface / mark / table / pref` 由盒子分配器决定，平台不下发** | 盒子可能已有手工隧道，平台预分配易冲突；平台只认 `platform_ref ↔ lineId` |
 | D5 | 分流隧道 `id = "pline-<lineId>"`，`source = platform`，按 `platform_ref` 做 reconcile | ID 可推导、幂等，重启/重下发可恢复 |
 | D6 | 单设备出口总数 **≤ 5**（含主出口，即分流出口 ≤ 4） | 盒子性能与运维复杂度可控 |
-| D7 | 所有出口的节点**必须互不相同**（含主出口与分流出口之间） | 同节点同公网出口对"地区出口"无意义，且便于流量与故障归因 |
+| D7 | 出口**线路**必须互不相同；**允许同一转发节点承载多条分流线路** | 节点区分出口的依据是每条线路的 tunnel inner IP，而不是节点本身：一个马来西亚转发节点挂越南/泰国等多条 SOCKS 线路是主要场景；同一线路仍禁止被重复绑定或跨设备共享 |
 | D8 | 解绑时若隧道仍被本地策略引用：**保留隧道 + 标记 orphan + 禁止再次新建同 `platform_ref`** | 防止门店策略瞬间指向不存在的隧道导致断网；也避免 orphan 未清理时重复建同名隧道 |
 | D9 | DNS 沿用主 DNS 逻辑；需要按域名指定解析服务器的场景由门店在盒子 unbound 手动配置，平台不下发 | 盒子已具备该能力，平台强推会引入不必要的耦合 |
 | D10 | 首期仅支持 `transport = awg` 的分流出口 | `awg1..N` 复用现有自定义隧道与分配器；VLESS 多出口复杂度高，后续单独立项 |
@@ -146,9 +146,10 @@ CREATE INDEX idx_device_egress_device ON device_egress (device_id);
 
 1. 分流条目**不携带 `iface / mark / table / pref`**，由盒子分配器赋值并在心跳中回报（D4）。
 2. 分流条目**不携带 `outbound`（SOCKS）字段**：出口落地由该线路所在转发节点按 `line.socks_profile` 完成，盒子只负责建隧道。
-3. 私钥/PSK 只出现在下发通道与盒子 UCI，不写入 `tunnels.json`（沿用现状）。
-4. `configSchemaVersion` 递增；老固件忽略未知字段，仅按顶层主出口工作（降级安全）。
-5. `secondary_egresses` 字段缺省或为空数组都表示「无分流出口」，盒子按 D8 处理存量隧道（删除或 orphan）；平台仅在存在分流条目时才下发该字段，避免无分流设备的 payload 变化触发多余重下发。
+3. 多个分流条目**可以指向同一转发节点**（D7）：每条线路各自持有独立的 `awg.innerIp`，节点按该 inner IP 选择 SOCKS 出口，盒子按 `awgN + SNAT` 区分，互不冲突。
+4. 私钥/PSK 只出现在下发通道与盒子 UCI，不写入 `tunnels.json`（沿用现状）。
+5. `configSchemaVersion` 递增；老固件忽略未知字段，仅按顶层主出口工作（降级安全）。
+6. `secondary_egresses` 字段缺省或为空数组都表示「无分流出口」，盒子按 D8 处理存量隧道（删除或 orphan）；平台仅在存在分流条目时才下发该字段，避免无分流设备的 payload 变化触发多余重下发。
 
 ### 4.3 盒子侧 reconcile
 
@@ -203,11 +204,12 @@ CREATE INDEX idx_device_egress_device ON device_egress (device_id);
 
 1. 线路存在且 `is_enabled`；
 2. 线路 `transport=awg`；
-3. 线路未被任何设备占用（`uq_device_egress_line`）；
-4. 该设备出口总数 `< 5`（D6）；
-5. 线路节点与设备所有现有出口节点均不相同（D7）；
-6. 设备固件版本满足 `minFirmwareVersion`（不足返回 400 + 升级提示）；
-7. 节点 AWG 资源池可分配 inner IP。
+3. 线路 `line_type=client`（节点按 peer inner IP 选择该线路的 SOCKS 出口，forward 类型不走该路径）；
+4. 线路未被任何设备占用（`uq_device_egress_line`）；
+5. 该设备出口总数 `< 5`（D6）；
+6. 线路与设备现有出口线路不重复；**允许与主出口或其他分流出口共用同一节点**（D7）；
+7. 设备固件版本满足 `minFirmwareVersion`（不足返回 400 + 升级提示）；
+8. 线路已有 active 的 AWG peer（节点侧资源池可分配 inner IP）。
 
 所有变更写操作日志（`egress_bind` / `egress_unbind` / `egress_force_clean`），并 bump `ConfigBundle.version` 触发设备拉取。
 
@@ -308,7 +310,7 @@ curl --interface awg1 -s https://ifconfig.me
 |------|------|------|
 | 分流隧道误删导致门店断网 | 高 | D8 引用保护 + orphan 上报 + 强制清理需二次确认 |
 | 平台与盒子隧道资源分配冲突 | 中 | D4：资源由盒子分配器决定，平台不预分配 |
-| 出口节点相同造成“假分流” | 中 | D7 绑定校验节点互不相同 |
+| 同节点多线路共享节点带宽/CPU，单节点故障同时影响多个出口 | 中 | 按线路 inner IP 与盒子 `awgN` 归因；D6 上限 5；节点带宽与负载纳入监控 |
 | 固件版本不一致导致字段不生效 | 中 | `configSchemaVersion` + `minFirmwareVersion` 门槛，平台绑定前校验 |
 | 掩码/DNS 不当导致越南站点仍解析到境外 CDN | 中 | 文档明确：DNS 由门店在 unbound 自配；验证步骤含出口 IP 与解析核对 |
 | 出口数量过多拖垮盒子 | 中 | D6 上限 5 |
@@ -323,7 +325,7 @@ curl --interface awg1 -s https://ifconfig.me
 |------|------|------|
 | Q1 | 单设备出口数量上限 | **≤ 5**（含主出口，即分流出口 ≤ 4） |
 | Q2 | 解绑但本地策略仍引用 | **保留隧道 + 标 orphan + 禁止再次新建同 `platform_ref`** |
-| Q3 | 出口节点是否可相同 | **必须互不相同**（含主出口） |
+| Q3 | 出口节点是否可相同 | **可以**：同一转发节点可承载多条 SOCKS 线路（节点按各线路 inner IP 区分出口）；仅线路本身不可重复 |
 | Q4 | DNS 分流归属 | 默认走主 DNS 逻辑；需要按域名指定解析服务器的场景由门店在盒子 unbound 自配，**平台不下发** |
 | Q5 | 是否先做 POC | **不做 POC，直接按阶段推进** |
 | Q6 | 首期支持的出口协议 | 仅 `transport = awg` |
