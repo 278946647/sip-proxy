@@ -640,6 +640,13 @@ class DeviceEgress(Base):
     role: Mapped[str] = mapped_column(String(16), default="secondary")
     label: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 盒子心跳上报的隧道运行态快照（ADR-0004 §4.4），JSON 原样保存。
+    runtime_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    runtime_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 平台已解绑但盒子本地策略仍引用该隧道；需强制清理后才能重建同线路。
+    orphan: Mapped[bool] = mapped_column(Boolean, default=False)
     created_by: Mapped[str] = mapped_column(String(64), default="admin")
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)

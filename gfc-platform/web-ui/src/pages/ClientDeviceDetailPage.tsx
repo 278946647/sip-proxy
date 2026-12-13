@@ -15,6 +15,7 @@ import {
   Space,
   Statistic,
   Steps,
+  Table,
   Tag,
   Typography,
   message,
@@ -33,10 +34,13 @@ import {
 import { getUser } from "../api/auth";
 import { canWrite, isOperatorDeletableClient, permissionsFromUser } from "../utils/permissions";
 import {
+  egressStatusMeta,
   lineBindingLabel,
   mapClientDeviceDetail,
+  mapDeviceEgressRow,
   mapLineItem,
   type ClientDeviceDetail,
+  type DeviceEgressRow,
   type DeviceProxyMode,
   type DeviceRoutingScheme,
   type LineListItem,
@@ -110,6 +114,26 @@ function formatDriftDuration(since: string) {
   return `${Math.floor(min / 60)} 小时 ${min % 60} 分钟`;
 }
 
+function formatAgeSec(sec: number | null) {
+  if (sec == null) return "—";
+  if (sec < 60) return `${sec} 秒前`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+  return `${Math.floor(sec / 3600)} 小时前`;
+}
+
+function formatBytes(n: number | null) {
+  if (n == null) return "—";
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = n / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
+}
+
 export function ClientDeviceDetailPage() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -135,6 +159,11 @@ export function ClientDeviceDetailPage() {
   const [objectGroups, setObjectGroups] = useState<
     { id: number; name: string; group_type: string; description: string | null; is_enabled: boolean; version: number }[]
   >([]);
+  const [egresses, setEgresses] = useState<DeviceEgressRow[]>([]);
+  const [egressModalOpen, setEgressModalOpen] = useState(false);
+  const [egressLineId, setEgressLineId] = useState<number | undefined>();
+  const [egressLabel, setEgressLabel] = useState("");
+  const [savingEgress, setSavingEgress] = useState(false);
   const [subscribedDraft, setSubscribedDraft] = useState<number[]>([]);
   const [savingSubscriptions, setSavingSubscriptions] = useState(false);
   const [objectQuery, setObjectQuery] = useState("");
@@ -173,6 +202,93 @@ export function ClientDeviceDetailPage() {
       "/admin/lines?page_size=200"
     );
     setLines(lineRes.items.map(mapLineItem));
+  };
+
+  const loadEgresses = async () => {
+    const rows = await apiGet<Record<string, unknown>[]>(`/admin/client-devices/${id}/egresses`);
+    setEgresses(rows.map(mapDeviceEgressRow));
+  };
+
+  // 可绑定的分流线路：AWG、启用、未占线、节点与本设备现有出口均不同。
+  const egressCandidates = useMemo(() => {
+    if (!device) return [];
+    const usedLineIds = new Set(egresses.map((r) => r.lineId));
+    const usedNodeIds = new Set(
+      egresses.map((r) => r.nodeId).filter((nodeId): nodeId is number => nodeId != null)
+    );
+    return lines.filter(
+      (ln) =>
+        ln.transport === "awg" &&
+        ln.isEnabled &&
+        ln.id !== device.lineId &&
+        ln.clientDeviceId == null &&
+        !usedLineIds.has(ln.id) &&
+        !usedNodeIds.has(ln.nodeId)
+    );
+  }, [device, egresses, lines]);
+
+  const openEgressModal = () => {
+    setEgressLineId(undefined);
+    setEgressLabel("");
+    setEgressModalOpen(true);
+  };
+
+  const bindEgress = async () => {
+    if (!id || !egressLineId) return;
+    setSavingEgress(true);
+    try {
+      await apiPost(`/admin/client-devices/${id}/egresses`, {
+        line_id: egressLineId,
+        label: egressLabel.trim() || null,
+      });
+      message.success("已绑定分流出口，配置将在设备下次心跳时下发");
+      setEgressModalOpen(false);
+      await loadEgresses();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setSavingEgress(false);
+    }
+  };
+
+  const unbindEgress = (row: DeviceEgressRow) => {
+    Modal.confirm({
+      title: `解绑分流出口 #${row.lineId}？`,
+      content:
+        "将停止下发该出口；若盒子端仍有策略引用该隧道，隧道会保留并标记 orphan，需到盒子删除策略后执行强制清理。",
+      okText: "解绑",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          const res = await apiDelete<{ message?: string }>(
+            `/admin/client-devices/${id}/egresses/${row.id}`
+          );
+          message.info(res?.message || "已解绑，等待盒子侧清理隧道");
+          await loadEgresses();
+        } catch (e) {
+          message.error(String(e));
+        }
+      },
+    });
+  };
+
+  const forceCleanEgress = (row: DeviceEgressRow) => {
+    Modal.confirm({
+      title: `强制清理分流出口 #${row.lineId}？`,
+      content:
+        "仅在盒子端已删除引用该隧道的策略后使用。清理后平台记录删除、线路释放，可再次绑定到其他设备。",
+      okText: "强制清理",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await apiPost(`/admin/client-devices/${id}/egresses/${row.id}/force-clean`, {});
+          message.success("已强制清理该分流出口记录");
+          await loadEgresses();
+        } catch (e) {
+          message.error(String(e));
+        }
+      },
+    });
   };
 
   const loadArtifacts = async () => {
@@ -289,7 +405,11 @@ export function ClientDeviceDetailPage() {
     void loadArtifacts().catch(() => undefined);
     void loadPlan().catch(() => undefined);
     void loadObjectGroups().catch(() => undefined);
-    const timer = window.setInterval(() => void load().catch(() => undefined), 15000);
+    void loadEgresses().catch(() => undefined);
+    const timer = window.setInterval(() => {
+      void load().catch(() => undefined);
+      void loadEgresses().catch(() => undefined);
+    }, 15000);
     return () => window.clearInterval(timer);
   }, [id]);
 
@@ -625,6 +745,123 @@ export function ClientDeviceDetailPage() {
                 </Descriptions.Item>
               </Descriptions>
             )}
+          </Card>
+        </Col>
+
+        <Col xs={24}>
+          <Card
+            title="出口与分流（多线路）"
+            extra={
+              writable ? (
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={openEgressModal}
+                  disabled={!device.lineId || egressCandidates.length === 0}
+                  title={
+                    !device.lineId
+                      ? "请先绑定主出口线路"
+                      : egressCandidates.length === 0
+                        ? "没有满足条件的 AWG 线路（需启用、未被占用、节点不重复）"
+                        : undefined
+                  }
+                >
+                  绑定分流出口
+                </Button>
+              ) : null
+            }
+          >
+            <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+              主出口为设备当前绑定线路；分流出口由平台下发、盒子自动建立隧道，隧道状态来自盒子心跳。
+              orphan 表示平台已解绑但盒子本地策略仍引用该隧道，需到盒子删除相关策略后执行强制清理。
+            </Typography.Paragraph>
+            <Table<DeviceEgressRow>
+              size="small"
+              rowKey={(r) => `${r.role}-${r.lineId}`}
+              pagination={false}
+              dataSource={egresses}
+              locale={{ emptyText: "暂无出口记录（未绑定线路或未配置分流出口）" }}
+              columns={[
+                {
+                  title: "角色",
+                  width: 150,
+                  render: (_, r) => (
+                    <Space size={4} wrap>
+                      <Tag color={r.role === "primary" ? "blue" : "geekblue"}>
+                        {r.role === "primary" ? "主出口" : "分流出口"}
+                      </Tag>
+                      {r.orphan ? <Tag color="volcano">orphan</Tag> : null}
+                    </Space>
+                  ),
+                },
+                {
+                  title: "线路",
+                  render: (_, r) => (
+                    <Space direction="vertical" size={0}>
+                      <span>
+                        #{r.lineId} {r.lineName || "-"}
+                      </span>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {[r.nodeName, r.country, r.label, r.platformRef]
+                          .filter(Boolean)
+                          .join(" · ") || "-"}
+                      </Typography.Text>
+                    </Space>
+                  ),
+                },
+                {
+                  title: "隧道",
+                  render: (_, r) => {
+                    const meta = egressStatusMeta(r.tunnelStatus, r.orphan, r.isEnabled);
+                    return (
+                      <Space direction="vertical" size={0}>
+                        <Space size={4} wrap>
+                          <Tag color={meta.color}>{meta.label}</Tag>
+                          {r.iface ? (
+                            <Typography.Text type="secondary">{r.iface}</Typography.Text>
+                          ) : null}
+                        </Space>
+                        {r.message ? (
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            {r.message}
+                          </Typography.Text>
+                        ) : null}
+                      </Space>
+                    );
+                  },
+                },
+                {
+                  title: "最后握手",
+                  width: 110,
+                  render: (_, r) => formatAgeSec(r.lastHandshakeAgeSec),
+                },
+                {
+                  title: "流量（收 / 发）",
+                  width: 170,
+                  render: (_, r) =>
+                    r.rxBytes == null && r.txBytes == null
+                      ? "—"
+                      : `${formatBytes(r.rxBytes)} / ${formatBytes(r.txBytes)}`,
+                },
+                {
+                  title: "操作",
+                  width: 130,
+                  render: (_, r) => {
+                    if (r.role === "primary") return "—";
+                    if (!writable) return "—";
+                    return r.isEnabled ? (
+                      <Button size="small" danger type="link" onClick={() => unbindEgress(r)}>
+                        解绑
+                      </Button>
+                    ) : (
+                      <Button size="small" danger type="link" onClick={() => forceCleanEgress(r)}>
+                        强制清理
+                      </Button>
+                    );
+                  },
+                },
+              ]}
+            />
           </Card>
         </Col>
 
@@ -1042,6 +1279,43 @@ export function ClientDeviceDetailPage() {
             disabled: !!l.clientDeviceId && l.clientDeviceId !== device.id,
           }))}
         />
+      </Modal>
+
+      <Modal
+        title="绑定分流出口"
+        open={egressModalOpen}
+        onCancel={() => setEgressModalOpen(false)}
+        onOk={() => void bindEgress()}
+        okText="绑定"
+        cancelText="取消"
+        confirmLoading={savingEgress}
+        okButtonProps={{ disabled: !egressLineId }}
+      >
+        <Typography.Paragraph type="secondary">
+          绑定后平台立即下发配置，盒子自动建立 awgN 隧道，并按策略路由将命中流量分流到该出口。
+          仅列出与现有出口节点不同、未被占用的 AWG 线路（含主出口最多 5 个）。
+        </Typography.Paragraph>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Select
+            showSearch
+            placeholder="选择线路"
+            style={{ width: "100%" }}
+            value={egressLineId}
+            onChange={setEgressLineId}
+            optionFilterProp="label"
+            notFoundContent="没有满足条件的 AWG 线路（需启用、未被占用、节点不重复）"
+            options={egressCandidates.map((ln) => ({
+              value: ln.id,
+              label: `${lineBindingLabel(ln.tid, ln.nodeName, ln.country)}${ln.name ? ` · ${ln.name}` : ""}`,
+            }))}
+          />
+          <Input
+            placeholder="展示名（可留空，默认使用线路名）"
+            value={egressLabel}
+            onChange={(e) => setEgressLabel(e.target.value)}
+            maxLength={64}
+          />
+        </Space>
       </Modal>
     </div>
   );

@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .socks_parse import parse_socks_address
 
@@ -596,6 +596,25 @@ class ClientActivateResponse(BaseModel):
     tid: str
 
 
+class ClientEgressStatus(BaseModel):
+    """盒子心跳上报的分流出口运行态（ADR-0004 §4.4，camelCase 与 Go 侧一致）。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    platform_ref: str | None = Field(default=None, alias="platformRef", max_length=64)
+    line_id: int | None = Field(default=None, alias="lineId")
+    iface: str | None = Field(default=None, max_length=32)
+    status: str = Field(default="unknown", max_length=16)
+    last_handshake: int | None = Field(default=None, alias="lastHandshake")
+    orphan: bool = False
+    mark: str | None = Field(default=None, max_length=16)
+    table: str | None = Field(default=None, max_length=16)
+    pref: int | None = None
+    rx_bytes: int | None = Field(default=None, alias="rxBytes")
+    tx_bytes: int | None = Field(default=None, alias="txBytes")
+    message: str | None = Field(default=None, max_length=256)
+
+
 class ClientHeartbeatRequest(BaseModel):
     metrics: dict[str, Any] | None = None
     device_name: str | None = Field(default=None, max_length=128)
@@ -610,6 +629,8 @@ class ClientHeartbeatRequest(BaseModel):
     reverse_ssh_status: dict[str, Any] | None = None
     proxy_mode: str | None = Field(default=None, pattern="^(gateway|bypass|transparent)$")
     device_command_ack: dict[str, Any] | None = None
+    # 分流出口运行态（ADR-0004）；老固件不带该字段，按“未上报”处理。
+    egresses: list[ClientEgressStatus] | None = None
 
 
 class ClientRuntimeUpdateIn(BaseModel):
@@ -781,6 +802,19 @@ class DeviceEgressOut(BaseModel):
     bandwidth_mbps: int | None = None
     created_by: str
     created_at: dt.datetime
+    # --- 运行态（ADR-0004 §4.4；盒子未上报时保持默认值） ---
+    # up / down / orphan / conflict / invalid / disabled / unknown
+    tunnel_status: str | None = None
+    iface: str | None = None
+    mark: str | None = None
+    table: str | None = None
+    pref: int | None = None
+    last_handshake_age_sec: int | None = None
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
+    message: str | None = None
+    orphan: bool = False
+    runtime_at: dt.datetime | None = None
 
 
 class ClientDeviceTombstonePurgeIn(BaseModel):

@@ -61,6 +61,8 @@ const TYPE_OPTIONS = [
   { value: "client_offline", label: "客户端离线" },
   { value: "tunnel_down", label: "隧道不通" },
   { value: "tunnel_degraded", label: "隧道异常" },
+  { value: "egress_down", label: "分流出口不可用" },
+  { value: "egress_orphan", label: "分流出口 orphan" },
   { value: "client_egress_drift", label: "客户端出口漂移" },
   { value: "config_apply_failed", label: "配置下发失败" },
 ];

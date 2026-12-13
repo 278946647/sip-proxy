@@ -2978,6 +2978,7 @@ async def _egress_rows_out(
 
     out: list[DeviceEgressOut] = []
     if primary is not None:
+        tunnel = evaluate_tunnel(primary, primary.node, device)
         out.append(
             DeviceEgressOut(
                 id=0,
@@ -2995,10 +2996,25 @@ async def _egress_rows_out(
                 bandwidth_mbps=primary.bandwidth_mbps,
                 created_by="system",
                 created_at=primary.created_at,
+                tunnel_status=tunnel.status,
+                last_handshake_age_sec=tunnel.handshake_age_sec,
+                message=tunnel.detail,
             )
         )
     for row in rows:
         line = lines.get(row.line_id)
+        runtime = _egress_runtime(row)
+        status = str(runtime.get("status") or "").strip() or None
+        if status is None:
+            status = "orphan" if row.orphan else ("disabled" if not row.is_enabled else None)
+        handshake_age: int | None = None
+        try:
+            handshake_at = int(runtime.get("last_handshake") or 0)
+        except (TypeError, ValueError):
+            handshake_at = 0
+        if handshake_at > 0:
+            seen = dt.datetime.fromtimestamp(handshake_at, dt.timezone.utc)
+            handshake_age = max(0, int((utc_now() - seen).total_seconds()))
         out.append(
             DeviceEgressOut(
                 id=row.id,
@@ -3016,9 +3032,31 @@ async def _egress_rows_out(
                 bandwidth_mbps=line.bandwidth_mbps if line else None,
                 created_by=row.created_by,
                 created_at=row.created_at,
+                tunnel_status=status,
+                iface=runtime.get("iface") or None,
+                mark=runtime.get("mark") or None,
+                table=runtime.get("table") or None,
+                pref=runtime.get("pref") or None,
+                last_handshake_age_sec=handshake_age,
+                rx_bytes=runtime.get("rx_bytes"),
+                tx_bytes=runtime.get("tx_bytes"),
+                message=runtime.get("message") or None,
+                orphan=bool(row.orphan),
+                runtime_at=row.runtime_at,
             )
         )
     return out
+
+
+def _egress_runtime(row: DeviceEgress) -> dict[str, Any]:
+    """解析心跳写入的出口运行态快照；损坏或缺失时返回空字典。"""
+    if not row.runtime_json:
+        return {}
+    try:
+        raw = json.loads(row.runtime_json)
+    except json.JSONDecodeError:
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 @router.get("/client-devices/{device_id}/egresses", response_model=list[DeviceEgressOut])

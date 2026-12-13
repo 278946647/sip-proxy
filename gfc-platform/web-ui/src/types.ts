@@ -477,6 +477,91 @@ export function mapClientDeviceDetail(raw: Record<string, unknown>): ClientDevic
   };
 }
 
+/** 设备出口（主出口 + 分流出口），含盒子心跳上报的运行态（ADR-0004）。 */
+export type DeviceEgressRow = {
+  id: number;
+  deviceId: number;
+  lineId: number;
+  role: "primary" | "secondary" | string;
+  label: string | null;
+  isEnabled: boolean;
+  platformRef: string | null;
+  lineName: string | null;
+  nodeId: number | null;
+  nodeName: string | null;
+  country: string | null;
+  transport: string | null;
+  bandwidthMbps: number | null;
+  tunnelStatus: string | null;
+  iface: string | null;
+  mark: string | null;
+  table: string | null;
+  pref: number | null;
+  lastHandshakeAgeSec: number | null;
+  rxBytes: number | null;
+  txBytes: number | null;
+  message: string | null;
+  orphan: boolean;
+  runtimeAt: string | null;
+};
+
+export function mapDeviceEgressRow(raw: Record<string, unknown>): DeviceEgressRow {
+  return {
+    id: Number(raw.id ?? 0),
+    deviceId: Number(raw.device_id ?? 0),
+    lineId: Number(raw.line_id ?? 0),
+    role: String(raw.role ?? "secondary"),
+    label: (raw.label as string | null) ?? null,
+    isEnabled: raw.is_enabled !== false,
+    platformRef: (raw.platform_ref as string | null) ?? null,
+    lineName: (raw.line_name as string | null) ?? null,
+    nodeId: (raw.node_id as number | null) ?? null,
+    nodeName: (raw.node_name as string | null) ?? null,
+    country: (raw.country as string | null) ?? null,
+    transport: (raw.transport as string | null) ?? null,
+    bandwidthMbps: (raw.bandwidth_mbps as number | null) ?? null,
+    tunnelStatus: (raw.tunnel_status as string | null) ?? null,
+    iface: (raw.iface as string | null) ?? null,
+    mark: (raw.mark as string | null) ?? null,
+    table: (raw.table as string | null) ?? null,
+    pref: (raw.pref as number | null) ?? null,
+    lastHandshakeAgeSec: (raw.last_handshake_age_sec as number | null) ?? null,
+    rxBytes: (raw.rx_bytes as number | null) ?? null,
+    txBytes: (raw.tx_bytes as number | null) ?? null,
+    message: (raw.message as string | null) ?? null,
+    orphan: Boolean(raw.orphan),
+    runtimeAt: (raw.runtime_at as string | null) ?? null,
+  };
+}
+
+export function egressStatusMeta(
+  status: string | null,
+  orphan: boolean,
+  isEnabled: boolean
+): { color: string; label: string } {
+  if (orphan) return { color: "volcano", label: "orphan（已解绑·策略仍引用）" };
+  switch (status) {
+    case "up":
+    case "healthy":
+      return { color: "green", label: "运行中" };
+    case "degraded":
+      return { color: "orange", label: "降级" };
+    case "down":
+    case "critical":
+      return { color: "red", label: "不通" };
+    case "conflict":
+      return { color: "volcano", label: "冲突（禁止重建）" };
+    case "invalid":
+      return { color: "red", label: "配置无效" };
+    case "orphan":
+      return { color: "volcano", label: "orphan（已解绑·策略仍引用）" };
+    case "disabled":
+      return { color: "default", label: "已停用" };
+    default:
+      return { color: "default", label: isEnabled ? "待上报" : "未启用" };
+  }
+}
+
 export function mapDeviceGroup(raw: Record<string, unknown>): DeviceGroup {
   return {
     id: raw.id as number,
@@ -580,7 +665,9 @@ export function alertCategory(type: string): "socks" | "node" | "client" | "othe
     type === "client_egress_drift" ||
     type === "client_offline" ||
     type === "tunnel_down" ||
-    type === "tunnel_degraded"
+    type === "tunnel_degraded" ||
+    type === "egress_down" ||
+    type === "egress_orphan"
   ) {
     return "client";
   }
@@ -603,6 +690,8 @@ export function alertTypeLabel(type: string): string {
   if (type === "client_offline") return "客户端离线";
   if (type === "tunnel_down") return "隧道不通";
   if (type === "tunnel_degraded") return "隧道异常";
+  if (type === "egress_down") return "分流出口不可用";
+  if (type === "egress_orphan") return "分流出口 orphan";
   if (type === "config_apply_failed") return "配置失败";
   if (type.startsWith("traffic_quota_")) return "流量配额";
   return type;

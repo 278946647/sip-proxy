@@ -137,6 +137,17 @@ def _migrate_sync(sync_conn: Connection) -> None:
             if col not in existing:
                 sync_conn.execute(text(sql))
 
+    # 分流出口运行态（ADR-0004 阶段 C：心跳上报 status/lastHandshake/rx/tx）。
+    if _table_exists(sync_conn, "device_egress"):
+        existing = _cols(sync_conn, "device_egress")
+        for col, sql in {
+            "runtime_json": "ALTER TABLE device_egress ADD COLUMN runtime_json TEXT",
+            "runtime_at": "ALTER TABLE device_egress ADD COLUMN runtime_at DATETIME",
+            "orphan": "ALTER TABLE device_egress ADD COLUMN orphan BOOLEAN DEFAULT 0",
+        }.items():
+            if col not in existing:
+                sync_conn.execute(text(sql))
+
     artifact_cols = {
         "kind": "ALTER TABLE runtime_artifacts ADD COLUMN kind VARCHAR(16) DEFAULT 'runtime'",
         "product_version": (

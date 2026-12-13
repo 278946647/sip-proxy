@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import json
 from typing import Any
 
@@ -7,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .models import ClientDevice, Line, Node, SocksProfile
+from .models import ClientDevice, DeviceEgress, Line, Node, SocksProfile
 from .node_health_settings import load_health_thresholds
 from .node_online import node_is_online
 from .node_traffic import (
@@ -140,6 +141,72 @@ def _resource_alert_items(
     return items
 
 
+def _egress_runtime(row: DeviceEgress) -> dict[str, Any]:
+    """心跳写入的出口运行态快照；缺失或损坏时为空。"""
+    if not row.runtime_json:
+        return {}
+    try:
+        raw = json.loads(row.runtime_json)
+    except json.JSONDecodeError:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _egress_alert_items(
+    device: ClientDevice,
+    rows: list[DeviceEgress],
+    lines: dict[int, Line],
+    now: dt.datetime,
+) -> list[dict[str, Any]]:
+    """分流出口故障：隧道不通 / orphan（平台已解绑但本地策略仍引用）。"""
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        line = lines.get(row.line_id)
+        if line is None or not line.is_enabled:
+            continue
+        runtime = _egress_runtime(row)
+        status = str(runtime.get("status") or "").strip()
+        runtime_ago = seconds_ago(row.runtime_at)
+        if runtime_ago is None or runtime_ago > settings.client_offline_threshold_seconds:
+            # 从未上报或上报已过期（老固件 / 盒子已停报）：不推断出口故障。
+            continue
+        if row.orphan or status in ("orphan", "conflict"):
+            items.append(
+                {
+                    "id": _alert_id("egress_orphan", line.node_id, line.id, device.id),
+                    "node_id": line.node_id,
+                    "line_id": line.id,
+                    "device_id": device.id,
+                    "level": "warn",
+                    "type": "egress_orphan",
+                    "message": (
+                        f"设备 {device.name}(#{device.id}) 分流出口 线路 "
+                        f"{line.name}(#{line.id}) 平台已解绑，但盒子策略仍引用（orphan）；"
+                        "请到盒子删除相关策略后执行强制清理"
+                    ),
+                    "created_at": now,
+                }
+            )
+        elif row.is_enabled and status in ("down", "invalid"):
+            detail = str(runtime.get("message") or "").strip() or "无握手"
+            items.append(
+                {
+                    "id": _alert_id("egress_down", line.node_id, line.id, device.id),
+                    "node_id": line.node_id,
+                    "line_id": line.id,
+                    "device_id": device.id,
+                    "level": "warn",
+                    "type": "egress_down",
+                    "message": (
+                        f"设备 {device.name}(#{device.id}) 分流出口 线路 "
+                        f"{line.name}(#{line.id}) 隧道不可用：{detail}"
+                    ),
+                    "created_at": now,
+                }
+            )
+    return items
+
+
 async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
     """Return alerts for faults that exist right now (not historical log)."""
     now = utc_now()
@@ -252,6 +319,25 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
             .options(selectinload(ClientDevice.line).selectinload(Line.node))
         )
     ).scalars().all()
+    egress_rows = (
+        await session.execute(
+            select(DeviceEgress).where(
+                DeviceEgress.device_id.in_([d.id for d in devices])
+            )
+        )
+    ).scalars().all()
+    egress_by_device: dict[int, list[DeviceEgress]] = {}
+    for row in egress_rows:
+        egress_by_device.setdefault(row.device_id, []).append(row)
+    egress_line_ids = {row.line_id for row in egress_rows}
+    egress_lines: dict[int, Line] = {}
+    if egress_line_ids:
+        egress_lines = {
+            ln.id: ln
+            for ln in (
+                await session.execute(select(Line).where(Line.id.in_(egress_line_ids)))
+            ).scalars().all()
+        }
     for device in devices:
         line = device.line
         # 客户端离线 / 隧道不通：仅对「已绑线且线路启用」的设备判定，
@@ -302,6 +388,16 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
                             "created_at": now,
                         }
                     )
+
+            if online and egress_by_device.get(device.id):
+                out.extend(
+                    _egress_alert_items(
+                        device,
+                        egress_by_device[device.id],
+                        egress_lines,
+                        now,
+                    )
+                )
 
         if device.egress_drift_since is None:
             continue

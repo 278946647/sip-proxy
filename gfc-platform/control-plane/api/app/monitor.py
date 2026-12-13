@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 from sqlalchemy import select
@@ -10,7 +11,7 @@ from sqlalchemy.orm import selectinload
 from .alert_handling import prune_resolved
 from .alerts import notify_alert
 from .db import async_session_factory
-from .models import ClientDevice, Line, Node, SocksProfile
+from .models import ClientDevice, DeviceEgress, Line, Node, SocksProfile
 from .node_health import emit_alert
 from .node_online import node_is_online
 from .settings import settings
@@ -165,6 +166,103 @@ async def check_tunnel_health(
             )
 
 
+async def check_egress_health(
+    session: AsyncSession,
+    streaks: dict[int, int],
+) -> None:
+    """分流出口健康告警：隧道不通需连续确认；orphan 立即上报（ADR-0004 阶段 C）。"""
+    devices = (
+        await session.execute(
+            select(ClientDevice)
+            .where(ClientDevice.is_active.is_(True))
+            .where(ClientDevice.line_id.is_not(None))
+            .options(selectinload(ClientDevice.line))
+        )
+    ).scalars().all()
+    if not devices:
+        return
+    by_id = {d.id: d for d in devices}
+    rows = (
+        await session.execute(
+            select(DeviceEgress).where(DeviceEgress.device_id.in_(list(by_id)))
+        )
+    ).scalars().all()
+    if not rows:
+        return
+    lines = {
+        ln.id: ln
+        for ln in (
+            await session.execute(
+                select(Line).where(Line.id.in_({row.line_id for row in rows}))
+            )
+        ).scalars().all()
+    }
+    for row in rows:
+        line = lines.get(row.line_id)
+        device = by_id.get(row.device_id)
+        if (
+            line is None
+            or not line.is_enabled
+            or device is None
+            or not _client_online(device)
+        ):
+            streaks.pop(row.id, None)
+            continue
+        runtime: dict = {}
+        if row.runtime_json:
+            try:
+                raw = json.loads(row.runtime_json)
+                if isinstance(raw, dict):
+                    runtime = raw
+            except json.JSONDecodeError:
+                runtime = {}
+        status = str(runtime.get("status") or "").strip()
+        ago = seconds_ago(row.runtime_at)
+        if ago is None or ago > settings.client_offline_threshold_seconds:
+            # 未上报或上报过期（老固件）：不推断出口故障。
+            streaks.pop(row.id, None)
+            continue
+
+        if row.orphan or status in ("orphan", "conflict"):
+            streaks.pop(row.id, None)
+            alert_type, level = "egress_orphan", "warn"
+            msg = (
+                f"设备 {device.name}(#{device.id}) 分流出口 线路 {line.name}(#{line.id}) "
+                "平台已解绑，但盒子策略仍引用（orphan）；请清理策略后执行强制清理"
+            )
+        elif row.is_enabled and status in ("down", "invalid"):
+            streak = streaks.get(row.id, 0) + 1
+            streaks[row.id] = streak
+            if streak < CLIENT_TUNNEL_CONFIRM_TICKS:
+                continue
+            detail = str(runtime.get("message") or "").strip() or "无握手"
+            alert_type, level = "egress_down", "warn"
+            msg = (
+                f"设备 {device.name}(#{device.id}) 分流出口 线路 {line.name}(#{line.id}) "
+                f"隧道不可用：{detail}"
+            )
+        else:
+            streaks.pop(row.id, None)
+            continue
+
+        created = await emit_alert(
+            session,
+            node_id=line.node_id,
+            line_id=line.id,
+            device_id=device.id,
+            level=level,
+            alert_type=alert_type,
+            message=msg,
+        )
+        if created:
+            notify_alert(
+                subject=f"[GFC] Egress {alert_type}: {device.name}",
+                body=msg,
+                level=level,
+                alert_type=alert_type,
+            )
+
+
 async def probe_all_socks(session: AsyncSession) -> None:
     rows = (await session.execute(select(SocksProfile))).scalars().all()
     for sp in rows:
@@ -201,6 +299,7 @@ async def monitor_loop(stop: asyncio.Event) -> None:
     online_state: dict[int, bool] = {}
     client_online_state: dict[int, bool] = {}
     tunnel_streaks: dict[int, int] = {}
+    egress_streaks: dict[int, int] = {}
     interval = max(15, settings.monitor_interval_seconds)
     logger.info("monitor loop started (interval=%ss)", interval)
     while not stop.is_set():
@@ -209,6 +308,7 @@ async def monitor_loop(stop: asyncio.Event) -> None:
                 await check_nodes_offline(session, online_state)
                 await check_clients_offline(session, client_online_state)
                 await check_tunnel_health(session, tunnel_streaks)
+                await check_egress_health(session, egress_streaks)
                 await probe_all_socks(session)
                 await prune_resolved(session)
                 await session.commit()

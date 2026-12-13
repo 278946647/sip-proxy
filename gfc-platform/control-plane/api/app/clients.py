@@ -29,6 +29,7 @@ from .models import (
     ClientDeviceTombstone,
     ClientToken,
     ConfigBundle,
+    DeviceEgress,
     FlowStat,
     Line,
     RuntimeArtifact,
@@ -37,6 +38,7 @@ from .schemas import (
     ClientActivateIn,
     ClientActivateResponse,
     ClientConfigAckIn,
+    ClientEgressStatus,
     ClientHeartbeatRequest,
     ClientHeartbeatResponse,
     ClientRuntimeUpdateIn,
@@ -57,7 +59,7 @@ from .reverse_ssh import (
 from .webssh_keys import webssh_public_key_line
 from .security import hash_token, load_token_secrets, new_token
 from .settings import settings
-from .timeutil import utc_now
+from .timeutil import ensure_utc, utc_now
 
 router = APIRouter(prefix="/clients", tags=["clients"])
 logger = logging.getLogger(__name__)
@@ -350,6 +352,99 @@ async def _record_tunnel_flow(
     await session.execute(delete(FlowStat).where(FlowStat.window_start < cutoff))
 
 
+def _egress_flow_delta(
+    prev: dict[str, Any] | None,
+    report: ClientEgressStatus,
+    now: dt.datetime,
+    prev_at: dt.datetime | None,
+) -> tuple[int, int, int] | None:
+    """按两次心跳的累计计数算增量，返回 (bytes_in, bytes_out, window_seconds)。
+
+    盒子 `wg show transfer` 的 rx/tx 是接口生命周期内的累计值；接口重建
+    （reconcile / 重启）后计数归零，delta 为负，丢弃该样本并以本次计数为新基线。
+    """
+    if not isinstance(prev, dict) or prev_at is None:
+        return None
+    if report.rx_bytes is None or report.tx_bytes is None:
+        return None
+    try:
+        prev_rx = int(prev.get("rx_bytes") or 0)
+        prev_tx = int(prev.get("tx_bytes") or 0)
+    except (TypeError, ValueError):
+        return None
+    delta_rx = report.rx_bytes - prev_rx
+    delta_tx = report.tx_bytes - prev_tx
+    if delta_rx < 0 or delta_tx < 0 or (delta_rx == 0 and delta_tx == 0):
+        return None
+    window = int((now - ensure_utc(prev_at)).total_seconds())
+    if window < 1:
+        return None
+    return delta_rx, delta_tx, window
+
+
+async def _apply_egress_reports(
+    session: AsyncSession,
+    device: ClientDevice,
+    reports: list[ClientEgressStatus] | None,
+) -> None:
+    """保存分流出口运行态（ADR-0004 §4.4），并把流量增量归集到对应线路（D11）。"""
+    if not reports:
+        return
+    rows = (
+        await session.execute(
+            select(DeviceEgress).where(DeviceEgress.device_id == device.id)
+        )
+    ).scalars().all()
+    if not rows:
+        return
+    by_line = {r.line_id: r for r in rows}
+    by_ref = {f"pline-{r.line_id}": r for r in rows}
+    lines = {
+        ln.id: ln
+        for ln in (
+            await session.execute(
+                select(Line).where(Line.id.in_([r.line_id for r in rows]))
+            )
+        ).scalars().all()
+    }
+    now = utc_now()
+    for report in reports:
+        row = by_line.get(report.line_id) if report.line_id else None
+        if row is None and report.platform_ref:
+            row = by_ref.get(report.platform_ref.strip())
+        if row is None:
+            # 平台已强制清理、盒子尚未删除隧道：无行可写，下一轮 reconcile 自愈。
+            continue
+        prev: dict[str, Any] | None = None
+        if row.runtime_json:
+            try:
+                raw = json.loads(row.runtime_json)
+                if isinstance(raw, dict):
+                    prev = raw
+            except json.JSONDecodeError:
+                prev = None
+        flow = _egress_flow_delta(prev, report, now, row.runtime_at)
+        row.runtime_json = json.dumps(report.model_dump(), ensure_ascii=False)
+        row.runtime_at = now
+        row.orphan = bool(report.orphan) or report.status == "orphan"
+        session.add(row)
+        line = lines.get(row.line_id)
+        if flow and line is not None:
+            delta_rx, delta_tx, window = flow
+            session.add(
+                FlowStat(
+                    node_id=line.node_id,
+                    line_id=line.id,
+                    window_start=now,
+                    window_seconds=window,
+                    bytes_in=delta_rx,
+                    bytes_out=delta_tx,
+                    active_conns=0,
+                    iface=report.iface,
+                )
+            )
+
+
 @router.post("/heartbeat", response_model=ClientHeartbeatResponse)
 async def client_heartbeat(
     body: ClientHeartbeatRequest,
@@ -447,6 +542,8 @@ async def client_heartbeat(
         else:
             device.egress_drift_since = None
         await _record_tunnel_flow(session, device, body.metrics)
+    if body.egresses:
+        await _apply_egress_reports(session, device, body.egresses)
     session.add(device)
     await session.commit()
     if key_updated:

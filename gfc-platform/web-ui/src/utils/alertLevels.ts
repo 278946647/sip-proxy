@@ -48,7 +48,9 @@ function matchesMenu(menuKey: string, type: string): boolean {
         type === "client_egress_drift" ||
         type === "client_offline" ||
         type === "tunnel_down" ||
-        type === "tunnel_degraded"
+        type === "tunnel_degraded" ||
+        type === "egress_down" ||
+        type === "egress_orphan"
       );
     case "proxies":
       return type.startsWith("socks_down_");
