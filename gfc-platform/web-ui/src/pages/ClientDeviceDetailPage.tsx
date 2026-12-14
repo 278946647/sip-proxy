@@ -1,4 +1,4 @@
-import { ArrowLeftOutlined, DeleteOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, DeleteOutlined, MoreOutlined } from "@ant-design/icons";
 import {
   Alert,
   Button,
@@ -6,17 +6,17 @@ import {
   Checkbox,
   Col,
   Descriptions,
+  Dropdown,
   Input,
   Modal,
-  Progress,
   Radio,
   Row,
   Select,
   Space,
-  Statistic,
   Steps,
   Switch,
   Table,
+  Tabs,
   Tag,
   Typography,
   message,
@@ -92,10 +92,6 @@ function pct(n: number | undefined) {
 function formatMbps(n: number | undefined) {
   if (n == null || Number.isNaN(n)) return "—";
   return `${n.toFixed(2)} Mbps`;
-}
-
-function metricDashPercent(n: number | undefined) {
-  return pct(n) ?? 0;
 }
 
 function egressTargetLabel(target: string | null | undefined) {
@@ -593,46 +589,56 @@ export function ClientDeviceDetailPage() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }} wrap>
+      <Space style={{ marginBottom: 12 }} wrap>
         <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/client-devices")}>
           返回列表
         </Button>
         {perms.canRemoteAccess && device.reverseSshPort && device.sshPublicKeyRegistered && device.managementState === "online" && (
-          <Space>
+          <>
             <Button type="primary" onClick={() => void openRemoteTarget(device.id, "ssh", device.name)}>
               远程 SSH
             </Button>
             <Button onClick={() => void openRemoteTarget(device.id, "web", device.name)}>Web 管理</Button>
             <Button onClick={() => void openRemoteTarget(device.id, "flash", device.name)}>刷码协助</Button>
-          </Space>
+          </>
         )}
-        {writable ? (
-          <Button
-            danger
-            onClick={() =>
-              confirmSoftFactoryReset(
-                device.name,
-                device.lineTid || device.name,
-                () => softFactoryReset()
-              )
-            }
+        {writable || perms.canDeleteStructural || isOperatorDeletableClient(device) ? (
+          <Dropdown
+            menu={{
+              items: [
+                ...(writable ? [{ key: "reset", danger: true, label: "软恢复出厂" }] : []),
+                ...(perms.canDeleteStructural || isOperatorDeletableClient(device)
+                  ? [
+                      {
+                        key: "retire",
+                        danger: true,
+                        label: (
+                          <span>
+                            <DeleteOutlined /> 硬退库
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
+              ],
+              onClick: ({ key }) => {
+                if (key === "reset") {
+                  confirmSoftFactoryReset(
+                    device.name,
+                    device.lineTid || device.name,
+                    () => softFactoryReset()
+                  );
+                } else if (key === "retire") {
+                  confirmHardRetire(device.name, () => removeDevice(), {
+                    codeCleared: device.codeCleared,
+                    lineBound: !!device.lineId,
+                  });
+                }
+              },
+            }}
           >
-            软恢复出厂
-          </Button>
-        ) : null}
-        {perms.canDeleteStructural || isOperatorDeletableClient(device) ? (
-          <Button
-            danger
-            icon={<DeleteOutlined />}
-            onClick={() =>
-              confirmHardRetire(device.name, () => removeDevice(), {
-                codeCleared: device.codeCleared,
-                lineBound: !!device.lineId,
-              })
-            }
-          >
-            硬退库
-          </Button>
+            <Button icon={<MoreOutlined />}>更多</Button>
+          </Dropdown>
         ) : null}
       </Space>
 
@@ -670,9 +676,66 @@ export function ClientDeviceDetailPage() {
         ) : null}
       </Typography.Paragraph>
 
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <Card title="关联线路">
+      <Row gutter={[12, 12]} style={{ marginBottom: 4 }}>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Typography.Text type="secondary">CPU</Typography.Text>
+            <div style={{ fontSize: 22, fontWeight: 600 }}>
+              {hasMetrics && m?.cpuPercent != null ? `${m.cpuPercent.toFixed(0)}%` : "—"}
+            </div>
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Typography.Text type="secondary">内存</Typography.Text>
+            <div style={{ fontSize: 22, fontWeight: 600 }}>
+              {hasMetrics && memPct != null ? `${memPct.toFixed(0)}%` : "—"}
+            </div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {hasMetrics && m?.memoryUsedMb != null && m?.memoryTotalMb != null
+                ? `${m.memoryUsedMb} / ${m.memoryTotalMb} MB`
+                : " "}
+            </Typography.Text>
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Typography.Text type="secondary">连接数</Typography.Text>
+            <div style={{ fontSize: 22, fontWeight: 600 }}>
+              {hasMetrics && m?.connectionCount != null ? m.connectionCount : "—"}
+            </div>
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Typography.Text type="secondary">隧道流量</Typography.Text>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>
+              下行 {formatMbps(m?.downloadMbps)}
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>
+              上行 {formatMbps(m?.uploadMbps)}
+            </div>
+          </Card>
+        </Col>
+      </Row>
+      <Typography.Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 12 }}>
+        {hasMetrics && m?.updatedAt
+          ? `指标更新于 ${formatApiTime(m.updatedAt, "HH:mm:ss")}`
+          : metricsOnline
+            ? "等待设备上报指标"
+            : "设备离线"}
+      </Typography.Text>
+
+      <Tabs
+        defaultActiveKey="overview"
+        items={[
+          {
+            key: "overview",
+            label: "概览",
+            children: (
+              <Row gutter={[16, 16]}>
+                <Col xs={24} lg={12}>
+                  <Card title="关联线路">
             {device.lineId ? (
               <Descriptions column={1} size="small">
                 <Descriptions.Item label="线路">
@@ -904,8 +967,15 @@ export function ClientDeviceDetailPage() {
             />
           </Card>
         </Col>
-
-        <Col xs={24}>
+              </Row>
+            ),
+          },
+          {
+            key: "network",
+            label: "网络与分流",
+            children: (
+              <Row gutter={[16, 16]}>
+        <Col xs={24} lg={12}>
           <Card title="代理模式（分流范围）">
             <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
               与盒子「代理模式」三档一一对应：规则分流 / 全局代理 / 直连。任一端修改都会同步到另一端。
@@ -949,7 +1019,7 @@ export function ClientDeviceDetailPage() {
           </Card>
         </Col>
 
-        <Col xs={24}>
+        <Col xs={24} lg={12}>
           <Card title="DNS 配置（随线路下发）">
             {!device.lineId ? (
               <Typography.Text type="secondary">设备尚未分配线路，无法配置线路 DNS。</Typography.Text>
@@ -1020,83 +1090,15 @@ export function ClientDeviceDetailPage() {
             )}
           </Card>
         </Col>
-
-        <Col xs={24}>
-          <Card
-            title="运行指标"
-            extra={
-              hasMetrics && m?.updatedAt ? (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  更新于 {formatApiTime(m.updatedAt, "HH:mm:ss")}
-                </Typography.Text>
-              ) : (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {metricsOnline ? "等待设备上报" : "设备离线"}
-                </Typography.Text>
-              )
-            }
-          >
-            <Row gutter={[16, 16]}>
-              <Col xs={24} sm={12} md={6}>
-                <Card type="inner" title="CPU">
-                  <Statistic
-                    value={hasMetrics ? (pct(m?.cpuPercent)?.toFixed(1) ?? "—") : "—"}
-                    suffix={hasMetrics && m?.cpuPercent != null ? "%" : undefined}
-                  />
-                  <Progress
-                    type="dashboard"
-                    size={80}
-                    percent={metricDashPercent(m?.cpuPercent)}
-                    format={(p) => (hasMetrics && m?.cpuPercent != null ? `${p?.toFixed(0)}%` : "—")}
-                    style={{ marginTop: 8 }}
-                  />
-                </Card>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Card type="inner" title="内存">
-                  <Statistic
-                    value={
-                      hasMetrics && m?.memoryUsedMb != null && m?.memoryTotalMb != null
-                        ? `${m.memoryUsedMb} / ${m.memoryTotalMb}`
-                        : "—"
-                    }
-                    suffix={hasMetrics && m?.memoryUsedMb != null ? "MB" : undefined}
-                  />
-                  <Progress
-                    type="dashboard"
-                    size={80}
-                    percent={metricDashPercent(memPct)}
-                    strokeColor="#722ed1"
-                    format={(p) => (hasMetrics && memPct != null ? `${p?.toFixed(0)}%` : "—")}
-                    style={{ marginTop: 8 }}
-                  />
-                </Card>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Card type="inner" title="连接数">
-                  <Statistic
-                    value={hasMetrics && m?.connectionCount != null ? m.connectionCount : "—"}
-                    suffix={hasMetrics && m?.connectionCount != null ? "条" : undefined}
-                  />
-                </Card>
-              </Col>
-              <Col xs={24} sm={12} md={6}>
-                <Card type="inner" title="隧道流量">
-                  <div style={{ marginBottom: 8 }}>
-                    <Typography.Text type="secondary">下行 </Typography.Text>
-                    {formatMbps(m?.downloadMbps)}
-                  </div>
-                  <div>
-                    <Typography.Text type="secondary">上行 </Typography.Text>
-                    {formatMbps(m?.uploadMbps)}
-                  </div>
-                </Card>
-              </Col>
-            </Row>
-          </Card>
-        </Col>
-
-        <Col xs={24}>
+              </Row>
+            ),
+          },
+          {
+            key: "version",
+            label: "版本与升级",
+            children: (
+              <Row gutter={[16, 16]}>
+        <Col xs={24} lg={12}>
           <Card title="软件版本 / 升级">
             <Descriptions column={{ xs: 1, sm: 3 }} size="small" style={{ marginBottom: 12 }}>
               <Descriptions.Item label="产品版本">{device.agentVersion || "—"}</Descriptions.Item>
@@ -1185,7 +1187,7 @@ export function ClientDeviceDetailPage() {
           </Card>
         </Col>
 
-        <Col xs={24}>
+        <Col xs={24} lg={12}>
           <Card title="对象订阅" extra={objectGroups.length > 0 && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               勾选后盒子下次同步（5 分钟）拉取这些对象组
@@ -1321,7 +1323,14 @@ export function ClientDeviceDetailPage() {
             )}
           </Card>
         </Col>
-
+              </Row>
+            ),
+          },
+          {
+            key: "device",
+            label: "设备与接入",
+            children: (
+              <Row gutter={[16, 16]}>
         <Col xs={24}>
           <Card title="远程接入与设备信息">
             <Descriptions column={{ xs: 1, sm: 2 }} size="small">
@@ -1332,9 +1341,6 @@ export function ClientDeviceDetailPage() {
               </Descriptions.Item>
               <Descriptions.Item label="路由工作模式">
                 {PROXY_MODE_LABEL[device.proxyMode] ?? device.proxyMode}
-              </Descriptions.Item>
-              <Descriptions.Item label="代理模式">
-                {ROUTING_SCHEME_LABEL[device.routingScheme]}
               </Descriptions.Item>
               <Descriptions.Item label="反代 SSH 端口">
                 <Typography.Text code>{device.reverseSshPort ?? "-"}</Typography.Text>
@@ -1363,7 +1369,12 @@ export function ClientDeviceDetailPage() {
             ) : null}
           </Card>
         </Col>
-      </Row>
+              </Row>
+            ),
+          },
+        ]}
+      />
+
 
       <Modal
         title="更换关联线路"
