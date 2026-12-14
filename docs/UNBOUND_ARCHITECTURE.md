@@ -180,6 +180,12 @@ forward-zone:
   按 `SOCKS 主 → WAN 主 → WAN 备 → local` 探测切换（见 `SINGBOX_ARCHITECTURE.md` §9）。
 - 本地与平台双向同步：盒子改国际 DNS → `PATCH /clients/me/runtime` → 平台写 `Line` +
   `dns_updated_at/by` → 双向下发；失败标记 `dns_pending_sync`（last-write-wins，不上锁）。
+- 读取侧一致性：`GET /settings` 在 `dns_pending_sync=false` 时用 bundle 的 `dns` 覆盖国际
+  DNS 字段（`dns_source=platform`），保证平台改完盒子 UI 立即显示真实值。
+- 国内 DNS 本机权威：修改后写 `/etc/unbound/dns_local.json`，渲染器在 bundle 之上叠加，
+  平台刷新 bundle 也不会回退国内上游；国内修改不上报平台。
+- 部署形态拆分：`proxy_mode` 未变化时后端直接剔除该字段，DNS/日志保存不再触发
+  网络确认与 120 秒回滚倒计时。
 
 ### 5.3 Alignment with nft `ext_const`
 

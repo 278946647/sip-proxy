@@ -2,6 +2,7 @@ package unbound
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,6 +49,27 @@ func payloadString(v any) string {
 		return ""
 	}
 	return s
+}
+
+// loadLocalDNSOverride 读取本机 DNS 覆盖：国内 DNS 只在盒子本地生效，
+// 平台 bundle 刷新后仍需保留，因此渲染时以该文件为准。
+func loadLocalDNSOverride(cfg *config.Config) (DNSUpstream, bool) {
+	if cfg == nil {
+		return DNSUpstream{}, false
+	}
+	path := filepath.Join(filepath.Dir(cfg.Paths.UnboundConfig), "dns_local.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return DNSUpstream{}, false
+	}
+	var data map[string]any
+	if json.Unmarshal(raw, &data) != nil {
+		return DNSUpstream{}, false
+	}
+	return DNSUpstream{
+		Domestic:          payloadString(data["domestic"]),
+		DomesticSecondary: payloadString(data["domesticSecondary"]),
+	}, true
 }
 
 func upstreamFromPayload(payload map[string]any) DNSUpstream {
@@ -141,6 +163,14 @@ func (r *Renderer) Render(payload map[string]any) error {
 		return err
 	}
 	up := upstreamFromPayload(payload)
+	if ov, ok := loadLocalDNSOverride(r.cfg); ok {
+		if ov.Domestic != "" {
+			up.Domestic = ov.Domestic
+		}
+		if ov.DomesticSecondary != "" {
+			up.DomesticSecondary = ov.DomesticSecondary
+		}
+	}
 	if err := r.patchDomesticInclude(up); err != nil {
 		return err
 	}

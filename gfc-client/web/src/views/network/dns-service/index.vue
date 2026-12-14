@@ -113,7 +113,16 @@ async function saveUpstream() {
       dns_doh: upstream.doh,
       dns_ecs: upstream.ecs,
     })
-    upstreamMsg.value = res.ok ? '上游设置已保存并重载 DNS（国际 DNS 会同步到平台线路）。' : (res.error?.message ?? '保存失败')
+    if (!res.ok) {
+      upstreamMsg.value = res.error?.message ?? '保存失败'
+      return
+    }
+    const reload = res.data?.dns_reload as { ok?: boolean; message?: string } | undefined
+    upstreamMsg.value =
+      reload && reload.ok === false
+        ? (reload.message ?? 'DNS 已保存，但 unbound 重载失败')
+        : '上游设置已保存并重载 DNS；国际 DNS 已同步到平台线路。'
+    await loadUpstream()
   } finally {
     upstreamSaving.value = false
   }

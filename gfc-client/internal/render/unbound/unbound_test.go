@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/278946647/sip-proxy/gfc-client/internal/config"
 )
 
 func TestPatchOpenWrtPathsTrustAnchorAndChroot(t *testing.T) {
@@ -106,6 +108,26 @@ func TestUpstreamFromPayloadPrimarySecondary(t *testing.T) {
 	if defaults.Domestic != "223.5.5.5" || defaults.DomesticSecondary != "119.29.29.29" ||
 		defaults.Intl != "1.1.1.1" || defaults.Mode != "doh" {
 		t.Fatalf("defaults wrong: %+v", defaults)
+	}
+}
+
+// 国内 DNS 只在盒子本地生效：bundle 被平台刷新后仍以 dns_local.json 为准。
+func TestLocalDNSOverrideBeatsPayload(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Paths: config.Paths{UnboundConfig: filepath.Join(dir, "unbound.conf")}}
+	if err := os.WriteFile(
+		filepath.Join(dir, "dns_local.json"),
+		[]byte(`{"domestic":"180.76.76.76","domesticSecondary":"114.114.114.114"}`),
+		0o644,
+	); err != nil {
+		t.Fatalf("write override: %v", err)
+	}
+	up, ok := loadLocalDNSOverride(cfg)
+	if !ok || up.Domestic != "180.76.76.76" || up.DomesticSecondary != "114.114.114.114" {
+		t.Fatalf("override not loaded: %+v ok=%v", up, ok)
+	}
+	if _, ok := loadLocalDNSOverride(&config.Config{}); ok {
+		t.Fatal("empty cfg must not report override")
 	}
 }
 

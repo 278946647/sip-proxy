@@ -1369,6 +1369,31 @@ func (s *Server) getSettings(c *gin.Context) {
 	settings["lan_bridge_ports"] = transparent.BridgePorts(lanIf)
 	settings["routing_mode"] = singbox.NewRenderer(s.cfg).RoutingMode()
 	settings["default_action"] = s.policyRouting().GetSettings().DefaultAction
+	// 平台线路是国际 DNS 的权威源；本地有未同步变更时（pending_sync）以本地为准。
+	if bundle := s.engine.LoadBundle(); bundle != nil {
+		if dnsMap, ok := bundle["dns"].(map[string]any); ok {
+			pending, _ := settings["dns_pending_sync"].(bool)
+			if !pending {
+				if v := settingsString(dnsMap["intlServer"]); v != "" {
+					settings["dns_intl"] = v
+				}
+				settings["dns_intl_secondary"] = settingsString(dnsMap["intlServerSecondary"])
+				if v := settingsString(dnsMap["intlMode"]); v != "" {
+					settings["dns_intl_mode"] = v
+				}
+				if b, ok := dnsMap["intlFallback"].(bool); ok {
+					settings["dns_intl_fallback"] = b
+				}
+				settings["dns_source"] = "platform"
+			} else {
+				settings["dns_source"] = "local"
+			}
+		}
+	}
+	// 老盒子迁移：确保国内 DNS 覆盖文件存在（渲染器叠加用）。
+	if _, err := os.Stat(dnsLocalOverridePath(s.cfg)); err != nil {
+		s.writeDNSLocalOverride(settings)
+	}
 	liveMode := "standard"
 	if bundle := s.engine.LoadBundle(); bundle != nil {
 		if v := strings.TrimSpace(fmt.Sprint(bundle["liveMode"])); v != "" && v != "<nil>" {
@@ -1591,6 +1616,14 @@ func (s *Server) putSettings(c *gin.Context) {
 		s.fail(c, 400, err.Error())
 		return
 	}
+	// 部署形态未变化时不进入切换流程：DNS/日志等保存不应触发网络确认与回滚倒计时。
+	if mode, ok := body["proxy_mode"].(string); ok {
+		mode = strings.ToLower(strings.TrimSpace(mode))
+		if mode == "" || mode == s.proxyMode.Status().Mode {
+			delete(body, "proxy_mode")
+			delete(body, "confirm_timeout_sec")
+		}
+	}
 	// 分流模式（规则/全局/直连）与 routing_mode 保持单一数据源：
 	// system→split、proxy→global、direct→split（直连由策略 overlay 的 tail 实现）。
 	defaultAction := ""
@@ -1612,6 +1645,7 @@ func (s *Server) putSettings(c *gin.Context) {
 	}
 	before, _ := s.store.GetSettings()
 	dnsChanged := sanitizeDNSBody(body) && dnsDiffers(before, body)
+	intlChanged := dnsIntlDiffers(before, body)
 	_ = s.store.UpdateSettings(body)
 	if dnsChanged {
 		// 本地改国际 DNS：先落本地并立即重渲染，再上报平台写 Line（last-write-wins）。
@@ -1620,7 +1654,9 @@ func (s *Server) putSettings(c *gin.Context) {
 			"dns_updated_by": "box:local",
 		})
 		s.patchBundleDNS()
-		s.syncLocalDNS()
+		if intlChanged {
+			s.syncLocalDNS()
+		}
 	}
 	if defaultAction != "" {
 		svc := s.policyRouting()
@@ -1770,21 +1806,44 @@ func dnsDiffers(before, body map[string]any) bool {
 	return false
 }
 
+// dnsIntlDiffers 判断国际 DNS 是否变化（只有国际侧需要上报平台线路）。
+func dnsIntlDiffers(before, body map[string]any) bool {
+	for _, key := range []string{"dns_intl", "dns_intl_secondary", "dns_intl_mode"} {
+		if v, ok := body[key]; ok && toString(before[key]) != toString(v) {
+			return true
+		}
+	}
+	if v, ok := body["dns_intl_fallback"]; ok {
+		return (before["dns_intl_fallback"] == true) != (toString(v) == "1")
+	}
+	return false
+}
+
+// settingsString 读取 settings/payload 字段，null 与 "<nil>" 都视为空串。
+func settingsString(v any) string {
+	if v == nil {
+		return ""
+	}
+	s := strings.TrimSpace(toString(v))
+	if s == "<nil>" || s == "null" {
+		return ""
+	}
+	return s
+}
+
+// dnsLocalOverridePath 本地 DNS 覆盖文件：国内 DNS 只在本机生效，需在 bundle
+// 被平台刷新后仍然保留，因此单独落盘供渲染器叠加。
+func dnsLocalOverridePath(cfg *config.Config) string {
+	return filepath.Join(filepath.Dir(cfg.Paths.UnboundConfig), "dns_local.json")
+}
+
 // patchBundleDNS 用本地设置覆盖 bundle 的 dns 块，保证 ReloadDNS 立即生效。
 func (s *Server) patchBundleDNS() {
 	st, err := s.store.GetSettings()
 	if err != nil {
 		return
 	}
-	raw, err := os.ReadFile(s.cfg.Paths.ConfigBundle)
-	if err != nil {
-		return
-	}
-	var bundle map[string]any
-	if json.Unmarshal(raw, &bundle) != nil {
-		return
-	}
-	bundle["dns"] = map[string]any{
+	dns := map[string]any{
 		"intlServer":              toString(st["dns_intl"]),
 		"intlServerSecondary":     toString(st["dns_intl_secondary"]),
 		"intlMode":                toString(st["dns_intl_mode"]),
@@ -1792,11 +1851,26 @@ func (s *Server) patchBundleDNS() {
 		"domesticServer":          toString(st["dns_domestic"]),
 		"domesticServerSecondary": toString(st["dns_domestic_secondary"]),
 	}
-	updated, err := json.MarshalIndent(bundle, "", "  ")
-	if err != nil {
-		return
+	if raw, err := os.ReadFile(s.cfg.Paths.ConfigBundle); err == nil {
+		var bundle map[string]any
+		if json.Unmarshal(raw, &bundle) == nil {
+			bundle["dns"] = dns
+			if updated, err := json.MarshalIndent(bundle, "", "  "); err == nil {
+				_ = os.WriteFile(s.cfg.Paths.ConfigBundle, updated, 0o644)
+			}
+		}
 	}
-	_ = os.WriteFile(s.cfg.Paths.ConfigBundle, updated, 0o644)
+	// 国内 DNS 覆盖：平台 bundle 只带默认值，本机修改以此文件为准。
+	s.writeDNSLocalOverride(st)
+}
+
+// writeDNSLocalOverride 落盘国内 DNS 覆盖（仅本机生效，跨 bundle 刷新保留）。
+func (s *Server) writeDNSLocalOverride(st map[string]any) {
+	local, _ := json.MarshalIndent(map[string]any{
+		"domestic":          toString(st["dns_domestic"]),
+		"domesticSecondary": toString(st["dns_domestic_secondary"]),
+	}, "", "  ")
+	_ = os.WriteFile(dnsLocalOverridePath(s.cfg), local, 0o644)
 }
 
 // syncLocalDNS 把本地国际 DNS 上报平台（写 Line + 审计）；失败标记 pending_sync。

@@ -12,7 +12,9 @@ const settings = ref<Record<string, unknown>>({})
 const form = ref({
   proxy_mode: 'gateway',
   dns_domestic: '',
+  dns_domestic_secondary: '',
   dns_intl: '',
+  dns_intl_secondary: '',
 	isp_port: '',
   cpe_port: '',
   spare_ip: '',
@@ -25,6 +27,7 @@ const form = ref({
   wan_gateway: '',
   customer_hosts: '',
 })
+const initialMode = ref('gateway')
 const pending = ref<Record<string, unknown> | null>(null)
 let poll: ReturnType<typeof setInterval> | null = null
 
@@ -111,8 +114,11 @@ async function load() {
     if (res.ok) {
       settings.value = res.data
       form.value.proxy_mode = textValue(res.data.proxy_mode, 'gateway')
+      initialMode.value = form.value.proxy_mode
       form.value.dns_domestic = textValue(res.data.dns_domestic, '')
+      form.value.dns_domestic_secondary = textValue(res.data.dns_domestic_secondary, '')
       form.value.dns_intl = textValue(res.data.dns_intl, '')
+      form.value.dns_intl_secondary = textValue(res.data.dns_intl_secondary, '')
       form.value.isp_port = textValue(res.data.isp_port, '')
       form.value.cpe_port = textValue(res.data.cpe_port, '')
       form.value.spare_ip = textValue(res.data.spare_ip, '')
@@ -134,14 +140,20 @@ async function load() {
 async function save() {
   saving.value = true
   message.value = ''
+  const modeChanged = form.value.proxy_mode !== initialMode.value
   try {
     const body: Record<string, unknown> = {
-      proxy_mode: form.value.proxy_mode,
-      confirm_timeout_sec: 120,
       dns_hijack: form.value.dns_hijack,
       dns_hijack_exclude_text: form.value.dns_hijack_exclude,
       dns_domestic: form.value.dns_domestic,
+      dns_domestic_secondary: form.value.dns_domestic_secondary,
       dns_intl: form.value.dns_intl,
+      dns_intl_secondary: form.value.dns_intl_secondary,
+    }
+    // 仅部署形态真正变化时才进入网络确认/回滚流程；DNS 等保存不触发。
+    if (modeChanged) {
+      body.proxy_mode = form.value.proxy_mode
+      body.confirm_timeout_sec = 120
     }
     if (form.value.proxy_mode === 'bypass') {
       body.wan = {
@@ -169,10 +181,14 @@ async function save() {
       message.value = routingApply.message ?? '代理模式应用失败'
     } else if (res.data?.synced === false) {
       message.value = `本地已保存，但同步控制平面失败：${res.data?.sync_error ?? '未知错误'}`
+    } else if (res.data?.dns_reload && (res.data.dns_reload as { ok?: boolean }).ok === false) {
+      message.value = (res.data.dns_reload as { message?: string }).message ?? 'DNS 已保存，但重载失败'
     } else if (res.data?.dataplane && (res.data.dataplane as { ok?: boolean }).ok === false) {
       message.value = (res.data.dataplane as { message?: string }).message ?? '设置已保存，但数据面应用失败'
-    } else {
+    } else if (modeChanged) {
       message.value = '设置已提交（模式切换请在超时前确认）'
+    } else {
+      message.value = '设置已保存'
     }
     await load()
   } catch (err) {
@@ -278,8 +294,11 @@ onUnmounted(() => {
         <span class="switch-label">默认动作</span>
         <span class="hint">已迁移至「策略 → 策略路由」页统一设置</span>
       </div>
-      <label>国内 DNS<input v-model="form.dns_domestic" placeholder="例如 223.5.5.5" /></label>
-      <label>国际 DNS<input v-model="form.dns_intl" placeholder="例如 1.1.1.1" /></label>
+      <label>国内 DNS 主<input v-model="form.dns_domestic" placeholder="例如 223.5.5.5" /></label>
+      <label>国内 DNS 备<input v-model="form.dns_domestic_secondary" placeholder="例如 119.29.29.29" /></label>
+      <label>国际 DNS 主<input v-model="form.dns_intl" placeholder="例如 1.1.1.1" /></label>
+      <label>国际 DNS 备<input v-model="form.dns_intl_secondary" placeholder="可空，例如 9.9.9.9" /></label>
+      <p class="hint">国际解析协议（DoH/明文）与回退开关在「网络 → DNS 服务 → 上游与分流」页配置；两处共用同一份设置。</p>
       <div v-if="pending" class="pending">
         已申请切换到 {{ pending.to_mode }}，剩余 {{ pending.seconds_left }} 秒未确认将回滚。
         <button type="button" @click="confirmMode">确认网络正常</button>
