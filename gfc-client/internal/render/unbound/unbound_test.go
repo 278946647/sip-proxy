@@ -35,6 +35,80 @@ func TestPatchOpenWrtDNSListener(t *testing.T) {
 	}
 }
 
+func TestPatchDefaultForwardZoneTransport(t *testing.T) {
+	const tmpl = `server:
+    port: 53
+
+forward-zone:
+    name: "."
+    forward-tls-upstream: no
+    forward-first: no
+    forward-addr: 1.1.1.1
+    forward-addr: 1.0.0.1
+`
+
+	awg := patchDefaultForwardZone(tmpl, DNSUpstream{Intl: "1.1.1.1"}, "awg")
+	if strings.Contains(awg, "forward-tcp-upstream") {
+		t.Fatalf("awg must keep UDP forwarding:\n%s", awg)
+	}
+	if !strings.Contains(awg, "forward-addr: 1.1.1.1") || !strings.Contains(awg, "forward-addr: 1.0.0.1") {
+		t.Fatalf("default upstreams missing:\n%s", awg)
+	}
+
+	vless := patchDefaultForwardZone(tmpl, DNSUpstream{Intl: "1.1.1.1"}, "reality")
+	if !strings.Contains(vless, "forward-tcp-upstream: yes") {
+		t.Fatalf("vless must forward over TCP:\n%s", vless)
+	}
+	if strings.Contains(vless, "@853") {
+		t.Fatalf("must not emit DoT 853:\n%s", vless)
+	}
+
+	custom := patchDefaultForwardZone(tmpl, DNSUpstream{Intl: "9.9.9.9"}, "reality")
+	if !strings.Contains(custom, "forward-addr: 9.9.9.9") {
+		t.Fatalf("custom intl upstream missing:\n%s", custom)
+	}
+	if strings.Contains(custom, "forward-addr: 1.0.0.1") {
+		t.Fatalf("secondary cloudflare upstream should be dropped for custom server:\n%s", custom)
+	}
+
+	dual := patchDefaultForwardZone(
+		tmpl,
+		DNSUpstream{Intl: "203.0.113.1", IntlSecondary: "203.0.113.2"},
+		"awg",
+	)
+	if !strings.Contains(dual, "forward-addr: 203.0.113.1") ||
+		!strings.Contains(dual, "forward-addr: 203.0.113.2") {
+		t.Fatalf("primary+secondary upstreams missing:\n%s", dual)
+	}
+	if strings.Contains(dual, "forward-addr: 1.0.0.1") {
+		t.Fatalf("explicit secondary must replace the cloudflare default:\n%s", dual)
+	}
+}
+
+func TestUpstreamFromPayloadPrimarySecondary(t *testing.T) {
+	up := upstreamFromPayload(map[string]any{
+		"dns": map[string]any{
+			"domesticServer":          "180.76.76.76",
+			"domesticServerSecondary": "114.114.114.114",
+			"intlServer":              "203.0.113.1",
+			"intlServerSecondary":     "203.0.113.2",
+			"intlMode":                "plain",
+		},
+	})
+	if up.Domestic != "180.76.76.76" || up.DomesticSecondary != "114.114.114.114" {
+		t.Fatalf("domestic primary/secondary not parsed: %+v", up)
+	}
+	if up.Intl != "203.0.113.1" || up.IntlSecondary != "203.0.113.2" || up.Mode != "plain" {
+		t.Fatalf("intl primary/secondary/mode not parsed: %+v", up)
+	}
+
+	defaults := upstreamFromPayload(nil)
+	if defaults.Domestic != "223.5.5.5" || defaults.DomesticSecondary != "119.29.29.29" ||
+		defaults.Intl != "1.1.1.1" || defaults.Mode != "doh" {
+		t.Fatalf("defaults wrong: %+v", defaults)
+	}
+}
+
 func TestCopyIfMissing(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.conf")

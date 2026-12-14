@@ -2,7 +2,9 @@ package stats
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -58,12 +60,98 @@ func DNSProbe(host string, port int) map[string]any {
 		port = config.DefaultMosDNS
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := net.DialTimeout("udp", addr, 2*time.Second)
-	if err != nil {
-		return map[string]any{"addr": addr, "ok": false, "error": err.Error()}
+	// 真实 A 查询（多域名 OR），而不是只看 UDP 端口是否可拨通。
+	names := dnsProbeNames()
+	domains := make(map[string]bool, len(names))
+	out := map[string]any{"addr": addr, "ok": false, "domains": domains}
+	var lastErr error
+	for _, name := range names {
+		err := queryDNS(addr, name, 2*time.Second)
+		domains[name] = err == nil
+		if err == nil {
+			out["ok"] = true
+			return out
+		}
+		lastErr = err
 	}
-	_ = conn.Close()
-	return map[string]any{"addr": addr, "ok": true}
+	if lastErr != nil {
+		out["error"] = lastErr.Error()
+	}
+	return out
+}
+
+// dnsProbeNames 默认多域名：任一解析成功即视为盒子 DNS 链路可用。
+func dnsProbeNames() []string {
+	if raw := strings.TrimSpace(os.Getenv("GFC_DNS_PROBE_NAMES")); raw != "" {
+		var names []string
+		for _, part := range strings.Split(raw, ",") {
+			if v := strings.TrimSpace(part); v != "" {
+				names = append(names, v)
+			}
+		}
+		if len(names) > 0 {
+			return names
+		}
+	}
+	return []string{"example.com", "www.google.com", "cloudflare.com"}
+}
+
+func buildDNSQuery(name string, txid uint16) ([]byte, error) {
+	buf := make([]byte, 12)
+	binary.BigEndian.PutUint16(buf[0:], txid)
+	binary.BigEndian.PutUint16(buf[2:], 0x0100) // standard query, recursion desired
+	binary.BigEndian.PutUint16(buf[4:], 1)      // QDCOUNT
+	var q []byte
+	for _, label := range strings.Split(strings.TrimSuffix(name, "."), ".") {
+		if label == "" {
+			continue
+		}
+		if len(label) > 63 {
+			return nil, fmt.Errorf("dns label too long: %s", label)
+		}
+		q = append(q, byte(len(label)))
+		q = append(q, label...)
+	}
+	q = append(q, 0, 0, 1, 0, 1) // root label, QTYPE A, QCLASS IN
+	return append(buf, q...), nil
+}
+
+func queryDNS(addr, name string, timeout time.Duration) error {
+	const txid = uint16(0x4242)
+	packet, err := buildDNSQuery(name, txid)
+	if err != nil {
+		return err
+	}
+	conn, err := net.DialTimeout("udp", addr, timeout)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
+	if _, err := conn.Write(packet); err != nil {
+		return err
+	}
+	resp := make([]byte, 1500)
+	n, err := conn.Read(resp)
+	if err != nil {
+		return err
+	}
+	if n < 12 {
+		return fmt.Errorf("short dns response (%d bytes)", n)
+	}
+	if binary.BigEndian.Uint16(resp[0:]) != txid {
+		return fmt.Errorf("dns txid mismatch")
+	}
+	flags := binary.BigEndian.Uint16(resp[2:])
+	if rcode := flags & 0x000F; rcode != 0 {
+		return fmt.Errorf("dns rcode=%d", rcode)
+	}
+	if binary.BigEndian.Uint16(resp[6:]) == 0 {
+		return fmt.Errorf("dns response has no answer")
+	}
+	return nil
 }
 
 func Singbox(clashURL string) map[string]any {

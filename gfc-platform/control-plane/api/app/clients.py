@@ -655,12 +655,45 @@ async def client_update_runtime(
         device.proxy_mode = data["proxy_mode"]
     if "routing_scheme" in data:
         device.routing_scheme = data["routing_scheme"]
+
+    dns_fields = {
+        k: data[k]
+        for k in (
+            "dns_intl_primary",
+            "dns_intl_secondary",
+            "dns_intl_mode",
+            "dns_intl_fallback",
+        )
+        if k in data
+    }
+    dns_synced = False
+    if dns_fields and device.line_id:
+        line = await session.get(Line, device.line_id)
+        if line is not None:
+            primary = (dns_fields.get("dns_intl_primary") or "").strip()
+            if "dns_intl_primary" in dns_fields:
+                line.dns_intl_primary = primary or "1.1.1.1"
+            if "dns_intl_secondary" in dns_fields:
+                line.dns_intl_secondary = (
+                    dns_fields["dns_intl_secondary"] or ""
+                ).strip()
+            if "dns_intl_mode" in dns_fields:
+                mode = (dns_fields["dns_intl_mode"] or "doh").strip().lower()
+                line.dns_intl_mode = mode if mode in ("doh", "plain") else "doh"
+            if "dns_intl_fallback" in dns_fields:
+                line.dns_intl_fallback = bool(dns_fields["dns_intl_fallback"])
+            line.dns_updated_at = utc_now()
+            line.dns_updated_by = f"box:{device.device_id or device.id}"[:32]
+            session.add(line)
+            dns_synced = True
+
     session.add(device)
     await session.commit()
     return {
         "ok": True,
         "proxy_mode": device.proxy_mode or "gateway",
         "routing_scheme": device.routing_scheme or "split",
+        "dns_synced": dns_synced,
     }
 
 

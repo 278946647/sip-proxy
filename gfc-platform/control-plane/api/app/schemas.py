@@ -191,6 +191,10 @@ class LineCreateIn(BaseModel):
     transport: str = Field(default="awg", pattern="^(reality|awg)$")
     awg_inner_ip: str | None = Field(default=None, pattern=r"^([0-9]{1,3}\.){3}[0-9]{1,3}(/32)?$")
     min_firmware_version: str | None = None
+    dns_intl_primary: str = Field(default="1.1.1.1", max_length=64)
+    dns_intl_secondary: str = Field(default="", max_length=64)
+    dns_intl_mode: str = Field(default="doh", pattern="^(doh|plain)$")
+    dns_intl_fallback: bool = True
 
 
 class LineUpdateIn(BaseModel):
@@ -209,6 +213,10 @@ class LineUpdateIn(BaseModel):
     socks_udp_over_tcp: bool | None = None
     awg_inner_ip: str | None = Field(default=None, pattern=r"^([0-9]{1,3}\.){3}[0-9]{1,3}(/32)?$")
     min_firmware_version: str | None = None
+    dns_intl_primary: str | None = Field(default=None, max_length=64)
+    dns_intl_secondary: str | None = Field(default=None, max_length=64)
+    dns_intl_mode: str | None = Field(default=None, pattern="^(doh|plain)$")
+    dns_intl_fallback: bool | None = None
 
 
 class LineListItem(BaseModel):
@@ -253,6 +261,12 @@ class LineDetailOut(LineListItem):
     min_firmware_version: str | None = None
     transport_updated_at: dt.datetime | None = None
     transport_updated_by: str | None = None
+    dns_intl_primary: str = "1.1.1.1"
+    dns_intl_secondary: str = ""
+    dns_intl_mode: str = "doh"
+    dns_intl_fallback: bool = True
+    dns_updated_at: dt.datetime | None = None
+    dns_updated_by: str | None = None
 
 
 class TransportSwitchIn(BaseModel):
@@ -636,6 +650,11 @@ class ClientHeartbeatRequest(BaseModel):
 class ClientRuntimeUpdateIn(BaseModel):
     proxy_mode: str | None = Field(default=None, pattern="^(gateway|bypass|transparent)$")
     routing_scheme: str | None = Field(default=None, pattern="^(split|global|direct)$")
+    # 盒子本地修改国际 DNS：平台写 Line 并双向下发（last-write-wins + 审计）。
+    dns_intl_primary: str | None = None
+    dns_intl_secondary: str | None = None
+    dns_intl_mode: str | None = Field(default=None, pattern="^(doh|plain)$")
+    dns_intl_fallback: bool | None = None
 
 
 class ReverseSSHPortsOut(BaseModel):

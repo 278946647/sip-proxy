@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 AWG_IFACE = "awg0"
+# MTU 全程统一：盒子与转发节点固定 1280（平台下发更大值时收敛，避免内层
+# 分段超过隧道 MTU 被丢弃——曾导致 HTTPS 卡死而 DNS/HTTP 正常）。
+AWG_MTU = 1280
 AWG_DIR = Path(os.environ.get("GFC_AWG_DIR", "/etc/amnezia/amneziawg"))
 AWG_CONF = AWG_DIR / "awg0.conf"
 AWG_SETCONF = AWG_DIR / "awg0.setconf"
@@ -32,7 +35,7 @@ def _interface(awg: dict[str, Any]) -> dict[str, Any]:
     return {
         "serverInnerIp": str(awg.get("serverInnerIp") or "").strip(),
         "listenPort": int(awg.get("listenPort") or 51820),
-        "mtu": int(awg.get("mtu") or 1280),
+        "mtu": AWG_MTU,
         "privateKey": str(awg.get("serverPrivateKey") or "").strip(),
         "paramsVersion": int(awg.get("paramsVersion") or 1),
         "obfuscation": dict(awg.get("obfuscation") or {}),
@@ -49,8 +52,7 @@ def validate_awg_config(awg: dict[str, Any]) -> list[str]:
         errors.append("serverPrivateKey 非法")
     if cfg["listenPort"] <= 0 or cfg["listenPort"] > 65535:
         errors.append("listenPort 超出范围")
-    if cfg["mtu"] < 1280 or cfg["mtu"] > 1420:
-        errors.append("mtu 超出范围 1280..1420")
+    # mtu 由 AWG_MTU 统一收敛，不再校验平台下发值。
     params = cfg["obfuscation"]
     for name in _REQUIRED_PARAMS:
         if name not in params:

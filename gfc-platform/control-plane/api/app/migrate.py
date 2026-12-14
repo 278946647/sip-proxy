@@ -59,6 +59,20 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "min_firmware_version": (
             "ALTER TABLE lines ADD COLUMN min_firmware_version VARCHAR(32)"
         ),
+        "dns_intl_primary": (
+            "ALTER TABLE lines ADD COLUMN dns_intl_primary VARCHAR(64) DEFAULT '1.1.1.1'"
+        ),
+        "dns_intl_secondary": (
+            "ALTER TABLE lines ADD COLUMN dns_intl_secondary VARCHAR(64) DEFAULT ''"
+        ),
+        "dns_intl_mode": (
+            "ALTER TABLE lines ADD COLUMN dns_intl_mode VARCHAR(16) DEFAULT 'doh'"
+        ),
+        "dns_intl_fallback": (
+            "ALTER TABLE lines ADD COLUMN dns_intl_fallback BOOLEAN DEFAULT 1"
+        ),
+        "dns_updated_at": "ALTER TABLE lines ADD COLUMN dns_updated_at DATETIME",
+        "dns_updated_by": "ALTER TABLE lines ADD COLUMN dns_updated_by VARCHAR(32)",
     }
     node_traffic_cols = {
         "traffic_monitor_iface": "ALTER TABLE nodes ADD COLUMN traffic_monitor_iface VARCHAR(64)",

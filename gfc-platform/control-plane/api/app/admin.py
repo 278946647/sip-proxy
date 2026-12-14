@@ -1003,6 +1003,12 @@ async def get_line(line_id: int, session: AsyncSession = Depends(get_session)) -
         min_firmware_version=getattr(line, "min_firmware_version", None),
         transport_updated_at=getattr(line, "transport_updated_at", None),
         transport_updated_by=getattr(line, "transport_updated_by", None),
+        dns_intl_primary=getattr(line, "dns_intl_primary", None) or "1.1.1.1",
+        dns_intl_secondary=getattr(line, "dns_intl_secondary", None) or "",
+        dns_intl_mode=getattr(line, "dns_intl_mode", None) or "doh",
+        dns_intl_fallback=bool(getattr(line, "dns_intl_fallback", True)),
+        dns_updated_at=getattr(line, "dns_updated_at", None),
+        dns_updated_by=getattr(line, "dns_updated_by", None),
     )
 
 
@@ -1070,6 +1076,10 @@ async def create_line(
         transport=transport,
         min_firmware_version=body.min_firmware_version
         or ("2.2.0" if transport == "awg" else None),
+        dns_intl_primary=(body.dns_intl_primary or "1.1.1.1").strip(),
+        dns_intl_secondary=(body.dns_intl_secondary or "").strip(),
+        dns_intl_mode=body.dns_intl_mode or "doh",
+        dns_intl_fallback=bool(body.dns_intl_fallback),
     )
     session.add(line)
     await session.flush()
@@ -1172,6 +1182,14 @@ async def update_line(
             peer.inner_ip = normalized_ip
             session.add(peer)
         data["awg_inner_ip"] = normalized_ip
+    # 线路级 DNS：主 DNS 永不为空；变更时记录审计来源，供盒子/平台双向同步追溯。
+    if any(k.startswith("dns_intl_") for k in data):
+        primary = str(data.get("dns_intl_primary", line.dns_intl_primary) or "").strip()
+        data["dns_intl_primary"] = primary or "1.1.1.1"
+        if "dns_intl_secondary" in data:
+            data["dns_intl_secondary"] = str(data.get("dns_intl_secondary") or "").strip()
+        data["dns_updated_at"] = dt.datetime.now(dt.timezone.utc)
+        data["dns_updated_by"] = f"platform:{operator.username}"[:32]
     for k, v in data.items():
         setattr(line, k, v)
     session.add(line)

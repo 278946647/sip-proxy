@@ -218,10 +218,12 @@ class AwgNodeConfigTest(unittest.TestCase):
 
 class AwgMtuTest(unittest.TestCase):
     def test_mtu_bounds(self) -> None:
+        # MTU 全程统一 1280：历史下发值（如 1408/1420）一律收敛。
         self.assertEqual(validate_mtu(), AWG_DEFAULT_MTU)
         self.assertEqual(validate_mtu(1280), 1280)
-        self.assertEqual(validate_mtu(1420), 1420)
-        for bad in (1279, 1421, True, "1408"):
+        self.assertEqual(validate_mtu(1408), 1280)
+        self.assertEqual(validate_mtu(1420), 1280)
+        for bad in (575, 9001, True, "1408"):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     validate_mtu(bad)

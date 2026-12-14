@@ -114,11 +114,11 @@ load_awg_endpoint() {
 	json_path "$BUNDLE" awg.endpoint
 }
 
-# 分流出口（awg1..N 等自定义/平台隧道）的 SNAT + MSS 钳制。
+# 分流出口（awg1..N 等自定义/平台隧道）的接口列表。
 # 隧道由 gfc-api 写入 UCI（原生隧道 + ADR-0004 平台下发的 pline-*），
 # 这里按 UCI 枚举接口，避免再解析 tunnels.json。系统 awg0 由上面的
 # masquerade 逻辑单独处理，TUN_IFACE 是本地单箱出口，均跳过。
-load_tunnel_nat_rules() {
+list_tunnel_ifaces() {
 	local sec proto addr
 	uci -q show network 2>/dev/null | sed -n 's/^\(network\.[^=]*\)=interface$/\1/p' | while read -r key; do
 		sec="${key#network.}"
@@ -137,8 +137,17 @@ load_tunnel_nat_rules() {
 		case "$addr" in
 			""|*:*) continue ;;
 		esac
+		printf '%s\n' "$sec"
+	done
+}
+
+load_tunnel_nat_rules() {
+	local sec addr
+	for sec in $(list_tunnel_ifaces); do
+		addr="$(uci -q get "network.$sec.addresses" 2>/dev/null || true)"
+		addr="${addr%% *}"
+		addr="${addr%%/*}"
 		printf '    oifname "%s" meta nfproto ipv4 snat ip to %s\n' "$sec" "$addr"
-		printf '    oifname "%s" tcp flags syn tcp option maxseg size set %s\n' "$sec" "$AWG_MSS"
 	done
 }
 
@@ -425,6 +434,32 @@ apply_bypass_policy_host_routes() {
 	done
 }
 
+# AWG 隧道与分流隧道的 TCP MSS 钳制。
+# `tcp option maxseg size set` 在 nat 链里不生效（nft 只在 mangle/filter 链
+# 应用该表达式）。此前写在 inet nat postrouting，SYN 仍宣告 mss 1460，
+# 对端按 1368 发包，内层 1408B 超过 awg0 mtu 1280 被整包丢弃，
+# 表现为 DNS/HTTP 正常、HTTPS 握手卡死。这里单独建 mangle 链表。
+apply_awg_mss_clamp() {
+	local ifaces t
+	ifaces="\"$AWG_IFACE\""
+	for t in $(list_tunnel_ifaces); do
+		ifaces="$ifaces, \"$t\""
+	done
+	nft delete table inet gfc_mss 2>/dev/null || true
+	if ! nft -f - <<EOF 2>/dev/null
+table inet gfc_mss {
+  chain postrouting {
+    type filter hook postrouting priority mangle; policy accept;
+    oifname { $ifaces } tcp flags syn tcp option maxseg size set $AWG_MSS
+  }
+}
+EOF
+	then
+		echo "WARN: awg mss clamp failed" >&2
+		return 1
+	fi
+}
+
 apply_wan_nat() {
 	local proxy_mode masq_match isp hitch err tunnel_nat
 	proxy_mode="$(load_proxy_mode)"
@@ -458,8 +493,7 @@ apply_wan_nat() {
 		awg_inner="$(load_awg_inner_ip)"
 		if [ -n "$awg_inner" ]; then
 			masq_match="$masq_match
-    oifname \"$AWG_IFACE\" meta nfproto ipv4 snat ip to $awg_inner
-    oifname \"$AWG_IFACE\" tcp flags syn tcp option maxseg size set $AWG_MSS"
+    oifname \"$AWG_IFACE\" meta nfproto ipv4 snat ip to $awg_inner"
 		fi
 	fi
 	# 自定义/平台分流出口：LAN 命中策略走 awgN 时源地址仍是内网 IP，
@@ -493,6 +527,7 @@ EOF
 		return 1
 	fi
 	rm -f "$err"
+	apply_awg_mss_clamp || true
 	if [ "$proxy_mode" = "transparent" ]; then
 		apply_trans_dns_snat || true
 	fi

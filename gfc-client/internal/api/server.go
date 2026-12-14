@@ -1610,7 +1610,18 @@ func (s *Server) putSettings(c *gin.Context) {
 			body["routing_mode"] = "split"
 		}
 	}
+	before, _ := s.store.GetSettings()
+	dnsChanged := sanitizeDNSBody(body) && dnsDiffers(before, body)
 	_ = s.store.UpdateSettings(body)
+	if dnsChanged {
+		// 本地改国际 DNS：先落本地并立即重渲染，再上报平台写 Line（last-write-wins）。
+		_ = s.store.UpdateSettings(map[string]any{
+			"dns_updated_at": time.Now().UTC().Format(time.RFC3339),
+			"dns_updated_by": "box:local",
+		})
+		s.patchBundleDNS()
+		s.syncLocalDNS()
+	}
 	if defaultAction != "" {
 		svc := s.policyRouting()
 		st := svc.GetSettings()
@@ -1702,10 +1713,114 @@ func (s *Server) putSettings(c *gin.Context) {
 		}
 	}
 
+	if dnsChanged {
+		ok, msg := s.engine.ReloadDNS()
+		result["dns_reload"] = map[string]any{"ok": ok, "message": msg}
+	}
 	if !routingChanged {
-		// DNS / log / proxy-mode persist only — no dataplane reload required in P1.
+		// 其他设置仅持久化；DNS 已在上面显式重载。
 	}
 	s.ok(c, result)
+}
+
+// sanitizeDNSBody 归一化 DNS 设置并返回是否有 DNS 变更。
+func sanitizeDNSBody(body map[string]any) bool {
+	changed := false
+	for _, key := range []string{
+		"dns_domestic", "dns_domestic_secondary", "dns_intl", "dns_intl_secondary",
+	} {
+		if v, ok := body[key]; ok {
+			body[key] = strings.TrimSpace(toString(v))
+			changed = true
+		}
+	}
+	if v, ok := body["dns_intl_mode"]; ok {
+		mode := strings.ToLower(strings.TrimSpace(toString(v)))
+		if mode != "plain" && mode != "doh" {
+			mode = "doh"
+		}
+		body["dns_intl_mode"] = mode
+		changed = true
+	}
+	if v, ok := body["dns_intl_fallback"]; ok {
+		flag := 0
+		if b, isBool := v.(bool); (isBool && b) || strings.EqualFold(toString(v), "true") || toString(v) == "1" {
+			flag = 1
+		}
+		body["dns_intl_fallback"] = flag
+		changed = true
+	}
+	return changed
+}
+
+// dnsDiffers 判断本次提交的 DNS 字段与已保存值是否不同，避免每次保存都触发重载。
+func dnsDiffers(before, body map[string]any) bool {
+	for key, val := range body {
+		switch key {
+		case "dns_domestic", "dns_domestic_secondary", "dns_intl", "dns_intl_secondary", "dns_intl_mode":
+			if toString(before[key]) != toString(val) {
+				return true
+			}
+		case "dns_intl_fallback":
+			if (before[key] == true) != (toString(val) == "1") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// patchBundleDNS 用本地设置覆盖 bundle 的 dns 块，保证 ReloadDNS 立即生效。
+func (s *Server) patchBundleDNS() {
+	st, err := s.store.GetSettings()
+	if err != nil {
+		return
+	}
+	raw, err := os.ReadFile(s.cfg.Paths.ConfigBundle)
+	if err != nil {
+		return
+	}
+	var bundle map[string]any
+	if json.Unmarshal(raw, &bundle) != nil {
+		return
+	}
+	bundle["dns"] = map[string]any{
+		"intlServer":              toString(st["dns_intl"]),
+		"intlServerSecondary":     toString(st["dns_intl_secondary"]),
+		"intlMode":                toString(st["dns_intl_mode"]),
+		"intlFallback":            st["dns_intl_fallback"] == true,
+		"domesticServer":          toString(st["dns_domestic"]),
+		"domesticServerSecondary": toString(st["dns_domestic_secondary"]),
+	}
+	updated, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(s.cfg.Paths.ConfigBundle, updated, 0o644)
+}
+
+// syncLocalDNS 把本地国际 DNS 上报平台（写 Line + 审计）；失败标记 pending_sync。
+func (s *Server) syncLocalDNS() {
+	st, err := s.store.GetSettings()
+	if err != nil {
+		return
+	}
+	payload := map[string]any{
+		"dns_intl_primary":   toString(st["dns_intl"]),
+		"dns_intl_secondary": toString(st["dns_intl_secondary"]),
+		"dns_intl_mode":      toString(st["dns_intl_mode"]),
+		"dns_intl_fallback":  st["dns_intl_fallback"] == true,
+	}
+	pending := 0
+	if client, cerr := s.controlPlaneClient(); cerr == nil {
+		if err := client.UpdateDNS(payload); err != nil {
+			pending = 1
+			log.Printf("dns sync to control plane failed: %v", err)
+		}
+	} else {
+		pending = 1
+	}
+	_ = s.store.UpdateSettings(map[string]any{"dns_pending_sync": pending})
 }
 
 func (s *Server) getProxyMode(c *gin.Context) {

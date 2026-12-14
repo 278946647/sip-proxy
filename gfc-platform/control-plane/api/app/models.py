@@ -149,6 +149,17 @@ class Line(Base):
     )
     transport_updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     min_firmware_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 线路级国际 DNS（权威写入点在平台；盒子本地修改经 /clients/me/runtime 回写）。
+    # mode: doh = HTTPS/443；plain = 明文 53（当地 DNS 常只支持明文）。
+    # secondary 为空表示不启用备份；fallback = SOCKS 出口解析失败时回退节点 WAN。
+    dns_intl_primary: Mapped[str] = mapped_column(String(64), default="1.1.1.1")
+    dns_intl_secondary: Mapped[str] = mapped_column(String(64), default="")
+    dns_intl_mode: Mapped[str] = mapped_column(String(16), default="doh")
+    dns_intl_fallback: Mapped[bool] = mapped_column(Boolean, default=True)
+    dns_updated_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    dns_updated_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_by: Mapped[str] = mapped_column(String(64), default="admin")
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: dt.datetime.now(dt.timezone.utc)

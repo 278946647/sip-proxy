@@ -60,7 +60,7 @@ class ClientIngressSingboxTest(unittest.TestCase):
         cfg = render_singbox_config(
             dataplane,
             client_ingress=_client_ingress_fixture(),
-            socks_dns_ok={"client-1": True},
+            dns_state={"client-1": True},
         )
 
         inbounds = {ib["tag"]: ib for ib in cfg["inbounds"]}
@@ -107,7 +107,7 @@ class ClientIngressSingboxTest(unittest.TestCase):
         cfg = render_singbox_config(
             dataplane,
             client_ingress=_client_ingress_fixture(udp_over_tcp=False),
-            socks_dns_ok={"client-1": True},
+            dns_state={"client-1": True},
         )
         client1_ob = next(ob for ob in cfg["outbounds"] if ob["tag"] == "client-1")
         self.assertNotIn("udp_over_tcp", client1_ob)
@@ -133,6 +133,192 @@ class ClientIngressSingboxTest(unittest.TestCase):
         cfg = render_singbox_config(dataplane)
         socks_ob = next(ob for ob in cfg["outbounds"] if ob["tag"] == "socks-9")
         self.assertNotIn("udp_over_tcp", socks_ob)
+
+    def test_client_ingress_dns_hijack_and_per_line_doh(self) -> None:
+        dataplane = {
+            "tproxyPort": 12345,
+            "defaultAction": "drop",
+            "rules": [],
+            "dnsFallbackEnabled": True,
+            "dnsIntlServer": "1.1.1.1",
+        }
+        cfg = render_singbox_config(
+            dataplane,
+            client_ingress=_client_ingress_fixture(),
+            dns_state={"client-1": True},
+        )
+
+        route_actions = [r.get("action") for r in cfg["route"]["rules"]]
+        self.assertIn("sniff", route_actions)
+        self.assertIn("hijack-dns", route_actions)
+        self.assertLess(
+            route_actions.index("sniff"), route_actions.index("hijack-dns")
+        )
+
+        servers = {s["tag"]: s for s in cfg["dns"]["servers"]}
+        self.assertIn("local-dns", servers)
+        self.assertIn("dns-direct", servers)
+        self.assertIn("dns-client-1", servers)
+        self.assertEqual(servers["dns-client-1"]["detour"], "client-1")
+        self.assertEqual(servers["dns-client-1"]["server_port"], 443)
+        self.assertEqual(servers["dns-client-1"]["path"], "/dns-query")
+        self.assertEqual(cfg["dns"]["final"], "dns-direct")
+
+        by_user = {
+            r["auth_user"][0]: r["server"]
+            for r in cfg["dns"]["rules"]
+            if r.get("auth_user")
+        }
+        self.assertEqual(by_user["client-1"], "dns-client-1")
+        self.assertEqual(by_user["client-2"], "dns-direct")
+
+    def test_client_ingress_dns_fallback_when_socks_unhealthy(self) -> None:
+        dataplane = {
+            "tproxyPort": 12345,
+            "defaultAction": "drop",
+            "rules": [],
+            "dnsFallbackEnabled": True,
+            "dnsIntlServer": "1.1.1.1",
+        }
+        cfg = render_singbox_config(
+            dataplane,
+            client_ingress=_client_ingress_fixture(),
+            dns_state={"client-1": False},
+        )
+        servers = {s["tag"]: s for s in cfg["dns"]["servers"]}
+        self.assertNotIn("dns-client-1", servers)
+        by_user = {
+            r["auth_user"][0]: r["server"]
+            for r in cfg["dns"]["rules"]
+            if r.get("auth_user")
+        }
+        self.assertEqual(by_user["client-1"], "dns-direct")
+
+    def test_per_line_dns_primary_secondary_and_level_switch(self) -> None:
+        fixture = _client_ingress_fixture()
+        fixture["users"][0]["dns"] = {
+            "primary": "1.1.1.1",
+            "secondary": "9.9.9.9",
+            "mode": "doh",
+            "fallback": True,
+        }
+        dataplane = {
+            "tproxyPort": 12345,
+            "defaultAction": "drop",
+            "rules": [],
+            "dnsFallbackEnabled": True,
+            "dnsIntlServer": "1.1.1.1",
+        }
+        cfg = render_singbox_config(
+            dataplane,
+            client_ingress=fixture,
+            dns_state={"client-1": {"level": "wan-secondary"}},
+        )
+        servers = {s["tag"]: s for s in cfg["dns"]["servers"]}
+        self.assertEqual(servers["dns-client-1"]["detour"], "client-1")
+        self.assertNotIn("detour", servers["dns-client-1-wan"])
+        self.assertEqual(servers["dns-client-1-wan2"]["server"], "9.9.9.9")
+        self.assertNotIn("detour", servers["dns-client-1-wan2"])
+
+        by_user = {
+            r["auth_user"][0]: r["server"]
+            for r in cfg["dns"]["rules"]
+            if r.get("auth_user")
+        }
+        self.assertEqual(by_user["client-1"], "dns-client-1-wan2")
+
+    def test_per_line_plain_mode_uses_udp_53(self) -> None:
+        fixture = _client_ingress_fixture()
+        fixture["users"][0]["dns"] = {
+            "primary": "203.0.113.53",
+            "mode": "plain",
+            "fallback": True,
+        }
+        dataplane = {
+            "tproxyPort": 12345,
+            "defaultAction": "drop",
+            "rules": [],
+            "dnsFallbackEnabled": True,
+            "dnsIntlServer": "1.1.1.1",
+        }
+        cfg = render_singbox_config(dataplane, client_ingress=fixture, dns_state={})
+        servers = {s["tag"]: s for s in cfg["dns"]["servers"]}
+        self.assertNotIn("dns-client-1", servers)
+        wan = servers["dns-client-1-wan"]
+        self.assertEqual(wan["type"], "udp")
+        self.assertEqual(wan["server_port"], 53)
+        self.assertEqual(wan["server"], "203.0.113.53")
+        by_user = {
+            r["auth_user"][0]: r["server"]
+            for r in cfg["dns"]["rules"]
+            if r.get("auth_user")
+        }
+        self.assertEqual(by_user["client-1"], "dns-client-1-wan")
+
+    def test_per_line_no_fallback_uses_local_when_socks_down(self) -> None:
+        fixture = _client_ingress_fixture()
+        fixture["users"][0]["dns"] = {
+            "primary": "1.1.1.1",
+            "mode": "doh",
+            "fallback": False,
+        }
+        dataplane = {
+            "tproxyPort": 12345,
+            "defaultAction": "drop",
+            "rules": [],
+            "dnsFallbackEnabled": True,
+            "dnsIntlServer": "1.1.1.1",
+        }
+        cfg = render_singbox_config(
+            dataplane,
+            client_ingress=fixture,
+            dns_state={
+                "client-1": {
+                    "level": "wan-primary",
+                    "checks": {"socks": False, "local": True},
+                }
+            },
+        )
+        servers = {s["tag"] for s in cfg["dns"]["servers"]}
+        self.assertIn("dns-client-1", servers)
+        self.assertNotIn("dns-client-1-wan", servers)
+        by_user = {
+            r["auth_user"][0]: r["server"]
+            for r in cfg["dns"]["rules"]
+            if r.get("auth_user")
+        }
+        self.assertEqual(by_user["client-1"], "local-dns")
+
+    def test_awg_user_gets_tproxy_and_source_dns_rule(self) -> None:
+        fixture = _client_ingress_fixture()
+        fixture["users"][0]["transport"] = "awg"
+        fixture["users"][0]["awgInnerIp"] = "10.66.0.17/32"
+        dataplane = {
+            "tproxyPort": 12345,
+            "defaultAction": "drop",
+            "rules": [],
+            "dnsFallbackEnabled": True,
+            "dnsIntlServer": "1.1.1.1",
+        }
+        cfg = render_singbox_config(
+            dataplane,
+            client_ingress=fixture,
+            dns_state={"client-1": True},
+        )
+        self.assertIn("tproxy-in", {ib["tag"] for ib in cfg["inbounds"]})
+        src_dns = [
+            r
+            for r in cfg["dns"]["rules"]
+            if r.get("source_ip_cidr") == ["10.66.0.17/32"]
+        ]
+        self.assertEqual(len(src_dns), 1)
+        self.assertEqual(src_dns[0]["server"], "dns-client-1")
+        src_routes = [
+            r
+            for r in cfg["route"]["rules"]
+            if r.get("source_ip_cidr") == ["10.66.0.17/32"]
+        ]
+        self.assertEqual(src_routes[0]["outbound"], "client-1")
 
 
 if __name__ == "__main__":

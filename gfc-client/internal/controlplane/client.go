@@ -275,6 +275,23 @@ func (c *Client) UpdateRuntime(routingScheme, proxyMode, liveMode string) error 
 	return c.requestJSON("PATCH", "/clients/me/runtime", body, true, nil)
 }
 
+func (c *Client) UpdateDNS(dns map[string]any) error {
+	body := map[string]any{}
+	for k, v := range dns {
+		if v == nil {
+			continue
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+			continue
+		}
+		body[k] = v
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	return c.requestJSON("PATCH", "/clients/me/runtime", body, true, nil)
+}
+
 func (c *Client) requestJSON(method, path string, body any, auth bool, out any) error {
 	var r io.Reader
 	if body != nil {

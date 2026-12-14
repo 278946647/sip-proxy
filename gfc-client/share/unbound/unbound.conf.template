@@ -2,7 +2,7 @@
 # Unbound 主配置文件（GFC）
 # OpenWrt 渲染时迁移为 dnsmasq(:53) → unbound(127.0.0.1:5353)；其他平台仍独占 :53。
 # 国内域名 → 223.5.5.5 / 119.29.29.29
-# 其他域名 → 1.1.1.1 / 1.0.0.1（DoT）
+# 其他域名 → 1.1.1.1 / 1.0.0.1（明文 53，经 awg 隧道）
 #
 # 注意：forward-zone / include(cn) 必须在 server: 块之外，
 # 否则 unbound 忽略转发、退化为向根服务器递归。
@@ -32,6 +32,9 @@ server:
     prefetch-key: yes
 
     # --- 安全设置 ---
+    # 关闭 DNSSEC 校验：默认转发为明文 53，部分出口会剥离 RRSIG，
+    # 启用 validator 会因根信任锚无法建立导致全部国外域名 SERVFAIL。
+    module-config: "iterator"
     val-log-level: 2
     auto-trust-anchor-file: "/var/lib/unbound/root.key"
     tls-cert-bundle: "/etc/ssl/certs/ca-certificates.crt"
@@ -57,11 +60,14 @@ include: "/etc/unbound/local.d/gfc-block.conf"
 include: "/etc/unbound/local.d/gfc-static.conf"
 
 # ==========================================
-# 默认转发：DoT 到 Cloudflare（失败不回退递归）
+# 默认转发（渲染时按传输模式重写，此处为 AWG 明文 UDP 基线）：
+#   - awg / gre：UDP 53 经隧道；
+#   - reality(VLESS)：自动追加 forward-tcp-upstream: yes，走明文 TCP 53。
+# 不使用 DoT 853（TLS 无法复用隧道，且部分网络阻断 853）。
 # ==========================================
 forward-zone:
     name: "."
-    forward-tls-upstream: yes
+    forward-tls-upstream: no
     forward-first: no
-    forward-addr: 1.1.1.1@853#cloudflare-dns.com
-    forward-addr: 1.0.0.1@853#cloudflare-dns.com
+    forward-addr: 1.1.1.1
+    forward-addr: 1.0.0.1

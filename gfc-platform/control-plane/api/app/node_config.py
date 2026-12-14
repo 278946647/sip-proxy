@@ -96,6 +96,21 @@ def _build_forward_rules(
     return rules
 
 
+def _line_dns_block(line: Line) -> dict[str, Any]:
+    """线路级国际 DNS：节点按线路渲染上游（主/备/协议/回退）。"""
+    primary = (getattr(line, "dns_intl_primary", None) or "").strip() or "1.1.1.1"
+    secondary = (getattr(line, "dns_intl_secondary", None) or "").strip()
+    mode = (getattr(line, "dns_intl_mode", None) or "doh").strip().lower()
+    if mode not in ("doh", "plain"):
+        mode = "doh"
+    return {
+        "primary": primary,
+        "secondary": secondary or None,
+        "mode": mode,
+        "fallback": bool(getattr(line, "dns_intl_fallback", True)),
+    }
+
+
 def _build_client_ingress(
     lines: list[Line],
     socks_by_id: dict[int, SocksProfile],
@@ -131,6 +146,7 @@ def _build_client_ingress(
                 "transport": getattr(line, "transport", None) or "reality",
                 "awgInnerIp": getattr(line, "awg_inner_ip", None),
                 "outbound": outbound,
+                "dns": _line_dns_block(line),
             }
         )
     return {"users": users}

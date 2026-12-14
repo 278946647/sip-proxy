@@ -63,6 +63,11 @@ export function LineDetailPage() {
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [renameSaving, setRenameSaving] = useState(false);
+  const [dnsPrimary, setDnsPrimary] = useState("1.1.1.1");
+  const [dnsSecondary, setDnsSecondary] = useState("");
+  const [dnsMode, setDnsMode] = useState<"doh" | "plain">("doh");
+  const [dnsFallback, setDnsFallback] = useState(true);
+  const [dnsSaving, setDnsSaving] = useState(false);
   const perms = permissionsFromUser(getUser());
 
   const load = async () => {
@@ -70,6 +75,10 @@ export function LineDetailPage() {
     const d = mapLineDetail(raw);
     setLine(d);
     setBandwidthDraft(d.bandwidthMbps);
+    setDnsPrimary(d.dnsIntlPrimary);
+    setDnsSecondary(d.dnsIntlSecondary);
+    setDnsMode(d.dnsIntlMode);
+    setDnsFallback(d.dnsIntlFallback);
     form.setFieldsValue({
       remark: d.remark,
       labels: d.labels,
@@ -125,6 +134,25 @@ export function LineDetailPage() {
         setEnableSaving(false);
       }
     });
+  };
+
+  const saveDns = async () => {
+    if (!id) return;
+    setDnsSaving(true);
+    try {
+      await apiPatch(`/admin/lines/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`, {
+        dns_intl_primary: dnsPrimary.trim() || "1.1.1.1",
+        dns_intl_secondary: dnsSecondary.trim(),
+        dns_intl_mode: dnsMode,
+        dns_intl_fallback: dnsFallback,
+      });
+      message.success("国际 DNS 已保存，盒子与转发节点将在下次拉取配置后生效");
+      await load();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setDnsSaving(false);
+    }
   };
 
   const toggleSocksUdpOverTcp = async (checked: boolean) => {
@@ -403,6 +431,62 @@ export function LineDetailPage() {
         <div style={{ marginTop: 12 }}>
           <Link to="/proxies">在代理配置中编辑 SOCKS →</Link>
         </div>
+      </Card>
+
+      <Card title="国际 DNS（按线路）" size="small" style={{ marginBottom: 16 }}>
+        <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+          节点按「SOCKS 出口 → 节点 WAN 主 → 节点 WAN 备 → 本地解析」逐级探测切换，任一域名解析成功即视为该级可用。
+          国内 DNS 只在盒子本地配置（明文 53），不随线路下发。
+        </Typography.Paragraph>
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <Space wrap>
+            <span>主 DNS</span>
+            <Input
+              value={dnsPrimary}
+              onChange={(e) => setDnsPrimary(e.target.value)}
+              style={{ width: 200 }}
+              placeholder="1.1.1.1"
+            />
+            <span>备 DNS</span>
+            <Input
+              value={dnsSecondary}
+              onChange={(e) => setDnsSecondary(e.target.value)}
+              style={{ width: 200 }}
+              placeholder="可选，如 9.9.9.9"
+            />
+          </Space>
+          <Space wrap>
+            <span>解析协议</span>
+            <Select
+              value={dnsMode}
+              onChange={(v) => setDnsMode(v)}
+              style={{ width: 220 }}
+              options={[
+                { value: "doh", label: "DoH（443，推荐）" },
+                { value: "plain", label: "明文 53（当地 DNS）" },
+              ]}
+            />
+            <Switch
+              checked={dnsFallback}
+              onChange={setDnsFallback}
+              checkedChildren="允许回退"
+              unCheckedChildren="禁止回退"
+            />
+            <Typography.Text type="secondary">
+              允许回退：SOCKS/主 DNS 不可用时用节点 WAN 解析；禁止则直接本地解析
+            </Typography.Text>
+          </Space>
+          <Space wrap>
+            <Button type="primary" size="small" loading={dnsSaving} onClick={() => void saveDns()}>
+              保存国际 DNS
+            </Button>
+            {line.dnsUpdatedBy ? (
+              <Typography.Text type="secondary">
+                最近修改：{line.dnsUpdatedBy} {line.dnsUpdatedAt ? formatApiTime(line.dnsUpdatedAt) : ""}
+              </Typography.Text>
+            ) : null}
+          </Space>
+        </Space>
       </Card>
 
       <Card title="备注与标签" size="small" style={{ marginBottom: 16 }}>

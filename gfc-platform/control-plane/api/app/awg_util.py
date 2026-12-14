@@ -19,8 +19,9 @@ from typing import Any, Iterable, Mapping
 AWG_IFACE = "awg0"
 AWG_DEFAULT_PORT = 51820
 AWG_DEFAULT_MTU = 1280
-AWG_MTU_MIN = 1280
-AWG_MTU_MAX = 1420
+# MTU 全程统一：盒子与转发节点固定 1280，平台不再下发可调值。
+AWG_MTU_FLOOR = 576
+AWG_MTU_CEILING = 9000
 AWG_DEFAULT_MSS_CLAMP = 1360
 AWG_DEFAULT_PERSISTENT_KEEPALIVE = 25
 AWG_DEFAULT_POOL_CIDR = "10.66.0.0/16"
@@ -282,11 +283,12 @@ def allocate_inner_ip(
 
 
 def validate_mtu(value: Any = AWG_DEFAULT_MTU) -> int:
+    """MTU 全程统一 1280：合法区间内的任何历史值都收敛到 1280。"""
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("mtu 必须是整数")
-    if value < AWG_MTU_MIN or value > AWG_MTU_MAX:
-        raise ValueError(f"mtu 超出范围 {AWG_MTU_MIN}..{AWG_MTU_MAX}: {value}")
-    return value
+    if value < AWG_MTU_FLOOR or value > AWG_MTU_CEILING:
+        raise ValueError(f"mtu 超出范围 {AWG_MTU_FLOOR}..{AWG_MTU_CEILING}: {value}")
+    return AWG_DEFAULT_MTU
 
 
 def _fernet() -> Any:

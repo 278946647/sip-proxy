@@ -330,11 +330,48 @@ Client device binding (`device.line_id`) selects which `uuid` the gateway uses; 
 
 **Order is API.** First match wins.
 
-| # | Match | Outbound | Notes |
-|---|-------|----------|-------|
+| # | Match | Outbound / Action | Notes |
+|---|-------|-------------------|-------|
 | 1 | `ip_cidr` bypass set | `direct` | Node public IP + SOCKS host IPs from bundle |
-| 2 | `inbound: vless-reality-in` + `auth_user: [client-{lineId}]` | `client-{lineId}` or `direct` | Per-line egress; `action: route` required (sing-box ≥ 1.11) |
-| 3 | `inbound: hysteria2-in` + `auth_user: [client-{lineId}]` | **same** as #2 | VLESS/Hy2 must land on the **same** SOCKS/`direct` |
+| 2 | `inbound: tproxy-in` | `sniff` | AWG 线路经 awg0 解密后 TPROXY 进入 |
+| 3 | `inbound: vless-reality-in` | `sniff` | VLESS 线路 |
+| 4 | `protocol: dns` | `hijack-dns` | 必须在 sniff 之后，节点本地终结 DNS（盒子侧明文 53） |
+| 5 | `source_ip_cidr: <awg 内层 /32>` | `client-{lineId}` 或 `direct` | AWG 无 `auth_user`，用内层 IP 分线路 |
+| 6 | `inbound: vless-reality-in` + `auth_user: [client-{lineId}]` | `client-{lineId}` 或 `direct` | Per-line egress；`action: route` required (sing-box ≥ 1.11) |
+| 7 | `inbound: hysteria2-in` + `auth_user: [client-{lineId}]` | **same** as #6 | VLESS/Hy2 必须落在同一 SOCKS/`direct` |
+
+#### DNS resolution (client-ingress-only)
+
+盒子侧统一只做明文 53（AWG = UDP，VLESS = TCP），**加密段在盒子→节点之间不成立**，
+因此节点必须本地终结 DNS 并换成 DoH 出局：
+
+| DNS server tag | Type | When |
+|----------------|------|------|
+| `local-dns` | `local` | 兜底/节点系统解析器（探测链最后一级） |
+| `dns-client-{lineId}` | `https` (DoH :443) / `udp` (:53, plain 模式不渲染) | 该线路主 DNS 经 SOCKS：`detour: client-{lineId}` |
+| `dns-client-{lineId}-wan` | 同上 | 主 DNS 经节点 WAN（无 detour） |
+| `dns-client-{lineId}-wan2` | 同上 | 备 DNS 经节点 WAN；仅当线路配置了 `dns_intl_secondary` |
+| `dns-direct` | `https` (DoH :443) | `dns.final` 兜底与旧 payload 兼容路径 |
+
+| DNS rule | Server |
+|----------|--------|
+| `inbound: vless-reality-in` + `auth_user: [client-{lineId}]` | 按探测级别选 `dns-client-{lineId}` / `-wan` / `-wan2` / `local-dns` |
+| `source_ip_cidr: <awg 内层 /32>` | 同上（AWG 线路） |
+
+**探测链（节点独立决策，平台只归因）**：
+
+`SOCKS 出口 DoH` → `节点 WAN 主 DNS` → `节点 WAN 备 DNS` → `local-dns`
+
+- 每级用**多域名 OR** 真实查询（默认 `example.com` / `www.google.com` / `cloudflare.com`，
+  env `GFC_DNS_PROBE_NAMES` 可覆盖）：任一域名解析成功即该级可用。
+- 降级需连续 `GFC_SOCKS_DNS_FAIL_THRESHOLD`（默认 2）次失败，避免抖动。
+- `dns_intl_mode=plain` 时跳过 SOCKS 级（UDP 无法经 SOCKS 可靠承载），直接从 WAN 主开始。
+- `dns_intl_fallback=false` 时只保留 SOCKS 级与 `local-dns`。
+- 状态文件 `socks_dns_health.json` 记录每线 `{level, optimal, checks, reason}`，
+  心跳上报 `metrics.dns`；平台按 `reason` 区分「DNS 上游异常」与「隧道/链路异常」。
+
+`dns.final` = `dns-direct`（`dnsFallbackEnabled`）否则 `local-dns`。
+任一线路降级属于**可观测事件**：节点计数并随心跳上报。
 
 #### Mandatory `route` block (client-ingress-only)
 

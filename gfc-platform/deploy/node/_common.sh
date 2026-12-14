@@ -46,14 +46,18 @@ from pathlib import Path
 
 sys.path.insert(0, f"{os.environ['GFC_ROOT']}/node-agent")
 from node_agent.singbox import render_singbox_config
-from node_agent.socks_health import evaluate_socks_dns_health
+from node_agent.socks_health import evaluate_dns_health
 
 bundle = Path(os.environ["BUNDLE"])
 out = Path(os.environ["OUT"])
 data = json.loads(bundle.read_text(encoding="utf-8"))
 dp = data.get("dataplane") or {}
-socks_ok = evaluate_socks_dns_health(data, bundle.parent)
-cfg = render_singbox_config(dp, socks_dns_ok=socks_ok)
+dns_state = evaluate_dns_health(data, bundle.parent)
+cfg = render_singbox_config(
+    dp,
+    client_ingress=data.get("clientIngress"),
+    dns_state=dns_state,
+)
 out.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 print(f"    OK wrote {out}")
 PY

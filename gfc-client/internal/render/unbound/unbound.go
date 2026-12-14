@@ -24,14 +24,20 @@ func NewRenderer(cfg *config.Config) *Renderer {
 }
 
 type DNSUpstream struct {
-	Domestic string
-	Intl     string
+	// Domestic/Intl 主备：国内明文 53，国际经隧道到转发节点。
+	Domestic          string
+	DomesticSecondary string
+	Intl              string
+	IntlSecondary     string
+	Mode              string // doh | plain（仅用于展示/诊断，实际解析在节点）
 }
 
 func upstreamFromPayload(payload map[string]any) DNSUpstream {
 	up := DNSUpstream{
-		Domestic: "223.5.5.5",
-		Intl:     "1.1.1.1",
+		Domestic:          "223.5.5.5",
+		DomesticSecondary: "119.29.29.29",
+		Intl:              "1.1.1.1",
+		Mode:              "doh",
 	}
 	if payload == nil {
 		return up
@@ -43,8 +49,17 @@ func upstreamFromPayload(payload map[string]any) DNSUpstream {
 	if v := strings.TrimSpace(fmt.Sprint(dns["domesticServer"])); v != "" {
 		up.Domestic = v
 	}
+	if v := strings.TrimSpace(fmt.Sprint(dns["domesticServerSecondary"])); v != "" {
+		up.DomesticSecondary = v
+	}
 	if v := strings.TrimSpace(fmt.Sprint(dns["intlServer"])); v != "" {
 		up.Intl = v
+	}
+	if v := strings.TrimSpace(fmt.Sprint(dns["intlServerSecondary"])); v != "" {
+		up.IntlSecondary = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(fmt.Sprint(dns["intlMode"]))); v == "plain" || v == "doh" {
+		up.Mode = v
 	}
 	return up
 }
@@ -108,15 +123,21 @@ func (r *Renderer) Render(payload map[string]any) error {
 		return err
 	}
 	up := upstreamFromPayload(payload)
+	if err := r.patchDomesticInclude(up); err != nil {
+		return err
+	}
+	transport := payloadTransport(payload)
 	tmplPath := filepath.Join(r.bundleDir(), "unbound.conf.template")
 	raw, err := os.ReadFile(tmplPath)
 	if err != nil {
 		return err
 	}
 	text := string(raw)
-	text = strings.ReplaceAll(text, "223.5.5.5", up.Domestic)
-	text = strings.ReplaceAll(text, "119.29.29.29", "119.29.29.29")
-	text = patchIntlForwardZone(text, up.Intl)
+	text = strings.NewReplacer(
+		"223.5.5.5", up.Domestic,
+		"119.29.29.29", up.DomesticSecondary,
+	).Replace(text)
+	text = patchDefaultForwardZone(text, up, transport)
 	if platform.IsOpenWrt() {
 		text = patchOpenWrtPaths(text)
 		text = patchOpenWrtDNSListener(text)
@@ -127,6 +148,16 @@ func (r *Renderer) Render(payload map[string]any) error {
 	}
 	return os.WriteFile(r.cfg.Paths.UnboundConfig, []byte(text), 0o644)
 }
+
+// payloadTransport returns the box transport mode ("awg" | "reality" | "gre").
+// Empty means unknown (direct render) and keeps the plaintext UDP default.
+func payloadTransport(payload map[string]any) string {
+	if payload == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(fmt.Sprint(payload["transport"])))
+}
+
 
 const bypassACLFile = "gfc-bypass-acl.conf"
 
@@ -227,39 +258,98 @@ func transVethPresent() bool {
 	return errCE == nil && errFwd == nil
 }
 
-func patchIntlForwardZone(text, intlServer string) string {
-	intlServer = strings.TrimSpace(intlServer)
-	if intlServer == "" || intlServer == "1.1.1.1" {
+// patchDomesticInclude rewrites 国内 DNS 主备 in the bundled CN domain list.
+// Render 每次都会从 bundle 覆盖 cn.unbound.conf，因此这里同步改写其
+// forward-addr（223.5.5.5 / 119.29.29.29 是占位符）。
+func (r *Renderer) patchDomesticInclude(up DNSUpstream) error {
+	if r.cfg == nil {
+		return nil
+	}
+	dest := filepath.Join(r.cfg.Paths.UnboundConfD, "cn.unbound.conf")
+	raw, err := os.ReadFile(dest)
+	if err != nil {
+		return nil
+	}
+	patched := strings.NewReplacer(
+		"223.5.5.5", up.Domestic,
+		"119.29.29.29", up.DomesticSecondary,
+	).Replace(string(raw))
+	if patched == string(raw) {
+		return nil
+	}
+	return os.WriteFile(dest, []byte(patched), 0o644)
+}
+
+// patchDefaultForwardZone rewrites the default "." forward-zone.
+//
+// 传输模式决定 DNS 走向：
+//   - awg / gre：隧道承载 UDP，保持明文 UDP 53；
+//   - reality(VLESS)：VLESS 不承载 UDP，改为明文 TCP 53（forward-tcp-upstream）。
+//
+// 加密只在盒子→节点这一段存在（节点 sing-box hijack-dns 终结），因此这里
+// 不再使用 DoT 853，避免 TLS 无法复用隧道且部分网络阻断 853。
+func patchDefaultForwardZone(text string, up DNSUpstream, transport string) string {
+	intlServer := strings.TrimSpace(up.Intl)
+	if intlServer == "" {
+		intlServer = "1.1.1.1"
+	}
+	addrs := []string{intlServer}
+	if secondary := strings.TrimSpace(up.IntlSecondary); secondary != "" {
+		addrs = append(addrs, secondary)
+	} else if intlServer == "1.1.1.1" {
+		addrs = append(addrs, "1.0.0.1")
+	}
+
+	lines := strings.Split(text, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "forward-zone:" {
+			continue
+		}
+		for j := i + 1; j < len(lines); j++ {
+			trimmed := strings.TrimSpace(lines[j])
+			if trimmed == "" {
+				continue
+			}
+			if strings.HasPrefix(trimmed, `name: "."`) {
+				start = i
+			}
+			break
+		}
+		if start >= 0 {
+			break
+		}
+	}
+	if start < 0 {
 		return text
 	}
-	lines := strings.Split(text, "\n")
-	out := make([]string, 0, len(lines))
-	inDefaultZone := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == `forward-zone:` && !inDefaultZone {
-			inDefaultZone = true
-			out = append(out, line)
-			continue
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed != "" && !strings.HasPrefix(lines[i], " ") && !strings.HasPrefix(lines[i], "\t") {
+			end = i
+			break
 		}
-		if inDefaultZone && strings.HasPrefix(trimmed, `name: "."`) {
-			out = append(out, line)
-			continue
-		}
-		if inDefaultZone && strings.HasPrefix(trimmed, "forward-addr:") {
-			if strings.Contains(trimmed, "1.1.1.1") {
-				out = append(out, fmt.Sprintf("    forward-addr: %s@853#cloudflare-dns.com", intlServer))
-				continue
-			}
-			if strings.Contains(trimmed, "1.0.0.1") {
-				continue
-			}
-		}
-		if inDefaultZone && trimmed != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && trimmed != `forward-zone:` {
-			inDefaultZone = false
-		}
-		out = append(out, line)
 	}
+
+	block := []string{
+		"forward-zone:",
+		`    name: "."`,
+		"    forward-tls-upstream: no",
+	}
+	if transport == "reality" || transport == "vless" {
+		block = append(block, "    forward-tcp-upstream: yes")
+	}
+	block = append(block, "    forward-first: no")
+	for _, addr := range addrs {
+		block = append(block, "    forward-addr: "+addr)
+	}
+	block = append(block, "")
+
+	out := make([]string, 0, len(lines)-end+start+len(block))
+	out = append(out, lines[:start]...)
+	out = append(out, block...)
+	out = append(out, lines[end:]...)
 	return strings.Join(out, "\n")
 }
 

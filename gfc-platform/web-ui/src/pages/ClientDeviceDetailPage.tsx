@@ -15,6 +15,7 @@ import {
   Space,
   Statistic,
   Steps,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -145,6 +146,12 @@ export function ClientDeviceDetailPage() {
   const [lineDraft, setLineDraft] = useState<number | undefined>();
   const [savingName, setSavingName] = useState(false);
   const [savingRouting, setSavingRouting] = useState(false);
+  const [dnsPrimary, setDnsPrimary] = useState("1.1.1.1");
+  const [dnsSecondary, setDnsSecondary] = useState("");
+  const [dnsMode, setDnsMode] = useState<"doh" | "plain">("doh");
+  const [dnsFallback, setDnsFallback] = useState(true);
+  const [dnsUpdated, setDnsUpdated] = useState<string | null>(null);
+  const [savingDns, setSavingDns] = useState(false);
   const [artifacts, setArtifacts] = useState<{ id: number; version: string; arch: string; is_enabled: boolean }[]>([]);
   const [upgradeArtifactId, setUpgradeArtifactId] = useState<number | undefined>();
   const [upgrading, setUpgrading] = useState(false);
@@ -195,6 +202,20 @@ export function ClientDeviceDetailPage() {
     setNameDraft(mapped.name);
     setRoutingDraft(mapped.routingScheme);
     setSubscribedDraft(mapped.subscribedObjectGroupIds ?? []);
+    if (mapped.lineId) {
+      try {
+        const rawLine = await apiGet<Record<string, unknown>>(`/admin/lines/${mapped.lineId}`);
+        setDnsPrimary((rawLine.dns_intl_primary as string) || "1.1.1.1");
+        setDnsSecondary((rawLine.dns_intl_secondary as string) || "");
+        setDnsMode(rawLine.dns_intl_mode === "plain" ? "plain" : "doh");
+        setDnsFallback(rawLine.dns_intl_fallback !== false);
+        const by = rawLine.dns_updated_by as string | null;
+        const at = rawLine.dns_updated_at as string | null;
+        setDnsUpdated(by ? `${by}${at ? " · " + formatApiTime(at) : ""}` : null);
+      } catch {
+        // 线路 DNS 读取失败不阻塞设备详情
+      }
+    }
   };
 
   const loadLines = async () => {
@@ -537,6 +558,28 @@ export function ClientDeviceDetailPage() {
         }
       }
     );
+  };
+
+  const saveDns = async () => {
+    if (!device?.lineId) return;
+    setSavingDns(true);
+    try {
+      await apiPatch(
+        `/admin/lines/${device.lineId}?operator=${localStorage.getItem("gfc_user") || "admin"}`,
+        {
+          dns_intl_primary: dnsPrimary.trim() || "1.1.1.1",
+          dns_intl_secondary: dnsSecondary.trim(),
+          dns_intl_mode: dnsMode,
+          dns_intl_fallback: dnsFallback,
+        }
+      );
+      message.success("国际 DNS 已保存，盒子与转发节点将在下次拉取配置后生效");
+      await load();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setSavingDns(false);
+    }
   };
 
   if (!device) return null;
@@ -903,6 +946,78 @@ export function ClientDeviceDetailPage() {
                 保存代理模式
               </Button>
             ) : null}
+          </Card>
+        </Col>
+
+        <Col xs={24}>
+          <Card title="DNS 配置（随线路下发）">
+            {!device.lineId ? (
+              <Typography.Text type="secondary">设备尚未分配线路，无法配置线路 DNS。</Typography.Text>
+            ) : (
+              <>
+                <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+                  国际 DNS 跟随线路：节点按「SOCKS 出口 → 节点 WAN 主 → 节点 WAN 备 → 本地解析」逐级探测切换。
+                  盒子本地与平台双向同步（last-write-wins）。国内 DNS 只在盒子本地设置，明文 53。
+                </Typography.Paragraph>
+                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                  <Space wrap>
+                    <span>主 DNS</span>
+                    <Input
+                      value={dnsPrimary}
+                      onChange={(e) => setDnsPrimary(e.target.value)}
+                      style={{ width: 200 }}
+                      placeholder="1.1.1.1"
+                      disabled={!writable}
+                    />
+                    <span>备 DNS</span>
+                    <Input
+                      value={dnsSecondary}
+                      onChange={(e) => setDnsSecondary(e.target.value)}
+                      style={{ width: 200 }}
+                      placeholder="可选，如 9.9.9.9"
+                      disabled={!writable}
+                    />
+                  </Space>
+                  <Space wrap>
+                    <span>解析协议</span>
+                    <Select
+                      value={dnsMode}
+                      onChange={(v) => setDnsMode(v)}
+                      style={{ width: 220 }}
+                      disabled={!writable}
+                      options={[
+                        { value: "doh", label: "DoH（443，推荐）" },
+                        { value: "plain", label: "明文 53（当地 DNS）" },
+                      ]}
+                    />
+                    <Switch
+                      checked={dnsFallback}
+                      onChange={setDnsFallback}
+                      disabled={!writable}
+                      checkedChildren="允许回退"
+                      unCheckedChildren="禁止回退"
+                    />
+                    <Typography.Text type="secondary">
+                      允许回退：SOCKS/主 DNS 不可用时用节点 WAN 解析
+                    </Typography.Text>
+                  </Space>
+                  <Space wrap>
+                    <Button
+                      type="primary"
+                      size="small"
+                      loading={savingDns}
+                      disabled={!writable}
+                      onClick={() => void saveDns()}
+                    >
+                      保存 DNS
+                    </Button>
+                    {dnsUpdated ? (
+                      <Typography.Text type="secondary">最近修改：{dnsUpdated}</Typography.Text>
+                    ) : null}
+                  </Space>
+                </Space>
+              </>
+            )}
           </Card>
         </Col>
 

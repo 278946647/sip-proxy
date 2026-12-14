@@ -143,24 +143,43 @@ Structure **below** `server:` block, in order:
 
 ### 5.1 Domestic (CN domains)
 
-- Source: `share/unbound/conf.d/cn.unbound.conf` (generated domain list).
-- Upstream: **UDP 53** to domestic resolvers.
-- Defaults: `223.5.5.5`, `119.29.29.29` (overridable via bundle `dns.domesticServer`).
+- Source: `share/unbound/conf.d/cn.unbound.conf`（生成域名列表，约 6MB）。
+- Upstream: **UDP 53** 明文主备：默认 `223.5.5.5` / `119.29.29.29`。
+- 覆盖来源（盒子本地，不随平台下发）：
+  - bundle `dns.domesticServer` / `dns.domesticServerSecondary`；
+  - 盒子设置 `dns_domestic` / `dns_domestic_secondary`（本地修改后写回 bundle 的 `dns` 块）。
+- **Render 每次从 bundle 覆盖 `cn.unbound.conf`**，因此渲染器会在覆盖后再次改写该文件内
+  的 `forward-addr` 占位符（`patchDomesticInclude`），保证本地主备生效。
 
 ### 5.2 International (default zone)
 
 ```yaml
+# AWG / GRE（隧道承载 UDP）
 forward-zone:
     name: "."
-    forward-tls-upstream: yes
+    forward-tls-upstream: no
     forward-first: no
-    forward-addr: 1.1.1.1@853#cloudflare-dns.com
-    forward-addr: 1.0.0.1@853#cloudflare-dns.com
+    forward-addr: 1.1.1.1        # dns.intlServer
+    forward-addr: 1.0.0.1        # dns.intlServerSecondary，未配置且主为 1.1.1.1 时用 1.0.0.1
+
+# VLESS/Reality（VLESS 不承载 UDP）
+forward-zone:
+    name: "."
+    forward-tls-upstream: no
+    forward-tcp-upstream: yes   # 渲染时按 payload.transport=reality 自动追加
+    forward-first: no
+    forward-addr: 1.1.1.1
+    forward-addr: 9.9.9.9        # 配置了备 DNS 时输出两条，不再补 1.0.0.1
 ```
 
-- Protocol: **DoT 853** (not plain UDP to 1.1.1.1 for default zone).
+- 协议：**明文 53**。AWG/GRE 用 UDP，VLESS/Reality 自动切换为 **TCP 53**
+  （`internal/render/unbound` 按 `payload.transport` 重写默认 forward-zone）。
+- 不再使用 DoT 853：加密段由节点 sing-box `hijack-dns` 换 DoH 承担，DoT 无法复用隧道且部分网络阻断 853。
 - `forward-first: no` — failure must **not** fall back to recursive root walk.
-- Intl primary override: bundle `dns.intlServer` may replace first `forward-addr` only; second Cloudflare addr may be dropped when custom intl server set.
+- 盒子侧 `forward-addr` 只是占位：节点 `hijack-dns` 会丢弃目标地址，真正的上游选择在节点，
+  按 `SOCKS 主 → WAN 主 → WAN 备 → local` 探测切换（见 `SINGBOX_ARCHITECTURE.md` §9）。
+- 本地与平台双向同步：盒子改国际 DNS → `PATCH /clients/me/runtime` → 平台写 `Line` +
+  `dns_updated_at/by` → 双向下发；失败标记 `dns_pending_sync`（last-write-wins，不上锁）。
 
 ### 5.3 Alignment with nft `ext_const`
 

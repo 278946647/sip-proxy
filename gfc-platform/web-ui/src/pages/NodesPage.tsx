@@ -150,6 +150,12 @@ type NodeRow = {
   lastMetrics: {
     services?: Record<string, { active: boolean; status: string; message?: string | null }>;
     system?: SystemMetrics;
+    dns?: {
+      ok?: Record<string, boolean>;
+      fallback_active?: string[];
+      fallback_total?: number;
+      updated_at?: number;
+    };
   } | null;
   monthlyQuotaGb: number | null;
   quotaUsedPercent: number | null;
@@ -1525,6 +1531,10 @@ export function NodesPage() {
                     VLESS {detailNode.vlessListenPort} · AWG {detailNode.awgListenPort}
                   </span>
                 </Descriptions.Item>
+                <Descriptions.Item label="AWG MTU">
+                  <span style={{ fontFamily: "monospace" }}>1280</span>
+                  <Typography.Text type="secondary"> · 盒子/节点全链路统一，MSS 1240</Typography.Text>
+                </Descriptions.Item>
                 <Descriptions.Item label="Agent 版本">
                   {detailNode.agentVersion || "-"}
                 </Descriptions.Item>
@@ -1554,6 +1564,46 @@ export function NodesPage() {
                 </Space>
               ) : (
                 <Typography.Text type="secondary">Agent 未上报服务状态</Typography.Text>
+              )}
+            </div>
+
+            <div>
+              <Typography.Title level={5} style={{ margin: "0 0 8px" }}>
+                DNS 解析
+              </Typography.Title>
+              {detailNode.lastMetrics?.dns ? (
+                (() => {
+                  const dns = detailNode.lastMetrics!.dns!;
+                  const fallback = dns.fallback_active || [];
+                  return (
+                    <>
+                      <Space size={[8, 8]} wrap>
+                        {fallback.length ? (
+                          <Tag color="orange">回退：节点 WAN 直连 DoH</Tag>
+                        ) : (
+                          <Tag color="green">正常：经 SOCKS DoH</Tag>
+                        )}
+                        {Object.entries(dns.ok || {}).map(([tag, healthy]) => (
+                          <Tag key={tag} color={healthy ? "green" : "orange"}>
+                            {tag} · {healthy ? "socks-doh" : "node-direct-doh"}
+                          </Tag>
+                        ))}
+                      </Space>
+                      <div style={{ marginTop: 8 }}>
+                        <Typography.Text type="secondary">
+                          累计回退 {dns.fallback_total ?? 0} 次
+                          {dns.updated_at
+                            ? ` · 更新于 ${formatApiTime(
+                                new Date(dns.updated_at * 1000).toISOString(),
+                              )}`
+                            : ""}
+                        </Typography.Text>
+                      </div>
+                    </>
+                  );
+                })()
+              ) : (
+                <Typography.Text type="secondary">Agent 未上报 DNS 健康</Typography.Text>
               )}
             </div>
 

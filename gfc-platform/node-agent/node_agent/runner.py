@@ -15,7 +15,7 @@ from .env_sync import read_bootstrap_token, sync_bootstrap_token
 from .public_ip import detect_public_ip
 from .routes import ROUTES_STATE, egress_snat_active, resolve_snat_iface, tproxy_policy_active
 from .singbox import singbox_config_ok
-from .socks_health import dns_health_changed, evaluate_socks_dns_health
+from .socks_health import dns_health_changed, evaluate_dns_health
 from .sysctl_util import ensure_network_tuning
 from .version import AGENT_VERSION
 
@@ -172,8 +172,8 @@ def run_loop(args: argparse.Namespace) -> None:
             want_bootstrap = (payload.get("bootstrapToken") or "").strip()
             if want_bootstrap and read_bootstrap_token() != want_bootstrap:
                 need_apply = True
-            socks_dns_ok = evaluate_socks_dns_health(payload, config_dir)
-            if not need_apply and dns_health_changed(config_dir, socks_dns_ok):
+            dns_state = evaluate_dns_health(payload, config_dir)
+            if not need_apply and dns_health_changed(config_dir, dns_state):
                 need_apply = True
             if need_apply:
                 ok, msg = apply_payload(payload, config_dir)

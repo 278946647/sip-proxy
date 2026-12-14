@@ -285,4 +285,9 @@ def collect_metrics(
                     out["awg"] = collect_awg_metrics(awg)
             except (OSError, json.JSONDecodeError):
                 pass
+        from .socks_health import load_dns_health_report
+
+        dns_report = load_dns_health_report(config_dir)
+        if dns_report:
+            out["dns"] = dns_report
     return out

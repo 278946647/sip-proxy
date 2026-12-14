@@ -332,6 +332,47 @@ async def process_heartbeat_metrics(
                 alert_type=alert_type,
             )
 
+    dns = metrics.get("dns")
+    if isinstance(dns, dict):
+        active = [str(tag) for tag in (dns.get("fallback_active") or [])]
+        if active:
+            # 探测链：SOCKS 主 → WAN 主 → WAN 备 → local，按降级原因区分告警归属。
+            entries = dns.get("ok") or {}
+            details: list[str] = []
+            upstream_down = False
+            tunnel_down = False
+            for tag in active:
+                entry = entries.get(tag) if isinstance(entries.get(tag), dict) else {}
+                level = str(entry.get("level") or "?")
+                reason = str(entry.get("reason") or "")
+                if reason == "socks-dns-down":
+                    tunnel_down = True
+                    details.append(f"{tag}: SOCKS 出口 DoH 失败 → {level}")
+                elif reason in ("upstream-down", "primary-upstream-down"):
+                    upstream_down = True
+                    details.append(f"{tag}: DNS 上游不可用 → {level}")
+                else:
+                    details.append(f"{tag} → {level}")
+            scope = [name for name, hit in (("DNS 上游", upstream_down), ("隧道/链路", tunnel_down)) if hit]
+            msg = (
+                f"Node {node.name}: DNS 已降级（{'/'.join(scope) or '原因未明'}）"
+                f"[{'; '.join(details)}]；累计切换={int(dns.get('fallback_total') or 0)}"
+            )
+            created = await emit_alert(
+                session,
+                node_id=node.id,
+                level="warn",
+                alert_type="dns_fallback_active",
+                message=msg,
+            )
+            if created:
+                notify_alert(
+                    subject=f"[GFC] DNS degraded on {node.name}",
+                    body=msg,
+                    level="warn",
+                    alert_type="dns_fallback_active",
+                )
+
     if metrics.get("control_plane_reachable") is False:
         await emit_alert(
             session,

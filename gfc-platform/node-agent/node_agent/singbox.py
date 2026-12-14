@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .routes import resolve_snat_iface
+from .socks_health import LEVEL_LOCAL, LEVEL_SOCKS, LEVEL_WAN_PRIMARY, LEVEL_WAN_SECONDARY
 
 SINGBOX_CONFIG = Path(os.environ.get("GFC_ETC", "/etc/gfc-node")) / "sing-box.json"
 DNS_DIRECT_TAG = "dns-direct"
@@ -52,6 +53,99 @@ def _intl_doh_server(tag: str, server: str, *, detour: str | None = None) -> dic
     if detour:
         ob["detour"] = detour
     return ob
+
+
+def _intl_plain_server(tag: str, server: str, *, detour: str | None = None) -> dict[str, Any]:
+    """明文 UDP 53 上游（本地/区域 DNS 常不支持 DoH）。"""
+    ob: dict[str, Any] = {
+        "type": "udp",
+        "tag": tag,
+        "server": server,
+        "server_port": 53,
+    }
+    if detour:
+        ob["detour"] = detour
+    return ob
+
+
+def _dns_state_entry(dns_state: dict[str, Any] | None, tag: str) -> dict[str, Any] | None:
+    entry = (dns_state or {}).get(tag)
+    if isinstance(entry, dict):
+        return entry
+    if isinstance(entry, bool):
+        return {"level": LEVEL_SOCKS if entry else LEVEL_WAN_PRIMARY, "legacy": True}
+    return None
+
+
+def _dns_entry_level(
+    dns_state: dict[str, Any] | None,
+    tag: str,
+    default_level: str,
+) -> str:
+    entry = _dns_state_entry(dns_state, tag)
+    if entry is None:
+        return default_level
+    level = str(entry.get("level") or "")
+    if level:
+        return level
+    return LEVEL_SOCKS if entry.get("ok", True) else LEVEL_WAN_PRIMARY
+
+
+def _socks_dns_ok(dns_state: dict[str, Any] | None, tag: str) -> bool:
+    """旧布局：该出口经 SOCKS 的 DoH 是否可用。"""
+    return _dns_entry_level(dns_state, tag, LEVEL_SOCKS) == LEVEL_SOCKS
+
+
+def _line_dns_servers(
+    name: str,
+    *,
+    outbound_socks: bool,
+    dns_cfg: dict[str, Any],
+    default_server: str,
+    fallback_global: bool,
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """按线路渲染 DNS 上游：SOCKS 主 → WAN 主 → WAN 备，返回 (level→server, 候选顺序)。"""
+    primary = str(dns_cfg.get("primary") or "").strip() or default_server or DNS_INTL_DEFAULT
+    secondary = str(dns_cfg.get("secondary") or "").strip()
+    mode = str(dns_cfg.get("mode") or "doh").strip().lower()
+    if mode not in ("doh", "plain"):
+        mode = "doh"
+    # 直出线路本身就走节点 WAN，主/备 DNS 必然渲染，不受「允许回退」开关影响。
+    allow_fallback = bool(dns_cfg.get("fallback", fallback_global)) or not outbound_socks
+    build = _intl_doh_server if mode == "doh" else _intl_plain_server
+
+    servers: dict[str, dict[str, Any]] = {}
+    levels: list[str] = []
+    if outbound_socks and mode == "doh":
+        servers[LEVEL_SOCKS] = build(f"dns-{name}", primary, detour=name)
+        levels.append(LEVEL_SOCKS)
+    if allow_fallback:
+        servers[LEVEL_WAN_PRIMARY] = build(f"dns-{name}-wan", primary)
+        levels.append(LEVEL_WAN_PRIMARY)
+        if secondary:
+            servers[LEVEL_WAN_SECONDARY] = build(f"dns-{name}-wan2", secondary)
+            levels.append(LEVEL_WAN_SECONDARY)
+    levels.append(LEVEL_LOCAL)
+    return servers, levels
+
+
+def _dns_server_for_level(
+    servers: dict[str, dict[str, Any]],
+    levels: list[str],
+    level: str,
+    entry: dict[str, Any] | None = None,
+) -> str:
+    checks = (entry or {}).get("checks")
+    if level in levels and (not checks or checks.get(level, True)):
+        srv = servers.get(level)
+        if srv:
+            return str(srv["tag"])
+    # 状态与当前线路配置不一致（例如刚关闭回退）：按顺序取第一个探测通过的级别。
+    for candidate in levels:
+        if not checks or checks.get(candidate, True):
+            srv = servers.get(candidate)
+            return str(srv["tag"]) if srv else "local-dns"
+    return "local-dns"
 
 
 def singbox_config_ok(path: Path | None = None) -> tuple[bool, str]:
@@ -176,6 +270,8 @@ def _client_ingress_route_block(
         "rules": route_rules,
         "final": final,
         "auto_detect_interface": False,
+        # sing-box 1.12+：direct 等出站缺少 domain_resolver 时必须有默认解析器。
+        "default_domain_resolver": "local-dns",
     }
     wan = resolve_snat_iface()
     if wan:
@@ -193,18 +289,18 @@ def render_singbox_config(
     dataplane: dict[str, Any],
     *,
     client_ingress: dict[str, Any] | None = None,
-    socks_dns_ok: dict[str, bool] | None = None,
+    dns_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     rules_cfg = dataplane.get("rules") or []
     client_ingress = client_ingress or {}
     has_client = bool(client_ingress.get("enabled") and client_ingress.get("users"))
     if has_client and not rules_cfg:
-        return _render_client_ingress_only(dataplane, client_ingress)
+        return _render_client_ingress_only(dataplane, client_ingress, dns_state)
 
     tproxy_port = int(dataplane.get("tproxyPort") or 12345)
     fallback_enabled = _dns_fallback_enabled(dataplane)
     intl_dns = _intl_dns_server(dataplane)
-    socks_dns_ok = socks_dns_ok or {}
+    dns_state = dns_state or {}
 
     outbounds: list[dict[str, Any]] = [{"type": "direct", "tag": "direct"}]
     # sing-box 1.13+: sniff must be a route rule action, not an inbound field.
@@ -234,7 +330,7 @@ def render_singbox_config(
         outbounds.append(ob)
 
         dns_tag = f"dns-{tag}"
-        proxy_dns_ok = socks_dns_ok.get(tag, True)
+        proxy_dns_ok = _socks_dns_ok(dns_state, tag)
         if proxy_dns_ok:
             # International DoH via SOCKS (443; avoids blocked :53 on many SOCKS providers).
             dns_servers.append(_intl_doh_server(dns_tag, intl_dns, detour=tag))
@@ -317,7 +413,7 @@ def render_singbox_config(
         client_ingress,
         fallback_enabled=fallback_enabled,
         intl_dns=intl_dns,
-        socks_dns_ok=socks_dns_ok,
+        dns_state=dns_state,
     )
     return cfg
 
@@ -325,6 +421,7 @@ def render_singbox_config(
 def _render_client_ingress_only(
     dataplane: dict[str, Any],
     client_ingress: dict[str, Any],
+    dns_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Client-box ingress only (no VyOS TPROXY) — matches production validated layout."""
     reality = client_ingress.get("reality") or {}
@@ -340,15 +437,24 @@ def _render_client_ingress_only(
     listen_port = int(reality.get("listenPort") or REALITY_DEFAULT_PORT)
     dest_host, dest_port = _parse_reality_dest(reality.get("dest") or "", server_name)
 
+    fallback_enabled = _dns_fallback_enabled(dataplane)
+    intl_dns = _intl_dns_server(dataplane)
+    dns_state = dns_state or {}
+
     outbounds: list[dict[str, Any]] = [{"type": "direct", "tag": "direct"}]
     route_rules: list[dict[str, Any]] = []
+    dns_servers: list[dict[str, Any]] = [{"type": "local", "tag": "local-dns"}]
+    dns_rules: list[dict[str, Any]] = []
     vless_users: list[dict[str, Any]] = []
-    user_route_out: dict[str, str] = {}
     tproxy_port = int(dataplane.get("tproxyPort") or 12345)
     has_awg_user = any(
         (u.get("transport") or "") == "awg" and (u.get("awgInnerIp") or "").strip()
         for u in (client_ingress.get("users") or [])
     )
+
+    if fallback_enabled:
+        # Node-WAN DoH: used by direct lines and by SOCKS lines when health fails.
+        dns_servers.append(_intl_doh_server(DNS_DIRECT_TAG, intl_dns))
 
     for user in client_ingress.get("users") or []:
         line_id = user.get("lineId")
@@ -363,16 +469,57 @@ def _render_client_ingress_only(
         outbound = user.get("outbound") or {"mode": "direct"}
         mode = (outbound.get("mode") or "direct").strip().lower()
         route_out = "direct"
+        dns_server = DNS_DIRECT_TAG if fallback_enabled else "local-dns"
+        line_dns = user.get("dns") if isinstance(user.get("dns"), dict) else None
+
         if mode == "socks" and outbound.get("host"):
             tag = name
             if not any(o.get("tag") == tag for o in outbounds):
                 outbounds.append(_build_client_socks_outbound(tag, outbound))
             route_out = tag
-        user_route_out[name] = route_out
-        route_rules.append(_vless_auth_user_route(name, outbound=route_out))
+
+        if line_dns is not None:
+            # 线路级 DNS：SOCKS 主 → WAN 主 → WAN 备 → local，按健康探测级别选上游。
+            line_servers, line_levels = _line_dns_servers(
+                name,
+                outbound_socks=route_out == name,
+                dns_cfg=line_dns,
+                default_server=intl_dns,
+                fallback_global=fallback_enabled,
+            )
+            for srv in line_servers.values():
+                if not any(s.get("tag") == srv["tag"] for s in dns_servers):
+                    dns_servers.append(srv)
+            level = _dns_entry_level(dns_state, name, line_levels[0])
+            dns_server = _dns_server_for_level(
+                line_servers,
+                line_levels,
+                level,
+                _dns_state_entry(dns_state, name),
+            )
+        elif mode == "socks" and outbound.get("host"):
+            # 旧 payload（无线路 DNS 块）：沿用全局 DoH + SOCKS 健康开关。
+            if _socks_dns_ok(dns_state, name):
+                dns_tag = f"dns-{name}"
+                if not any(s.get("tag") == dns_tag for s in dns_servers):
+                    dns_servers.append(_intl_doh_server(dns_tag, intl_dns, detour=name))
+                dns_server = dns_tag
+            # SOCKS DoH 不可用 => 节点 WAN DoH（fallback_enabled）或 local-dns。
+
+        user_route = _vless_auth_user_route(name, outbound=route_out)
+        route_rules.append(user_route)
+        # DNS 规则：VLESS 走 auth_user，AWG 走源内层 IP，二者命中同一条线路。
+        dns_rules.append(_vless_auth_user_route(name, server=dns_server))
         inner_ip = (user.get("awgInnerIp") or "").strip()
         if inner_ip and (user.get("transport") or "reality") == "awg":
             route_rules.append(_awg_source_route(inner_ip, outbound=route_out))
+            dns_rules.append(
+                {
+                    "source_ip_cidr": [inner_ip if "/" in inner_ip else f"{inner_ip}/32"],
+                    "action": "route",
+                    "server": dns_server,
+                }
+            )
 
     inbounds: list[dict[str, Any]] = [
         {
@@ -397,6 +544,7 @@ def _render_client_ingress_only(
         }
     ]
 
+    # sniff 必须先于 hijack-dns，否则 protocol=dns 无法识别。
     if has_awg_user:
         # AWG boxes reach this node purely via awg0 + nft TPROXY (:tproxy_port).
         # Without a tproxy inbound the redirected TCP/UDP is dropped while ICMP
@@ -411,6 +559,16 @@ def _render_client_ingress_only(
             },
         )
         route_rules.insert(0, {"inbound": "tproxy-in", "action": "sniff"})
+    route_rules.insert(
+        len([r for r in route_rules if r.get("action") == "sniff"]),
+        {"inbound": "vless-reality-in", "action": "sniff"},
+    )
+    # 节点本地终结 DNS：盒子侧明文 53（AWG/UDP 或 VLESS/TCP）在此转为 DoH。
+    # 必须在按线路路由之前，避免 DNS 被当作 UDP 流量送进不承载 UDP 的 SOCKS。
+    route_rules.insert(
+        len([r for r in route_rules if r.get("action") == "sniff"]),
+        {"protocol": "dns", "action": "hijack-dns"},
+    )
 
     _prepend_bypass_rules(
         route_rules,
@@ -424,8 +582,11 @@ def _render_client_ingress_only(
         "outbounds": outbounds,
         "route": _client_ingress_route_block(route_rules),
         "dns": {
-            "servers": [{"type": "local", "tag": "local-dns"}],
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "final": DNS_DIRECT_TAG if fallback_enabled else "local-dns",
             "strategy": "prefer_ipv4",
+            "independent_cache": True,
         },
     }
     return cfg
@@ -466,7 +627,7 @@ def _append_client_ingress(
     *,
     fallback_enabled: bool,
     intl_dns: str,
-    socks_dns_ok: dict[str, bool] | None,
+    dns_state: dict[str, Any] | None,
 ) -> None:
     if not client_ingress or not client_ingress.get("enabled"):
         return
@@ -527,7 +688,7 @@ def _append_client_ingress(
     dns_servers: list[dict[str, Any]] = cfg["dns"]["servers"]
     dns_rules: list[dict[str, Any]] = cfg["dns"]["rules"]
     outbounds: list[dict[str, Any]] = cfg["outbounds"]
-    socks_dns_ok = socks_dns_ok or {}
+    dns_state = dns_state or {}
 
     insert_at = 1 if route_rules and route_rules[0].get("inbound") == "tproxy-in" else 0
     route_rules.insert(insert_at, {"inbound": "vless-reality-in", "action": "sniff"})
@@ -539,12 +700,35 @@ def _append_client_ingress(
         outbound = user.get("outbound") or {"mode": "direct"}
         mode = (outbound.get("mode") or "direct").strip().lower()
         route_out = "direct"
+        primary_dns = DNS_DIRECT_TAG if fallback_enabled else "local-dns"
+        line_dns = user.get("dns") if isinstance(user.get("dns"), dict) else None
 
         if mode == "socks" and outbound.get("host"):
             if not any(o.get("tag") == tag for o in outbounds):
                 outbounds.append(_build_client_socks_outbound(tag, outbound))
             route_out = tag
-            proxy_dns_ok = socks_dns_ok.get(tag, True)
+
+        if line_dns is not None:
+            line_servers, line_levels = _line_dns_servers(
+                name,
+                outbound_socks=route_out == tag,
+                dns_cfg=line_dns,
+                default_server=intl_dns,
+                fallback_global=fallback_enabled,
+            )
+            for srv in line_servers.values():
+                if not any(s.get("tag") == srv["tag"] for s in dns_servers):
+                    dns_servers.append(srv)
+            level = _dns_entry_level(dns_state, name, line_levels[0])
+            primary_dns = _dns_server_for_level(
+                line_servers,
+                line_levels,
+                level,
+                _dns_state_entry(dns_state, name),
+            )
+            dns_rules.append(_vless_auth_user_route(name, server=primary_dns))
+        elif mode == "socks" and outbound.get("host"):
+            proxy_dns_ok = _socks_dns_ok(dns_state, tag)
             dns_tag = f"dns-{tag}"
             if proxy_dns_ok and not any(s.get("tag") == dns_tag for s in dns_servers):
                 dns_servers.append(_intl_doh_server(dns_tag, intl_dns, detour=tag))
@@ -561,7 +745,7 @@ def _append_client_ingress(
         inner_ip = (user.get("awgInnerIp") or "").strip()
         if inner_ip and (user.get("transport") or "reality") == "awg":
             route_rules.append(_awg_source_route(inner_ip, outbound=route_out))
-            if mode == "socks" and outbound.get("host"):
+            if line_dns is not None or (mode == "socks" and outbound.get("host")):
                 dns_rules.append({"source_ip_cidr": [inner_ip], "server": primary_dns})
 
     if not any(r.get("action") == "hijack-dns" for r in route_rules):

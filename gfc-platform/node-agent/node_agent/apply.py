@@ -18,7 +18,7 @@ from .routes import (
     resolve_snat_iface,
 )
 from .singbox import render_singbox_config, singbox_config_ok
-from .socks_health import evaluate_socks_dns_health, format_dns_health_summary
+from .socks_health import evaluate_dns_health, format_dns_health_summary
 from .sysctl_util import ensure_network_tuning
 from .vpn import apply_openvpn, disable_openvpn
 
@@ -100,13 +100,13 @@ def apply_payload(payload: dict[str, Any], config_dir: Path) -> tuple[bool, str]
 
     dataplane = payload.get("dataplane") or {}
     client_ingress = payload.get("clientIngress") or {}
-    socks_dns_ok = evaluate_socks_dns_health(payload, config_dir)
+    dns_state = evaluate_dns_health(payload, config_dir)
     sing_cfg = render_singbox_config(
         dataplane,
         client_ingress=client_ingress,
-        socks_dns_ok=socks_dns_ok,
+        dns_state=dns_state,
     )
-    messages.append(format_dns_health_summary(socks_dns_ok))
+    messages.append(format_dns_health_summary(dns_state))
     _write_json(SINGBOX_CONFIG, sing_cfg)
     ok_sb, sb_err = singbox_config_ok(SINGBOX_CONFIG)
     if not ok_sb:

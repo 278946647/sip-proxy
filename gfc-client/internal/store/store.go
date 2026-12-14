@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -89,7 +90,14 @@ CREATE TABLE IF NOT EXISTS settings (
     singbox_log_level TEXT NOT NULL DEFAULT 'error',
     singbox_verbose INTEGER NOT NULL DEFAULT 0,
     dns_domestic TEXT NOT NULL DEFAULT '223.5.5.5',
+    dns_domestic_secondary TEXT NOT NULL DEFAULT '119.29.29.29',
     dns_intl TEXT NOT NULL DEFAULT '1.1.1.1',
+    dns_intl_secondary TEXT NOT NULL DEFAULT '',
+    dns_intl_mode TEXT NOT NULL DEFAULT 'doh',
+    dns_intl_fallback INTEGER NOT NULL DEFAULT 1,
+    dns_pending_sync INTEGER NOT NULL DEFAULT 0,
+    dns_updated_at TEXT,
+    dns_updated_by TEXT,
     easymosdns_source TEXT NOT NULL DEFAULT 'github',
     easymosdns_updated_at TEXT,
     easymosdns_auto_update INTEGER NOT NULL DEFAULT 1
@@ -126,6 +134,22 @@ CREATE TABLE IF NOT EXISTS system_metrics (
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
+	}
+	// 老库增量列：DNS 主备 + 与平台同步状态。
+	alters := []string{
+		`ALTER TABLE settings ADD COLUMN dns_domestic_secondary TEXT NOT NULL DEFAULT '119.29.29.29'`,
+		`ALTER TABLE settings ADD COLUMN dns_intl_secondary TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE settings ADD COLUMN dns_intl_mode TEXT NOT NULL DEFAULT 'doh'`,
+		`ALTER TABLE settings ADD COLUMN dns_intl_fallback INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE settings ADD COLUMN dns_pending_sync INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE settings ADD COLUMN dns_updated_at TEXT`,
+		`ALTER TABLE settings ADD COLUMN dns_updated_by TEXT`,
+	}
+	for _, stmt := range alters {
+		if _, err := s.db.Exec(stmt); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
 	}
 	return nil
 }
@@ -223,18 +247,32 @@ func (s *Store) ListNodes() ([]map[string]any, error) {
 }
 
 func (s *Store) GetSettings() (map[string]any, error) {
-	row := s.db.QueryRow(`SELECT routing_mode, singbox_log_level, singbox_verbose, dns_domestic, dns_intl,
+	row := s.db.QueryRow(`SELECT routing_mode, singbox_log_level, singbox_verbose,
+        dns_domestic, dns_domestic_secondary, dns_intl, dns_intl_secondary, dns_intl_mode,
+        dns_intl_fallback, dns_pending_sync, dns_updated_at, dns_updated_by,
         easymosdns_source, easymosdns_updated_at, easymosdns_auto_update FROM settings WHERE id=1`)
-	var routing, logLevel, dnsDom, dnsIntl, source string
-	var verbose, autoUpdate int
-	var updatedAt sql.NullString
-	if err := row.Scan(&routing, &logLevel, &verbose, &dnsDom, &dnsIntl, &source, &updatedAt, &autoUpdate); err != nil {
+	var routing, logLevel, dnsDom, dnsDom2, dnsIntl, dnsIntl2, dnsMode, source string
+	var dnsUpdatedBy sql.NullString
+	var verbose, autoUpdate, dnsFallback, pendingSync int
+	var updatedAt, dnsUpdatedAt sql.NullString
+	if err := row.Scan(&routing, &logLevel, &verbose, &dnsDom, &dnsDom2, &dnsIntl, &dnsIntl2,
+		&dnsMode, &dnsFallback, &pendingSync, &dnsUpdatedAt, &dnsUpdatedBy,
+		&source, &updatedAt, &autoUpdate); err != nil {
 		return nil, err
 	}
 	m := map[string]any{
 		"routing_mode": routing, "singbox_log_level": logLevel, "singbox_verbose": verbose == 1,
-		"dns_domestic": dnsDom, "dns_intl": dnsIntl, "easymosdns_source": source,
-		"easymosdns_auto_update": autoUpdate == 1,
+		"dns_domestic": dnsDom, "dns_domestic_secondary": dnsDom2,
+		"dns_intl": dnsIntl, "dns_intl_secondary": dnsIntl2,
+		"dns_intl_mode": dnsMode, "dns_intl_fallback": dnsFallback == 1,
+		"dns_pending_sync":  pendingSync == 1,
+		"easymosdns_source": source, "easymosdns_auto_update": autoUpdate == 1,
+	}
+	if dnsUpdatedAt.Valid {
+		m["dns_updated_at"] = dnsUpdatedAt.String
+	}
+	if dnsUpdatedBy.Valid {
+		m["dns_updated_by"] = dnsUpdatedBy.String
 	}
 	if updatedAt.Valid {
 		m["easymosdns_updated_at"] = updatedAt.String
@@ -245,7 +283,11 @@ func (s *Store) GetSettings() (map[string]any, error) {
 func (s *Store) UpdateSettings(fields map[string]any) error {
 	allowed := map[string]string{
 		"routing_mode": "routing_mode", "singbox_log_level": "singbox_log_level",
-		"dns_domestic": "dns_domestic", "dns_intl": "dns_intl", "easymosdns_source": "easymosdns_source",
+		"dns_domestic": "dns_domestic", "dns_domestic_secondary": "dns_domestic_secondary",
+		"dns_intl": "dns_intl", "dns_intl_secondary": "dns_intl_secondary",
+		"dns_intl_mode": "dns_intl_mode", "dns_intl_fallback": "dns_intl_fallback",
+		"dns_pending_sync": "dns_pending_sync", "dns_updated_at": "dns_updated_at",
+		"dns_updated_by": "dns_updated_by", "easymosdns_source": "easymosdns_source",
 	}
 	for k, col := range allowed {
 		if v, ok := fields[k]; ok {

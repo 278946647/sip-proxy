@@ -74,14 +74,27 @@ async function doLookup() {
 }
 
 // —— 上游与分流 ——
-const upstream = reactive({ domestic: '223.5.5.5', international: '1.1.1.1', doh: '', ecs: true })
+const upstream = reactive({
+  domestic: '223.5.5.5',
+  domesticSecondary: '119.29.29.29',
+  international: '1.1.1.1',
+  internationalSecondary: '',
+  mode: 'doh' as 'doh' | 'plain',
+  fallback: true,
+  doh: '',
+  ecs: true,
+})
 const upstreamSaving = ref(false)
 const upstreamMsg = ref('')
 async function loadUpstream() {
   const res = await maintenanceApi.settings()
   if (res.ok) {
     upstream.domestic = textValue(res.data.dns_domestic, upstream.domestic)
+    upstream.domesticSecondary = textValue(res.data.dns_domestic_secondary, upstream.domesticSecondary)
     upstream.international = textValue(res.data.dns_intl || res.data.dns_international, upstream.international)
+    upstream.internationalSecondary = textValue(res.data.dns_intl_secondary, upstream.internationalSecondary)
+    upstream.mode = res.data.dns_intl_mode === 'plain' ? 'plain' : 'doh'
+    upstream.fallback = res.data.dns_intl_fallback !== false
     upstream.doh = textValue(res.data.dns_doh, '')
     upstream.ecs = Boolean(res.data.dns_ecs ?? upstream.ecs)
   }
@@ -92,11 +105,15 @@ async function saveUpstream() {
   try {
     const res = await maintenanceApi.updateSettings({
       dns_domestic: upstream.domestic,
+      dns_domestic_secondary: upstream.domesticSecondary,
       dns_intl: upstream.international,
+      dns_intl_secondary: upstream.internationalSecondary,
+      dns_intl_mode: upstream.mode,
+      dns_intl_fallback: upstream.fallback,
       dns_doh: upstream.doh,
       dns_ecs: upstream.ecs,
     })
-    upstreamMsg.value = res.ok ? '上游设置已保存并重载 DNS。' : (res.error?.message ?? '保存失败')
+    upstreamMsg.value = res.ok ? '上游设置已保存并重载 DNS（国际 DNS 会同步到平台线路）。' : (res.error?.message ?? '保存失败')
   } finally {
     upstreamSaving.value = false
   }
@@ -312,12 +329,24 @@ onMounted(() => { void loadOverview() })
     <div v-if="tab === 'upstream'" class="card">
       <h3>上游解析器</h3>
       <div class="form-grid">
-        <label>国内 DNS<input v-model="upstream.domestic" placeholder="223.5.5.5" /></label>
-        <label>国际 DNS<input v-model="upstream.international" placeholder="1.1.1.1" /></label>
+        <label>国内 DNS 主<input v-model="upstream.domestic" placeholder="223.5.5.5" /></label>
+        <label>国内 DNS 备<input v-model="upstream.domesticSecondary" placeholder="119.29.29.29" /></label>
+        <label>国际 DNS 主<input v-model="upstream.international" placeholder="1.1.1.1" /></label>
+        <label>国际 DNS 备<input v-model="upstream.internationalSecondary" placeholder="可选，如 9.9.9.9" /></label>
+        <label>国际解析协议
+          <select v-model="upstream.mode">
+            <option value="doh">DoH（443，推荐）</option>
+            <option value="plain">明文 53（当地 DNS）</option>
+          </select>
+        </label>
+        <label class="switch"><input v-model="upstream.fallback" type="checkbox" /> 允许回退到节点 WAN 解析</label>
         <label>DoH URL<input v-model="upstream.doh" placeholder="https://dns.google/dns-query" /></label>
         <label class="switch"><input v-model="upstream.ecs" type="checkbox" /> 启用 ECS</label>
       </div>
-      <p class="hint">分流规则：命中 CN 域名列表的查询走国内上游，其余默认走国际上游；DoH/ECS 应用于国际上游。</p>
+      <p class="hint">
+        分流规则：命中 CN 域名列表的查询走国内上游，其余默认走国际上游。国内 DNS 明文 53 仅在本机生效；
+        国际 DNS 会同步到平台线路，节点按「SOCKS 出口 → WAN 主 → WAN 备 → 本地解析」探测切换。
+      </p>
       <div v-if="upstreamMsg" class="mini ok">{{ upstreamMsg }}</div>
       <div class="actions"><button class="primary" :disabled="upstreamSaving" @click="saveUpstream">{{ upstreamSaving ? '保存中...' : '保存并重载 DNS' }}</button></div>
     </div>

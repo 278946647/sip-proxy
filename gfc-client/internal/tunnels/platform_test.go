@@ -91,6 +91,16 @@ func TestPlatformEgressNormalize(t *testing.T) {
 		t.Error("non-awg transport should be rejected")
 	}
 
+	// MTU 全程统一 1280：平台下发的历史大值必须收敛。
+	legacyMtu := s
+	legacyMtu.Awg.MTU = 1408
+	if err := legacyMtu.normalize(); err != nil {
+		t.Fatalf("normalize legacy mtu: %v", err)
+	}
+	if legacyMtu.Awg.MTU != 1280 {
+		t.Errorf("legacy mtu should converge to 1280, got %d", legacyMtu.Awg.MTU)
+	}
+
 	badKey := s
 	badKey.Awg.ServerPublicKey = "short"
 	if err := badKey.normalize(); err == nil {

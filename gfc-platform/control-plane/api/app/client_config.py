@@ -189,6 +189,23 @@ async def build_secondary_egresses(
     return out
 
 
+def _client_dns_block(line: Line) -> dict[str, Any]:
+    """盒子侧 DNS：国际主/备与协议跟随线路；国内由盒子本地设置覆盖。"""
+    primary = (getattr(line, "dns_intl_primary", None) or "").strip() or "1.1.1.1"
+    secondary = (getattr(line, "dns_intl_secondary", None) or "").strip()
+    mode = (getattr(line, "dns_intl_mode", None) or "doh").strip().lower()
+    if mode not in ("doh", "plain"):
+        mode = "doh"
+    return {
+        "intlServer": primary,
+        "intlServerSecondary": secondary or None,
+        "intlMode": mode,
+        "intlFallback": bool(getattr(line, "dns_intl_fallback", True)),
+        "domesticServer": "223.5.5.5",
+        "domesticServerSecondary": "119.29.29.29",
+    }
+
+
 def build_client_payload(
     device: ClientDevice,
     line: Line,
@@ -236,10 +253,7 @@ def build_client_payload(
         },
         "outbound": outbound,
         "bandwidthMbps": line.bandwidth_mbps,
-        "dns": {
-            "intlServer": "1.1.1.1",
-            "domesticServer": "223.5.5.5",
-        },
+        "dns": _client_dns_block(line),
     }
 
     transport = (getattr(line, "transport", None) or "reality").strip().lower()

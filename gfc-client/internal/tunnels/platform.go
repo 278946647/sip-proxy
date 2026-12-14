@@ -175,11 +175,10 @@ func (e *PlatformEgress) normalize() error {
 		return fmt.Errorf("endpoint 地址无效: %s", host)
 	}
 
-	if e.Awg.MTU <= 0 {
+	// MTU 全程统一 1280：平台下发的历史值（如 1408）一律收敛，
+	// 否则内层 TCP 会按大 MSS 分段而被 awg 隧道丢包。
+	if e.Awg.MTU != 1280 {
 		e.Awg.MTU = 1280
-	}
-	if e.Awg.MTU < 576 || e.Awg.MTU > 9000 {
-		return fmt.Errorf("MTU 无效: %d", e.Awg.MTU)
 	}
 	if e.Awg.PersistentKeepalive <= 0 {
 		e.Awg.PersistentKeepalive = 25

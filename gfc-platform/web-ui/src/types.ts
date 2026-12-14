@@ -70,6 +70,13 @@ export type LineDetail = LineListItem & {
   lineCodeB32: string | null;
   flowStatsEnabled: boolean;
   socksUdpOverTcp: boolean;
+  // 线路级国际 DNS（节点按 SOCKS 主 → WAN 主 → WAN 备 → local 探测切换）
+  dnsIntlPrimary: string;
+  dnsIntlSecondary: string;
+  dnsIntlMode: "doh" | "plain";
+  dnsIntlFallback: boolean;
+  dnsUpdatedAt: string | null;
+  dnsUpdatedBy: string | null;
 };
 
 export type DeviceProxyMode = "gateway" | "bypass" | "transparent";
@@ -418,6 +425,12 @@ export function mapLineDetail(raw: Record<string, unknown>): LineDetail {
     lineCodeB32: (raw.line_code_b32 as string | null) ?? null,
     flowStatsEnabled: raw.flow_stats_enabled !== false,
     socksUdpOverTcp: raw.socks_udp_over_tcp !== false,
+    dnsIntlPrimary: (raw.dns_intl_primary as string) || "1.1.1.1",
+    dnsIntlSecondary: (raw.dns_intl_secondary as string) || "",
+    dnsIntlMode: raw.dns_intl_mode === "plain" ? "plain" : "doh",
+    dnsIntlFallback: raw.dns_intl_fallback !== false,
+    dnsUpdatedAt: (raw.dns_updated_at as string | null) ?? null,
+    dnsUpdatedBy: (raw.dns_updated_by as string | null) ?? null,
   };
 }
 
