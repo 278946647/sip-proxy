@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	Version = "2.1.2"
+	Version = "2.2.0"
 
 	// Canonical layout (ADR-0001 D6): all GFC-owned files live under /gfc-client.
 	//   app  — package-owned assets (deploy/, share/, VERSION), replaced on upgrade
