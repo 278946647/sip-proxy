@@ -32,6 +32,24 @@ type DNSUpstream struct {
 	Mode              string // doh | plain（仅用于展示/诊断，实际解析在节点）
 }
 
+// payloadString 读取 payload 字段：JSON null / 缺失 / 非字符串占位符都视为空串，
+// 避免渲染出 "<nil>" 之类非法上游地址。
+func payloadString(v any) string {
+	if v == nil {
+		return ""
+	}
+	var s string
+	if str, ok := v.(string); ok {
+		s = strings.TrimSpace(str)
+	} else {
+		s = strings.TrimSpace(fmt.Sprint(v))
+	}
+	if s == "<nil>" || s == "null" {
+		return ""
+	}
+	return s
+}
+
 func upstreamFromPayload(payload map[string]any) DNSUpstream {
 	up := DNSUpstream{
 		Domestic:          "223.5.5.5",
@@ -46,19 +64,19 @@ func upstreamFromPayload(payload map[string]any) DNSUpstream {
 	if dns == nil {
 		return up
 	}
-	if v := strings.TrimSpace(fmt.Sprint(dns["domesticServer"])); v != "" {
+	if v := payloadString(dns["domesticServer"]); v != "" {
 		up.Domestic = v
 	}
-	if v := strings.TrimSpace(fmt.Sprint(dns["domesticServerSecondary"])); v != "" {
+	if v := payloadString(dns["domesticServerSecondary"]); v != "" {
 		up.DomesticSecondary = v
 	}
-	if v := strings.TrimSpace(fmt.Sprint(dns["intlServer"])); v != "" {
+	if v := payloadString(dns["intlServer"]); v != "" {
 		up.Intl = v
 	}
-	if v := strings.TrimSpace(fmt.Sprint(dns["intlServerSecondary"])); v != "" {
+	if v := payloadString(dns["intlServerSecondary"]); v != "" {
 		up.IntlSecondary = v
 	}
-	if v := strings.ToLower(strings.TrimSpace(fmt.Sprint(dns["intlMode"]))); v == "plain" || v == "doh" {
+	if v := strings.ToLower(payloadString(dns["intlMode"])); v == "plain" || v == "doh" {
 		up.Mode = v
 	}
 	return up
@@ -290,11 +308,11 @@ func (r *Renderer) patchDomesticInclude(up DNSUpstream) error {
 // 不再使用 DoT 853，避免 TLS 无法复用隧道且部分网络阻断 853。
 func patchDefaultForwardZone(text string, up DNSUpstream, transport string) string {
 	intlServer := strings.TrimSpace(up.Intl)
-	if intlServer == "" {
+	if intlServer == "" || intlServer == "<nil>" {
 		intlServer = "1.1.1.1"
 	}
 	addrs := []string{intlServer}
-	if secondary := strings.TrimSpace(up.IntlSecondary); secondary != "" {
+	if secondary := strings.TrimSpace(up.IntlSecondary); secondary != "" && secondary != "<nil>" {
 		addrs = append(addrs, secondary)
 	} else if intlServer == "1.1.1.1" {
 		addrs = append(addrs, "1.0.0.1")

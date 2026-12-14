@@ -109,6 +109,31 @@ func TestUpstreamFromPayloadPrimarySecondary(t *testing.T) {
 	}
 }
 
+// JSON null 字段（平台未配置备 DNS）必须视为空串，不能渲染出 <nil>。
+func TestUpstreamFromPayloadNullFields(t *testing.T) {
+	up := upstreamFromPayload(map[string]any{
+		"dns": map[string]any{
+			"intlServer":              "1.1.1.1",
+			"intlServerSecondary":     nil,
+			"domesticServerSecondary": nil,
+		},
+	})
+	if up.IntlSecondary != "" {
+		t.Fatalf("nil secondary should be empty, got %q", up.IntlSecondary)
+	}
+	if up.DomesticSecondary != "119.29.29.29" {
+		t.Fatalf("nil domestic secondary should keep default, got %q", up.DomesticSecondary)
+	}
+	out := patchDefaultForwardZone(
+		"forward-zone:\n    name: \".\"\n    forward-tls-upstream: no\n",
+		up,
+		"awg",
+	)
+	if strings.Contains(out, "<nil>") {
+		t.Fatalf("rendered <nil> upstream:\n%s", out)
+	}
+}
+
 func TestCopyIfMissing(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.conf")
