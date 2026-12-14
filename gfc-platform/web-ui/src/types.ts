@@ -132,7 +132,38 @@ export type ClientDeviceDetail = ClientDeviceListItem & {
   sshConnectUrl: string | null;
   webRemoteUrl: string | null;
   flashRemoteUrl: string | null;
+  /** 设备资源告警阈值：CPU/内存按百分比、连接数按绝对值 */
+  metricsThresholds: MetricsThresholds | null;
 };
+
+export type MetricsThresholds = {
+  enabled: boolean;
+  cpuWarn: number;
+  cpuCritical: number;
+  memWarn: number;
+  memCritical: number;
+  connEnabled: boolean;
+  connWarn: number;
+  connCritical: number;
+};
+
+export function normalizeMetricsThresholds(
+  raw: Record<string, unknown> | null | undefined
+): MetricsThresholds | null {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (value: unknown, fallback: number) =>
+    typeof value === "number" && !Number.isNaN(value) ? value : fallback;
+  return {
+    enabled: raw.enabled !== false,
+    cpuWarn: num(raw.cpu_warn, 85),
+    cpuCritical: num(raw.cpu_critical, 95),
+    memWarn: num(raw.mem_warn, 85),
+    memCritical: num(raw.mem_critical, 95),
+    connEnabled: raw.conn_enabled === true,
+    connWarn: num(raw.conn_warn, 1500),
+    connCritical: num(raw.conn_critical, 3000),
+  };
+}
 
 export type DeviceGroup = {
   id: number;
@@ -487,6 +518,9 @@ export function mapClientDeviceDetail(raw: Record<string, unknown>): ClientDevic
     sshConnectUrl: (raw.ssh_connect_url as string | null) ?? null,
     webRemoteUrl: (raw.web_remote_url as string | null) ?? null,
     flashRemoteUrl: (raw.flash_remote_url as string | null) ?? null,
+    metricsThresholds: normalizeMetricsThresholds(
+      raw.metrics_thresholds as Record<string, unknown> | null | undefined
+    ),
   };
 }
 

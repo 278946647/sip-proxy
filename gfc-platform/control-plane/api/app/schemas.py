@@ -425,6 +425,10 @@ class NodeHealthThresholdsIn(BaseModel):
     inode_warn_percent: int = Field(default=85, ge=1, le=100)
     inode_critical_percent: int = Field(default=95, ge=1, le=100)
     sustain_samples: int = Field(default=3, ge=1, le=10)
+    # 客户端设备（gfc 盒子）连接数阈值；默认关闭
+    client_conn_enabled: bool = False
+    client_conn_warn_count: int = Field(default=1500, ge=1, le=100000)
+    client_conn_critical_count: int = Field(default=3000, ge=1, le=100000)
 
 
 class NodeHealthSampleOut(BaseModel):
@@ -760,6 +764,8 @@ class ClientDeviceDetailOut(ClientDeviceListItem):
     ssh_connect_url: str | None = None
     web_remote_url: str | None = None
     flash_remote_url: str | None = None
+    # 设备资源告警阈值（cpu/mem 百分比、连接数绝对值），页面据此染色
+    metrics_thresholds: dict[str, Any] | None = None
 
 
 class ReverseSSHSessionIn(BaseModel):

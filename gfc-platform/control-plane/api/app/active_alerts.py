@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from .client_health import device_resource_alert_items
 from .models import ClientDevice, DeviceEgress, Line, Node, SocksProfile
 from .node_health_settings import load_health_thresholds
 from .node_online import node_is_online
@@ -340,14 +341,29 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
         }
     for device in devices:
         line = device.line
+        seen_ago = seconds_ago(device.last_seen_at)
+        online = (
+            seen_ago is not None
+            and seen_ago <= settings.client_offline_threshold_seconds
+        )
+        device_metrics: dict[str, Any] = {}
+        if device.last_metrics_json:
+            try:
+                raw_metrics = json.loads(device.last_metrics_json)
+                if isinstance(raw_metrics, dict):
+                    device_metrics = raw_metrics
+            except json.JSONDecodeError:
+                device_metrics = {}
+
+        # 资源阈值只对在线设备判定：离线后 metrics 会长期停在最后一帧，避免持续误报
+        if online:
+            out.extend(
+                device_resource_alert_items(device, device_metrics, health_thresholds, now)
+            )
+
         # 客户端离线 / 隧道不通：仅对「已绑线且线路启用」的设备判定，
         # 未绑线或被主动关停的设备不产生业务级告警。
         if device.line_id is not None and line is not None and line.is_enabled:
-            seen_ago = seconds_ago(device.last_seen_at)
-            online = (
-                seen_ago is not None
-                and seen_ago <= settings.client_offline_threshold_seconds
-            )
             if not online:
                 seen = ensure_utc(device.last_seen_at)
                 last = seen.isoformat() if seen else "never"
@@ -401,8 +417,7 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
 
         if device.egress_drift_since is None:
             continue
-        seen_ago = seconds_ago(device.last_seen_at)
-        if seen_ago is None or seen_ago > settings.client_offline_threshold_seconds:
+        if not online:
             # 离线设备不产生漂移告警（离线已有独立状态）
             continue
         if line is None or not line.is_enabled or line.transport != "awg":
@@ -411,14 +426,11 @@ async def compute_active_alerts(session: AsyncSession) -> list[dict[str, Any]]:
         drift_minutes = egress_drift_alert_minutes(device.egress_drift_since, now=now)
         if drift_minutes is None:
             continue
-        egress: dict[str, Any] = {}
-        if device.last_metrics_json:
-            try:
-                raw_metrics = json.loads(device.last_metrics_json)
-            except json.JSONDecodeError:
-                raw_metrics = None
-            if isinstance(raw_metrics, dict) and isinstance(raw_metrics.get("egress"), dict):
-                egress = raw_metrics["egress"]
+        egress = (
+            device_metrics.get("egress")
+            if isinstance(device_metrics.get("egress"), dict)
+            else {}
+        )
         desired = str(egress.get("desired_iface") or egress.get("desired") or "-")
         actual = str(egress.get("actual_iface") or egress.get("actual") or "")
         detail = (

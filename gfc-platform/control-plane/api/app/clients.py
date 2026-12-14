@@ -20,6 +20,7 @@ from .client_config import (
     build_client_payload_async,
     client_payload_version,
 )
+from .client_health import check_device_resource_alerts
 from .line_code import decode_line_code as _decode_line_code
 from .db import get_session
 from .artifacts import artifacts_root, _artifact_to_out
@@ -542,6 +543,8 @@ async def client_heartbeat(
         else:
             device.egress_drift_since = None
         await _record_tunnel_flow(session, device, body.metrics)
+        # CPU/内存/连接数超阈告警（连续 N 次心跳，回落即清零）
+        await check_device_resource_alerts(session, device, body.metrics)
     if body.egresses:
         await _apply_egress_reports(session, device, body.egresses)
     session.add(device)

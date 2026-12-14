@@ -24,6 +24,10 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     "inode_warn_percent": 85,
     "inode_critical_percent": 95,
     "sustain_samples": 3,
+    # 客户端设备（gfc 盒子）连接数阈值：型号基线差异大，默认关闭避免误报
+    "client_conn_enabled": False,
+    "client_conn_warn_count": 1500,
+    "client_conn_critical_count": 3000,
 }
 
 _cache: dict[str, Any] = {}
@@ -52,6 +56,15 @@ def _normalize(data: dict[str, Any] | None) -> dict[str, Any]:
         out["sustain_samples"] = max(1, min(10, int(out["sustain_samples"])))
     except (TypeError, ValueError):
         out["sustain_samples"] = DEFAULT_THRESHOLDS["sustain_samples"]
+
+    out["client_conn_enabled"] = bool(out.get("client_conn_enabled", False))
+    for key in ("client_conn_warn_count", "client_conn_critical_count"):
+        try:
+            out[key] = max(1, min(100_000, int(out[key])))
+        except (TypeError, ValueError):
+            out[key] = DEFAULT_THRESHOLDS[key]
+    if out["client_conn_warn_count"] >= out["client_conn_critical_count"]:
+        out["client_conn_warn_count"] = max(1, out["client_conn_critical_count"] - 100)
     return out
 
 

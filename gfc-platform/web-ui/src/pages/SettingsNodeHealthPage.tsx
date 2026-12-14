@@ -15,6 +15,9 @@ type ThresholdForm = {
   inode_warn_percent: number;
   inode_critical_percent: number;
   sustain_samples: number;
+  client_conn_enabled: boolean;
+  client_conn_warn_count: number;
+  client_conn_critical_count: number;
 };
 
 const DEFAULTS: ThresholdForm = {
@@ -28,6 +31,9 @@ const DEFAULTS: ThresholdForm = {
   inode_warn_percent: 85,
   inode_critical_percent: 95,
   sustain_samples: 3,
+  client_conn_enabled: false,
+  client_conn_warn_count: 1500,
+  client_conn_critical_count: 3000,
 };
 
 export function SettingsNodeHealthPage() {
@@ -56,6 +62,11 @@ export function SettingsNodeHealthPage() {
         inode_critical_percent:
           (res.inode_critical_percent as number) ?? DEFAULTS.inode_critical_percent,
         sustain_samples: (res.sustain_samples as number) ?? DEFAULTS.sustain_samples,
+        client_conn_enabled: (res.client_conn_enabled as boolean) ?? false,
+        client_conn_warn_count:
+          (res.client_conn_warn_count as number) ?? DEFAULTS.client_conn_warn_count,
+        client_conn_critical_count:
+          (res.client_conn_critical_count as number) ?? DEFAULTS.client_conn_critical_count,
       });
     } catch (e) {
       message.error(String(e));
@@ -99,7 +110,7 @@ export function SettingsNodeHealthPage() {
   return (
     <Card
       loading={loading}
-      title="节点健康阈值"
+      title="健康阈值（节点与客户端设备）"
       extra={
         canEdit ? (
           <Button type="primary" loading={saving} onClick={() => void save()}>
@@ -114,7 +125,7 @@ export function SettingsNodeHealthPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="适用于所有转发节点，需要 gfc-node-agent 0.4.0+ 上报 CPU/内存/磁盘/inode 指标"
+        message="适用于所有转发节点与 gfc 盒子客户端，需要 gfc-node-agent 0.4.0+ / 盒子心跳上报 CPU/内存指标"
         description="连续 N 次心跳（默认 3 次，约 30 秒）超过阈值才触发告警，回落即恢复，避免瞬时毛刺误报。告警会进入「健康与告警」并走邮件通知。"
       />
       <Form form={form} layout="vertical" initialValues={DEFAULTS} disabled={!canEdit}>
@@ -156,6 +167,40 @@ export function SettingsNodeHealthPage() {
             <div style={{ marginTop: 8 }}>
               {pair("inode_warn_percent", "inode_critical_percent")}
             </div>
+          </Col>
+        </Row>
+        <Row gutter={24} style={{ marginTop: 24 }}>
+          <Col span={24}>
+            <Typography.Text strong>客户端设备连接数（gfc 盒子）</Typography.Text>
+            <div style={{ marginTop: 8 }}>
+              <Space>
+                <Form.Item
+                  name="client_conn_enabled"
+                  label="启用"
+                  valuePropName="checked"
+                  style={{ marginBottom: 0 }}
+                >
+                  <Switch />
+                </Form.Item>
+                <Form.Item
+                  name="client_conn_warn_count"
+                  label="警告阈值（个）"
+                  style={{ marginBottom: 0 }}
+                >
+                  <InputNumber min={1} max={100000} disabled={!canEdit} style={{ width: 120 }} />
+                </Form.Item>
+                <Form.Item
+                  name="client_conn_critical_count"
+                  label="严重阈值（个）"
+                  style={{ marginBottom: 0 }}
+                >
+                  <InputNumber min={1} max={100000} disabled={!canEdit} style={{ width: 120 }} />
+                </Form.Item>
+              </Space>
+            </div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              盒子的 CPU/内存沿用上方百分比阈值；连接数因型号基线差异较大，默认关闭。
+            </Typography.Text>
           </Col>
         </Row>
       </Form>

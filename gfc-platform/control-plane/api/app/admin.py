@@ -3285,6 +3285,21 @@ async def force_clean_device_egress(
     return {"ok": True, "line_id": line_id}
 
 
+async def _client_metrics_thresholds(session: AsyncSession) -> dict[str, Any]:
+    """设备详情页按阈值染色用的精简阈值（与盒子资源告警同源）。"""
+    thresholds = await load_health_thresholds(session)
+    return {
+        "enabled": bool(thresholds.get("enabled", True)),
+        "cpu_warn": int(thresholds["cpu_warn_percent"]),
+        "cpu_critical": int(thresholds["cpu_critical_percent"]),
+        "mem_warn": int(thresholds["mem_warn_percent"]),
+        "mem_critical": int(thresholds["mem_critical_percent"]),
+        "conn_enabled": bool(thresholds.get("client_conn_enabled", False)),
+        "conn_warn": int(thresholds["client_conn_warn_count"]),
+        "conn_critical": int(thresholds["client_conn_critical_count"]),
+    }
+
+
 @router.get("/client-devices/{device_id}", response_model=ClientDeviceDetailOut)
 async def get_client_device(
     device_id: int,
@@ -3337,6 +3352,7 @@ async def get_client_device(
         ssh_connect_url=ssh_url,
         web_remote_url=web_url,
         flash_remote_url=flash_url,
+        metrics_thresholds=await _client_metrics_thresholds(session),
     )
 
 

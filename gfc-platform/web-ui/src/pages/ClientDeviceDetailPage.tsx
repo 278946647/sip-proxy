@@ -94,6 +94,18 @@ function formatMbps(n: number | undefined) {
   return `${n.toFixed(2)} Mbps`;
 }
 
+/** 资源指标按告警阈值染色：超严重阈值红、超警告阈值橙。 */
+function metricColor(
+  value: number | null | undefined,
+  warn?: number,
+  critical?: number
+) {
+  if (value == null || warn == null || critical == null) return undefined;
+  if (value >= critical) return "#cf1322";
+  if (value >= warn) return "#d46b08";
+  return undefined;
+}
+
 function egressTargetLabel(target: string | null | undefined) {
   if (target === "awg") return "AWG";
   if (target === "vless") return "VLESS";
@@ -586,6 +598,13 @@ export function ClientDeviceDetailPage() {
     : undefined);
   const metricsOnline = device.managementState === "online";
   const hasMetrics = metricsOnline && m != null;
+  const th = device.metricsThresholds;
+  const metricHint =
+    hasMetrics && m?.updatedAt
+      ? `更新于 ${formatApiTime(m.updatedAt, "HH:mm:ss")}`
+      : metricsOnline
+        ? "等待设备上报指标"
+        : "设备离线";
 
   return (
     <div>
@@ -676,56 +695,6 @@ export function ClientDeviceDetailPage() {
         ) : null}
       </Typography.Paragraph>
 
-      <Row gutter={[12, 12]} style={{ marginBottom: 4 }}>
-        <Col xs={12} md={6}>
-          <Card size="small">
-            <Typography.Text type="secondary">CPU</Typography.Text>
-            <div style={{ fontSize: 22, fontWeight: 600 }}>
-              {hasMetrics && m?.cpuPercent != null ? `${m.cpuPercent.toFixed(0)}%` : "—"}
-            </div>
-          </Card>
-        </Col>
-        <Col xs={12} md={6}>
-          <Card size="small">
-            <Typography.Text type="secondary">内存</Typography.Text>
-            <div style={{ fontSize: 22, fontWeight: 600 }}>
-              {hasMetrics && memPct != null ? `${memPct.toFixed(0)}%` : "—"}
-            </div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {hasMetrics && m?.memoryUsedMb != null && m?.memoryTotalMb != null
-                ? `${m.memoryUsedMb} / ${m.memoryTotalMb} MB`
-                : " "}
-            </Typography.Text>
-          </Card>
-        </Col>
-        <Col xs={12} md={6}>
-          <Card size="small">
-            <Typography.Text type="secondary">连接数</Typography.Text>
-            <div style={{ fontSize: 22, fontWeight: 600 }}>
-              {hasMetrics && m?.connectionCount != null ? m.connectionCount : "—"}
-            </div>
-          </Card>
-        </Col>
-        <Col xs={12} md={6}>
-          <Card size="small">
-            <Typography.Text type="secondary">隧道流量</Typography.Text>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>
-              下行 {formatMbps(m?.downloadMbps)}
-            </div>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>
-              上行 {formatMbps(m?.uploadMbps)}
-            </div>
-          </Card>
-        </Col>
-      </Row>
-      <Typography.Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 12 }}>
-        {hasMetrics && m?.updatedAt
-          ? `指标更新于 ${formatApiTime(m.updatedAt, "HH:mm:ss")}`
-          : metricsOnline
-            ? "等待设备上报指标"
-            : "设备离线"}
-      </Typography.Text>
-
       <Tabs
         defaultActiveKey="overview"
         items={[
@@ -733,9 +702,9 @@ export function ClientDeviceDetailPage() {
             key: "overview",
             label: "概览",
             children: (
-              <Row gutter={[16, 16]}>
+              <Row gutter={[16, 16]} align="stretch">
                 <Col xs={24} lg={12}>
-                  <Card title="关联线路">
+                  <Card title="关联线路" style={{ height: "100%" }}>
             {device.lineId ? (
               <Descriptions column={1} size="small">
                 <Descriptions.Item label="线路">
@@ -801,7 +770,7 @@ export function ClientDeviceDetailPage() {
         </Col>
 
         <Col xs={24} lg={12}>
-          <Card title="出口状态">
+          <Card title="出口状态" style={{ height: "100%" }}>
             {device.lineTransport !== "awg" ? (
               <Typography.Text type="secondary">
                 {device.lineTransport === "reality"
@@ -967,16 +936,97 @@ export function ClientDeviceDetailPage() {
             />
           </Card>
         </Col>
+
+                <Col xs={24}>
+                  <Card
+                    title="运行指标"
+                    extra={
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {metricHint}
+                      </Typography.Text>
+                    }
+                  >
+                    <Row gutter={[16, 16]}>
+                      <Col xs={12} md={6}>
+                        <Typography.Text type="secondary">CPU</Typography.Text>
+                        <div
+                          style={{
+                            fontSize: 22,
+                            fontWeight: 600,
+                            color: hasMetrics
+                              ? metricColor(m?.cpuPercent, th?.cpuWarn, th?.cpuCritical)
+                              : undefined,
+                          }}
+                        >
+                          {hasMetrics && m?.cpuPercent != null
+                            ? `${m.cpuPercent.toFixed(0)}%`
+                            : "—"}
+                        </div>
+                      </Col>
+                      <Col xs={12} md={6}>
+                        <Typography.Text type="secondary">内存</Typography.Text>
+                        <div
+                          style={{
+                            fontSize: 22,
+                            fontWeight: 600,
+                            color: hasMetrics
+                              ? metricColor(memPct, th?.memWarn, th?.memCritical)
+                              : undefined,
+                          }}
+                        >
+                          {hasMetrics && memPct != null ? `${memPct.toFixed(0)}%` : "—"}
+                        </div>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {hasMetrics &&
+                          m?.memoryUsedMb != null &&
+                          m?.memoryTotalMb != null
+                            ? `${m.memoryUsedMb} / ${m.memoryTotalMb} MB`
+                            : " "}
+                        </Typography.Text>
+                      </Col>
+                      <Col xs={12} md={6}>
+                        <Typography.Text type="secondary">连接数</Typography.Text>
+                        <div
+                          style={{
+                            fontSize: 22,
+                            fontWeight: 600,
+                            color:
+                              hasMetrics && th?.connEnabled
+                                ? metricColor(
+                                    m?.connectionCount,
+                                    th.connWarn,
+                                    th.connCritical
+                                  )
+                                : undefined,
+                          }}
+                        >
+                          {hasMetrics && m?.connectionCount != null
+                            ? m.connectionCount
+                            : "—"}
+                        </div>
+                      </Col>
+                      <Col xs={12} md={6}>
+                        <Typography.Text type="secondary">隧道流量</Typography.Text>
+                        <div style={{ fontSize: 16, fontWeight: 600 }}>
+                          下行 {formatMbps(m?.downloadMbps)}
+                        </div>
+                        <div style={{ fontSize: 16, fontWeight: 600 }}>
+                          上行 {formatMbps(m?.uploadMbps)}
+                        </div>
+                      </Col>
+                    </Row>
+                  </Card>
+                </Col>
               </Row>
             ),
           },
           {
             key: "network",
-            label: "网络与分流",
+            label: "分流模式与 DNS",
             children: (
-              <Row gutter={[16, 16]}>
+              <Row gutter={[16, 16]} align="stretch">
         <Col xs={24} lg={12}>
-          <Card title="代理模式（分流范围）">
+          <Card title="代理模式（分流范围）" style={{ height: "100%" }}>
             <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
               与盒子「代理模式」三档一一对应：规则分流 / 全局代理 / 直连。任一端修改都会同步到另一端。
             </Typography.Paragraph>
@@ -1020,7 +1070,7 @@ export function ClientDeviceDetailPage() {
         </Col>
 
         <Col xs={24} lg={12}>
-          <Card title="DNS 配置（随线路下发）">
+          <Card title="DNS 配置（随线路下发）" style={{ height: "100%" }}>
             {!device.lineId ? (
               <Typography.Text type="secondary">设备尚未分配线路，无法配置线路 DNS。</Typography.Text>
             ) : (
@@ -1095,11 +1145,11 @@ export function ClientDeviceDetailPage() {
           },
           {
             key: "version",
-            label: "版本与升级",
+            label: "固件与应用订阅",
             children: (
-              <Row gutter={[16, 16]}>
+              <Row gutter={[16, 16]} align="stretch">
         <Col xs={24} lg={12}>
-          <Card title="软件版本 / 升级">
+          <Card title="软件版本 / 升级" style={{ height: "100%" }}>
             <Descriptions column={{ xs: 1, sm: 3 }} size="small" style={{ marginBottom: 12 }}>
               <Descriptions.Item label="产品版本">{device.agentVersion || "—"}</Descriptions.Item>
               <Descriptions.Item label="底包版本">{device.baseVersion || "未上报"}</Descriptions.Item>
@@ -1188,7 +1238,11 @@ export function ClientDeviceDetailPage() {
         </Col>
 
         <Col xs={24} lg={12}>
-          <Card title="对象订阅" extra={objectGroups.length > 0 && (
+          <Card
+            title="对象订阅"
+            style={{ height: "100%" }}
+            styles={{ body: { display: "flex", flexDirection: "column" } }}
+            extra={objectGroups.length > 0 && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               勾选后盒子下次同步（5 分钟）拉取这些对象组
             </Typography.Text>
@@ -1255,7 +1309,9 @@ export function ClientDeviceDetailPage() {
                 </Space>
                 <div
                   style={{
-                    maxHeight: 280,
+                    flex: 1,
+                    minHeight: 200,
+                    maxHeight: 420,
                     overflowY: "auto",
                     border: "1px solid #f0f0f0",
                     borderRadius: 6,
