@@ -53,6 +53,7 @@ from .schemas import (
 from .reverse_ssh import (
     build_reverse_ssh_command,
     ensure_device_reverse_ports,
+    resolve_bastion_host,
     session_active,
     sync_authorized_keys,
     validate_ssh_public_key,
@@ -552,7 +553,8 @@ async def client_heartbeat(
     if key_updated:
         await sync_authorized_keys(session)
 
-    cmd = build_reverse_ssh_command(device)
+    # 堡垒地址跟着「平台对外公网地址 → 客户端盒子主地址」走，换 IP 时盒子心跳即自动切换。
+    cmd = build_reverse_ssh_command(device, host=await resolve_bastion_host(session))
     reverse_ssh = None
     if cmd:
         reverse_ssh = ReverseSSHCommandOut(

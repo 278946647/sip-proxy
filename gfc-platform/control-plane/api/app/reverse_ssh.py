@@ -8,6 +8,7 @@ import os
 import socket
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +41,26 @@ def bastion_host() -> str:
     if "://" in url:
         url = url.split("://", 1)[1]
     return url.split(":")[0].split("/")[0] or "127.0.0.1"
+
+
+async def resolve_bastion_host(session: Any) -> str:
+    """反向 SSH 堡垒地址：联动「系统设置 → 控制平台对外公网地址 → 客户端盒子主地址」。
+
+    换公网 IP 时只改平台设置即可，盒子下一次心跳自动拿到新地址；
+    只有设置里压根没配时才回退到容器 env（GFC_PUBLIC_IP / GFC_PUBLIC_URL）。
+    """
+    try:
+        from .platform_url_settings import ROLE_CLIENT
+        from .server_url_util import public_server_urls_for_role
+
+        for url in await public_server_urls_for_role(session, ROLE_CLIENT):
+            host = (urlsplit(url).hostname or "").strip()
+            # 127.0.0.1 只是 settings 的内部兜底，不是可用堡垒地址。
+            if host and host != "127.0.0.1":
+                return host
+    except Exception:
+        logger.exception("reverse-ssh: resolve bastion host from platform urls failed")
+    return bastion_host()
 
 
 def validate_ssh_public_key(key: str) -> str:
@@ -190,7 +211,9 @@ def parse_session_targets(device: ClientDevice) -> list[str]:
     return [t.strip() for t in raw.split(",") if t.strip()]
 
 
-def build_reverse_ssh_command(device: ClientDevice) -> dict[str, Any] | None:
+def build_reverse_ssh_command(
+    device: ClientDevice, host: str | None = None
+) -> dict[str, Any] | None:
     if not session_active(device):
         return None
     if not device.reverse_ssh_port or not device.ssh_public_key:
@@ -207,7 +230,7 @@ def build_reverse_ssh_command(device: ClientDevice) -> dict[str, Any] | None:
         return None
     return {
         "enabled": True,
-        "host": bastion_host(),
+        "host": host or bastion_host(),
         "port": settings.reverse_ssh_sshd_port,
         "user": settings.reverse_ssh_user,
         "expires_at": device.reverse_ssh_session_expires_at.isoformat()
