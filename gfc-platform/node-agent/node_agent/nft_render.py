@@ -67,6 +67,11 @@ table inet gfc {{{bypass_block}
     type route hook output priority mangle; policy accept;
     meta mark != 0x00000000 return
     tcp dport 212 return
+    # SSH 保护：本机 SSH 服务发出的回程包（sport=22/212）绝不打标进代理路径。
+    # 只豁免 dport 212 护不住回程包（其 dport 是客户端随机端口），曾导致
+    # 回程被 fwmark 0x1 导进无网关的 table 1 而 SSH 断联。
+    tcp sport 22 return
+    tcp sport 212 return
     ip daddr {{ {OUTPUT_LOCAL} }} return
     # Loop guard: never dial the node's own public IP / upstream SOCKS hosts on the
     # local tproxy port. sing-box "direct" hairpinning to it caused an endless

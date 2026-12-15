@@ -129,14 +129,47 @@ def local_egress_policy_active(wan_iface: str) -> bool:
     return ok and wan_iface in routes and "default" in routes
 
 
+def _main_default_route() -> tuple[str | None, str | None]:
+    """Read the main-table default route's gateway + device.
+
+    table 1 must carry a *reachable* default. Writing ``default dev <wan>``
+    without ``via <gateway>`` makes the kernel treat every public IP as
+    on-link and ARP for it; on cloud VPCs nobody answers, so any packet
+    routed via table 1 (including SSH replies, which the nft output chain
+    marks 0x1) is blackholed and the SSH session drops.
+    """
+    ok, out = _run(["ip", "-4", "route", "show", "default"])
+    if not ok or not out:
+        return None, None
+    # Take the first (highest-priority) default line.
+    parts = out.splitlines()[0].split()
+    via = parts[parts.index("via") + 1] if "via" in parts else None
+    dev = parts[parts.index("dev") + 1] if "dev" in parts else None
+    return via, dev
+
+
 def ensure_local_egress_policy(wan_iface: str) -> list[str]:
-    """Local process egress: fwmark 0x1 -> table 1 -> default via WAN."""
+    """Local process egress: fwmark 0x1 -> table 1 -> default via WAN.
+
+    The default route mirrors the main table (gateway included) so marked
+    traffic — including SSH reply packets — still leaves through the real
+    gateway instead of a gateway-less on-link route.
+    """
     msgs: list[str] = []
+    via, main_dev = _main_default_route()
+    if not via and not main_dev:
+        msgs.append("WARN: 主表无默认路由，跳过 table 1（避免写入无网关路由导致断网）")
+        return msgs
     if not local_egress_policy_active(wan_iface):
         ok, err = _run(["ip", "rule", "add", "fwmark", "0x1", "lookup", "1"])
         msgs.append("ip rule fwmark 0x1 -> table 1" if ok else f"ip rule local warn: {err}")
-    ok, err = _run(["ip", "route", "replace", "default", "dev", wan_iface, "table", "1"])
-    msgs.append(f"ip route table 1 default dev {wan_iface}" if ok else f"route table 1 warn: {err}")
+    cmd = ["ip", "route", "replace", "default"]
+    if via:
+        cmd += ["via", via]
+    cmd += ["dev", main_dev or wan_iface, "table", "1"]
+    ok, err = _run(cmd)
+    route_desc = "default " + (f"via {via} " if via else "") + f"dev {main_dev or wan_iface}"
+    msgs.append(f"ip route table 1 {route_desc}" if ok else f"route table 1 warn: {err}")
     return msgs
 
 
