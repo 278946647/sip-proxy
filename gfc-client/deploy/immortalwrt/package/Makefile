@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gfc-client
-PKG_VERSION:=2.2.0
+PKG_VERSION:=2.2.2
 PKG_RELEASE:=1
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 PKG_BUILD_DEPENDS:=golang/host
@@ -49,6 +49,12 @@ define Package/gfc-client/install
 
 	$(CP) $(PKG_BUILD_DIR)/deploy $(1)/gfc-client/app/
 	if [ -d "$(PKG_BUILD_DIR)/share" ]; then $(CP) $(PKG_BUILD_DIR)/share $(1)/gfc-client/app/; fi
+	# Built SPA (80 客户看板/刷码 + 8080 管理台). $GFC_ROOT/web is the WebRoot the
+	# API serves, so without this the console answers "please use LuCI".
+	if [ -d "$(PKG_BUILD_DIR)/web/dist" ]; then \
+		$(INSTALL_DIR) $(1)/gfc-client/app/web; \
+		$(CP) $(PKG_BUILD_DIR)/web/dist/. $(1)/gfc-client/app/web/; \
+	fi
 	# Git may store *.sh as 0644; hotplug/init invoke them directly — force +x.
 	chmod -R a+X $(1)/gfc-client/app/deploy
 	find $(1)/gfc-client/app/deploy -type f \( -name '*.sh' -o -path '*/cgi-bin/*' \) -exec chmod 0755 {} +
@@ -110,8 +116,8 @@ for _p in /gfc-client/app/deploy/immortalwrt/lib-gfc-paths.sh \
 	[ -f "$$_p" ] && { . "$$_p"; break; }
 done
 export GFC_PLATFORM=immortalwrt
-[ "$$(type gfc_migrate_layout 2>/dev/null)" = function ] && gfc_migrate_layout 2>/dev/null || true
-[ "$$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
+command -v gfc_migrate_layout >/dev/null 2>&1 && gfc_migrate_layout 2>/dev/null || true
+command -v gfc_migrate_volatile_lib >/dev/null 2>&1 && gfc_migrate_volatile_lib 2>/dev/null || true
 mkdir -p /gfc-client/data/lib/state /gfc-client/data/lib/rules \
 	/gfc-client/data/lib/dns-lists /tmp/gfc-log
 /etc/init.d/unbound stop 2>/dev/null || true
