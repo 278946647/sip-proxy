@@ -46,8 +46,8 @@ export async function post<T>(url: string, data?: unknown, config?: AxiosRequest
   return http.post<never, ApiResponse<T>>(url, data, config)
 }
 
-export async function put<T>(url: string, data?: unknown) {
-  return http.put<never, ApiResponse<T>>(url, data)
+export async function put<T>(url: string, data?: unknown, config?: AxiosRequestConfig) {
+  return http.put<never, ApiResponse<T>>(url, data, config)
 }
 
 export async function del<T>(url: string) {

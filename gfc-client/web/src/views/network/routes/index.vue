@@ -104,11 +104,18 @@ async function save(next: Array<Record<string, unknown>>) {
   error.value = ''
   try {
     const res = await networkApi.updateRoutes({ routes: next })
-    message.value = res.ok ? '静态路由已保存并应用。' : res.error?.message ?? '保存失败'
-    if (res.ok) await load()
+    if (res.ok) {
+      message.value = '静态路由已保存并应用。'
+    } else {
+      error.value = res.error?.message ?? '保存失败'
+    }
   } catch (err) {
-    error.value = String(err)
+    // 保存会同步重启 network/dnsmasq/gfc-routing；即使超时或报错，配置也可能已经落盘。
+    // 因此统一回读一次真实状态，避免页面停在旧列表造成"加了却没生效"的误判。
+    const beMsg = (err as any)?.response?.data?.error?.message
+    error.value = beMsg || String(err)
   } finally {
+    await load()
     saving.value = false
   }
 }
@@ -151,7 +158,11 @@ async function submitForm() {
     return
   }
   const next = snapshot()
-  const isDev = !!form.value.iface && !uciIfaceNames.value.has(form.value.iface)
+  const prevRow = formMode.value === 'edit' && selected.value !== null ? asRecord(asArray(routes.value.routes)[selected.value]) : null
+  // 编辑时保留原有的下发方式：kind=dev 的路由一旦被误判回 UCI route，
+  // netifd 不认裸设备接口，路由会静默消失。仅当接口未改动时才沿用。
+  const prevIsDev = textValue(prevRow?.kind) === 'dev' && textValue(prevRow?.interface, '') === form.value.iface
+  const isDev = !!form.value.iface && (prevIsDev || !uciIfaceNames.value.has(form.value.iface))
   const item: Record<string, unknown> = {
     destination: form.value.destination.trim(),
     gateway: form.value.gateway.trim(),
@@ -182,14 +193,6 @@ async function removeSelected() {
   const next = snapshot()
   next.splice(selected.value, 1)
   selected.value = null
-  await save(next)
-}
-
-async function toggleEnabled(idx: number) {
-  const next = snapshot()
-  const cur = next[idx] as Record<string, unknown> | undefined
-  if (!cur) return
-  cur.enabled = !enabledOf(cur.enabled)
   await save(next)
 }
 
@@ -239,7 +242,7 @@ onMounted(async () => {
     <header class="page-head">
       <div>
         <h2>静态路由</h2>
-        <p>维护静态路由。目标网段使用 CIDR；接口下拉同时列出真实设备（含 awg0/gfctun 等隧道），选择虚拟设备时按裸设备路由下发。</p>
+        <p>维护静态路由。目标网段使用 CIDR；接口下拉同时列出真实设备（含 awg0/gfctun 等隧道），选择虚拟设备时按裸设备路由下发。启用/停用请选中该行后点「编辑」修改。</p>
       </div>
     </header>
 
@@ -292,11 +295,8 @@ onMounted(async () => {
             <td class="mono">{{ r.gateway || '-' }}</td>
             <td>{{ r.iface || '默认(wan)' }}</td>
             <td class="col-metric">{{ r.metric }}</td>
-            <td class="col-status" @click.stop>
-              <label class="switch">
-                <input type="checkbox" :checked="r.enabled" :disabled="saving" @change="toggleEnabled(r.idx)" />
-                <span>{{ r.enabled ? '已启用' : '已停用' }}</span>
-              </label>
+            <td class="col-status">
+              <span class="state-badge" :class="r.enabled ? 'on' : 'off'">{{ r.enabled ? '已启用' : '已停用' }}</span>
             </td>
             <td><span class="src-badge" :class="r.source">{{ r.source === 'platform' ? '平台下发' : '本地编辑' }}</span></td>
             <td class="comment">{{ r.comment || '-' }}</td>
@@ -370,7 +370,10 @@ tbody tr.off { opacity: .55; }
 .comment { color: #475569; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .col-chk { width: 36px; text-align: center; }
 .col-metric { width: 80px; text-align: center; }
-.col-status { width: 110px; }
+.col-status { width: 92px; }
+.state-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+.state-badge.on { background: #dcfce7; color: #15803d; }
+.state-badge.off { background: #f1f5f9; color: #64748b; }
 .empty { text-align: center; color: var(--muted, #64748b); padding: 24px; cursor: default; }
 .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #475569; cursor: pointer; }
 .switch input { cursor: pointer; }

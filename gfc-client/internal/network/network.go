@@ -558,16 +558,32 @@ func (m *Manager) ApplyRoutes(body map[string]any) (map[string]any, error) {
 			}
 		}
 	}
-	return m.saveNetworkConfig("network-routes.json", cfg, true)
+	res, err := m.saveNetworkConfig("network-routes.json", cfg, true)
+	if err != nil {
+		return res, err
+	}
+	// dev 路由（awg0/gfctun 等裸设备）的失败必须回传给前端。历史上这里只把失败写进
+	// messages，接口照样返回成功，页面提示"已保存"，而 `ip route` 里查不到任何条目。
+	if res != nil {
+		if failed, ok := res["deviceRouteErrors"].([]string); ok && len(failed) > 0 {
+			return res, fmt.Errorf("静态路由已保存，但设备路由下发失败：%s", strings.Join(failed, "；"))
+		}
+	}
+	return res, nil
 }
 
+// validSource 判断路由来源是否合法：platform 为平台下发，manual 为本地手工添加。
 func validSource(s string) bool { return s == "platform" || s == "manual" }
 
 // ApplyDeviceRoutes 下发 kind=dev 的路由（如 awg0 / gfctun 等虚拟隧道设备）。
 // UCI route 的 interface 只接受逻辑接口，无法表达裸设备，因此这类路由用 ip route 直接维护。
-func (m *Manager) ApplyDeviceRoutes() []string {
+//
+// 返回 (msgs, failed)：failed 非空表示有路由没能真正写进内核，调用方必须如实报错，
+// 否则前端只会看到"已保存"，而 `ip route` 里什么都没有（历史反复出现的假成功）。
+func (m *Manager) ApplyDeviceRoutes() ([]string, []string) {
 	cfg := m.LoadRoutes()
 	msgs := []string{}
+	failed := []string{}
 	statePath := filepath.Join(m.cfg.Paths.Etc, "network-device-routes.applied")
 	prev := []string{}
 	if raw, err := os.ReadFile(statePath); err == nil {
@@ -612,15 +628,23 @@ func (m *Manager) ApplyDeviceRoutes() []string {
 		mt := strings.TrimSpace(text(raw["metric"]))
 		args := []string{"route", "replace", cidr}
 		if gw != "" {
+			// onlink：隧道设备通常是 /32 地址（awg0=10.66.0.2/32），网关与地址
+			// 不在同一 on-link 网段时内核会以 "Nexthop has invalid gateway" 拒绝，
+			// 路由便静默缺失。onlink 让内核按设备直连处理该下一跳。
 			args = append(args, "via", gw)
 		}
 		args = append(args, "dev", dev)
+		if gw != "" {
+			args = append(args, "onlink")
+		}
 		if mt != "" {
 			args = append(args, "metric", mt)
 		}
 		record := strings.Join([]string{cidr, gw, dev, mt}, "\t")
 		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
-			msgs = append(msgs, fmt.Sprintf("dev route %s 失败: %v (%s)", cidr, err, strings.TrimSpace(string(out))))
+			msg := fmt.Sprintf("dev route %s 失败: %v (%s)", cidr, err, strings.TrimSpace(string(out)))
+			msgs = append(msgs, msg)
+			failed = append(failed, msg)
 		} else {
 			msgs = append(msgs, "dev route "+cidr+" dev "+dev)
 			applied = append(applied, record)
@@ -647,7 +671,7 @@ func (m *Manager) ApplyDeviceRoutes() []string {
 	}
 	_ = os.MkdirAll(m.cfg.Paths.Etc, 0o755)
 	_ = os.WriteFile(statePath, []byte(strings.Join(applied, "\n")), 0o644)
-	return msgs
+	return msgs, failed
 }
 
 // EnsureDeviceRoutes re-applies configured device routes that disappeared, e.g.
@@ -700,7 +724,8 @@ func (m *Manager) EnsureDeviceRoutes() []string {
 			}
 		}
 		if !found {
-			return m.ApplyDeviceRoutes()
+			msgs, _ := m.ApplyDeviceRoutes()
+			return msgs
 		}
 	}
 	return nil
@@ -874,6 +899,7 @@ func (m *Manager) applyOpenWrt() (map[string]any, error) {
 		}
 	}
 	reload := []string{}
+	devRouteErrors := []string{}
 	for _, svc := range []string{"network", "dnsmasq"} {
 		out, err := initd(svc, "restart")
 		if err != nil {
@@ -890,7 +916,12 @@ func (m *Manager) applyOpenWrt() (map[string]any, error) {
 		reload = append(reload, "gfc-routing: restarted")
 	}
 	// network restart 会丢失裸设备路由（不在 UCI 中），重新下发 awg0/gfctun 路由。
-	reload = append(reload, m.ApplyDeviceRoutes()...)
+	dmsgs, dfailed := m.ApplyDeviceRoutes()
+	reload = append(reload, dmsgs...)
+	if len(dfailed) > 0 {
+		// 不能吞掉：调用方（ApplyRoutes）要据此把失败回传给前端。
+		devRouteErrors = dfailed
+	}
 	if err := disableOpenWrtFW4(); err == nil {
 		reload = append(reload, "firewall: stopped+disabled (GFC nft)")
 	}
@@ -899,10 +930,11 @@ func (m *Manager) applyOpenWrt() (map[string]any, error) {
 		"lan": lanName(bridge, m.cfg),
 	})
 	return map[string]any{
-		"ok":       true,
-		"platform": platform.Detect(),
-		"messages": msgs,
-		"reload":   reload,
+		"ok":                true,
+		"platform":          platform.Detect(),
+		"messages":          msgs,
+		"reload":            reload,
+		"deviceRouteErrors": devRouteErrors,
 	}, nil
 }
 

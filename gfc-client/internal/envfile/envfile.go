@@ -27,6 +27,29 @@ func Set(path, key, value string) error {
 	return writeLines(path, lines)
 }
 
+// Unset removes key=value from a shell env file. Missing file is not an error.
+func Unset(path, key string) error {
+	lines, err := readLines(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	prefix := key + "="
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(kept) == len(lines) {
+		return nil
+	}
+	return writeLines(path, kept)
+}
+
 func readLines(path string) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {

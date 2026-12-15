@@ -323,6 +323,9 @@ def _build_awg_client_block(line: Line, node: Node, awg_peer: Any) -> dict[str, 
     return {
         "iface": "awg0",
         "innerIp": awg_peer.inner_ip,
+        # 节点隧道内网段（如 10.66.0.1/24）：盒子 gfc-awg.sh 起来后据此自动把
+        # 该网段写入主路由表，盒子无需再手工配静态路由。
+        "serverInnerIp": str(awg_cfg.get("serverInnerIp") or ""),
         "endpoint": f"{endpoint_host}:{int(awg_cfg.get('listenPort') or 51820)}",
         "privateKey": decrypt_secret(awg_peer.private_key_enc),
         "serverPublicKey": str(awg_cfg.get("serverPublicKey") or ""),

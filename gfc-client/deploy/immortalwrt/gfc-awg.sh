@@ -57,6 +57,19 @@ set_active_route() {
 		echo "WARN: awg: route $TABLE default dev $dev failed" >&2
 }
 
+# 隧道转发节点段：awg0 起来后把节点隧道内网段（awg.serverInnerIp，如 10.66.0.1/24）
+# 直接写进主路由表，盒子无需再手工加静态路由即可访问节点隧道内网地址。
+# 幂等：gfc-routing 每次 start 都会调用本脚本，重复执行只会 replace 同一条路由。
+set_inner_route() {
+	local dev="$1" cidr
+	[ -n "$dev" ] || return 0
+	ip link show "$dev" >/dev/null 2>&1 || return 0
+	cidr="$(json_path "$BUNDLE" awg.serverInnerIp)"
+	[ -n "$cidr" ] || return 0
+	ip -4 route replace "$cidr" dev "$dev" 2>/dev/null || \
+		echo "WARN: awg: route $cidr dev $dev failed" >&2
+}
+
 destroy_iface() {
 	if iface_up; then
 		ip link del "$AWG_IFACE" 2>/dev/null || true
@@ -115,6 +128,7 @@ fi
 
 if [ "$TRANSPORT" != "awg" ]; then
 	# Keep awg0 up for fast manual switch; only the default route moves.
+	set_inner_route "$AWG_IFACE"
 	if ip link show "$TUN_IFACE" >/dev/null 2>&1; then
 		set_active_route "$TUN_IFACE"
 	fi
@@ -222,6 +236,7 @@ chmod 600 "$TMP_SET"
 
 if [ -f "$SETCONF" ] && [ -f "$CONF" ] && cmp -s "$TMP_SET" "$SETCONF" && cmp -s "$TMP" "$CONF" && iface_up; then
 	set_active_route "$AWG_IFACE"
+	set_inner_route "$AWG_IFACE"
 	echo "awg: unchanged, table $TABLE default -> $AWG_IFACE (params ${CHECKSUM:-n/a})"
 	exit 0
 fi
@@ -240,6 +255,7 @@ if create_iface "$INNER_IP" "$MTU" "$SETCONF"; then
 	cp -f "$CONF" "$APPLIED" 2>/dev/null || true
 	cp -f "$SETCONF" "$APPLIED_SETCONF" 2>/dev/null || true
 	set_active_route "$AWG_IFACE"
+	set_inner_route "$AWG_IFACE"
 	echo "awg: up $AWG_IFACE inner=$INNER_IP endpoint=$ENDPOINT mtu=$MTU table=$TABLE"
 	exit 0
 fi
@@ -256,6 +272,7 @@ if [ -f "${CONF}.bak" ] && [ -f "${SETCONF}.bak" ]; then
 		create_iface "$old_addr" "$old_mtu" "${SETCONF}.bak" || true
 		cp -f "${CONF}.bak" "$CONF" 2>/dev/null || true
 		cp -f "${SETCONF}.bak" "$SETCONF" 2>/dev/null || true
+		set_inner_route "$AWG_IFACE"
 	fi
 fi
 if ip link show "$TUN_IFACE" >/dev/null 2>&1; then

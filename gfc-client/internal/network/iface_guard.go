@@ -294,7 +294,7 @@ func (m *Manager) reloadNetworkAndRouting() {
 	if _, err := initd("gfc-routing", "restart"); err != nil {
 		log.Printf("iface-guard: gfc-routing restart 失败: %v", err)
 	}
-	if msgs := m.ApplyDeviceRoutes(); len(msgs) > 0 {
+	if msgs, _ := m.ApplyDeviceRoutes(); len(msgs) > 0 {
 		log.Printf("iface-guard: 恢复设备路由: %v", msgs)
 	}
 	if _, err := m.ApplyFirewallPolicies(); err != nil {
@@ -781,7 +781,7 @@ func (m *Manager) StartIfaceGuard() {
 		if _, err := m.ApplyFirewallPolicies(); err != nil {
 			log.Printf("firewall: 启动应用策略失败: %v", err)
 		}
-		if msgs := m.ApplyDeviceRoutes(); len(msgs) > 0 {
+		if msgs, _ := m.ApplyDeviceRoutes(); len(msgs) > 0 {
 			log.Printf("routes: 启动恢复设备路由: %v", msgs)
 		}
 		// 启动时先处理一次（覆盖进程重启期间到期的 pending）。
