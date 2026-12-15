@@ -117,6 +117,18 @@ sudo python3 deploy/node/repair_forward_node.py   # 同步 agent/依赖/sing-box
 sudo REPO_ROOT="$(pwd)" python3 deploy/node/repair_forward_node.py
 ```
 
+**AWG（AmneziaWG）**：repair 流程会调用 `deploy/node/install-awg.sh` 安装内核模块与
+`awg` CLI（PPA `ppa:amnezia/ppa`），与 `install.sh` 全量安装共用同一脚本。
+老版本 repair 漏装 AWG 时，创建线路后 awg0 起不来、端口不监听。单独补装：
+
+```bash
+sudo bash deploy/node/install-awg.sh
+modinfo amneziawg     # 应有输出
+awg --version         # 应有版本号
+```
+
+PPA 不可用或内核模块由外部管理时，设 `GFC_AWG_SKIP_INSTALL=1` 跳过。
+
 ## 已安装但异常
 
 ```bash

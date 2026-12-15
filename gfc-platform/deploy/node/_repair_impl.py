@@ -101,6 +101,19 @@ def ensure_network_tuning() -> None:
         print(f"WARN network tuning: {exc}")
 
 
+def install_awg() -> None:
+    """安装 AmneziaWG 内核模块 + awg CLI（与 install-ubuntu.sh 共用 install-awg.sh）。
+
+    agent 的 apply_awg() 需要 modprobe amneziawg 与 awg setconf。早期 repair 流程
+    只同步 Python 代码与 sing-box，漏装 AWG，导致升级后 awg0 起不来、端口不监听。
+    """
+    script = REPO / "deploy/node/install-awg.sh"
+    if not script.is_file():
+        print(f"WARN missing {script} — AWG 安装被跳过")
+        return
+    run(["bash", str(script)])
+
+
 def install_singbox() -> None:
     run(["systemctl", "stop", "gfc-sing-box"], capture_output=True)
 
@@ -249,6 +262,7 @@ def main() -> int:
     sync_node_agent()
     ensure_venv()
     ensure_network_tuning()
+    install_awg()
     install_singbox()
     render_singbox()
 
