@@ -1586,22 +1586,22 @@ async def probe_all_socks(session: AsyncSession = Depends(get_session)) -> dict[
     now = utc_now()
     results: list[dict[str, Any]] = []
     online = 0
-    for sp, (ok, detail, exit_ip, latency_ms) in zip(rows, probes):
-        sp.is_healthy = ok
+    for sp, res in zip(rows, probes):
+        sp.is_healthy = res.ok
         sp.last_probe_at = now
-        sp.last_probe_ms = latency_ms
-        sp.last_exit_ip = exit_ip
+        sp.last_probe_ms = res.latency_ms
+        sp.last_exit_ip = res.exit_ip
         session.add(sp)
-        if ok:
+        if res.ok:
             online += 1
         results.append(
             {
                 "id": sp.id,
                 "name": sp.name,
-                "ok": ok,
-                "detail": detail,
-                "exit_ip": exit_ip,
-                "latency_ms": latency_ms,
+                "ok": res.ok,
+                "detail": res.detail,
+                "exit_ip": res.exit_ip,
+                "latency_ms": res.latency_ms,
             }
         )
     await session.commit()
@@ -1621,7 +1621,7 @@ async def probe_socks_profile(
     sp = await session.get(SocksProfile, socks_id)
     if not sp:
         raise HTTPException(404, "socks not found")
-    ok, detail, exit_ip, latency_ms = await asyncio.to_thread(
+    res = await asyncio.to_thread(
         probe_socks,
         sp.host,
         sp.port,
@@ -1630,17 +1630,17 @@ async def probe_socks_profile(
         probe_url=settings.socks_probe_url,
         timeout_seconds=settings.socks_probe_timeout_seconds,
     )
-    sp.is_healthy = ok
+    sp.is_healthy = res.ok
     sp.last_probe_at = utc_now()
-    sp.last_probe_ms = latency_ms
-    sp.last_exit_ip = exit_ip
+    sp.last_probe_ms = res.latency_ms
+    sp.last_exit_ip = res.exit_ip
     session.add(sp)
     await session.commit()
     return {
-        "ok": ok,
-        "detail": detail,
-        "exit_ip": exit_ip,
-        "latency_ms": latency_ms,
+        "ok": res.ok,
+        "detail": res.detail,
+        "exit_ip": res.exit_ip,
+        "latency_ms": res.latency_ms,
         "profile": _socks_to_out(sp).model_dump(),
     }
 

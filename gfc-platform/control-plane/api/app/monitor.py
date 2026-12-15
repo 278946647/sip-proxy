@@ -16,7 +16,7 @@ from .node_health import emit_alert
 from .node_online import node_is_online
 from .settings import settings
 from .socks_probe import probe_socks, socks_profile_fields
-from .timeutil import ensure_utc, seconds_ago
+from .timeutil import ensure_utc, seconds_ago, utc_now
 from .tunnel_health import evaluate_tunnel
 
 logger = logging.getLogger(__name__)
@@ -266,7 +266,7 @@ async def check_egress_health(
 async def probe_all_socks(session: AsyncSession) -> None:
     rows = (await session.execute(select(SocksProfile))).scalars().all()
     for sp in rows:
-        ok, detail = await asyncio.to_thread(
+        res = await asyncio.to_thread(
             probe_socks,
             sp.host,
             sp.port,
@@ -276,11 +276,14 @@ async def probe_all_socks(session: AsyncSession) -> None:
             timeout_seconds=settings.socks_probe_timeout_seconds,
         )
         prev = sp.is_healthy
-        sp.is_healthy = ok
+        sp.is_healthy = res.ok
+        sp.last_probe_at = utc_now()
+        sp.last_probe_ms = res.latency_ms
+        sp.last_exit_ip = res.exit_ip
         session.add(sp)
-        if prev and not ok:
+        if prev and not res.ok:
             addr = socks_profile_fields(sp)["address"]
-            msg = f"SOCKS {sp.name} ({addr}) unreachable: {detail}"
+            msg = f"SOCKS {sp.name} ({addr}) unreachable: {res.detail}"
             await emit_alert(
                 session,
                 level="warn",
