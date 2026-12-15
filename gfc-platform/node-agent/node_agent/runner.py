@@ -11,7 +11,7 @@ from .apply import apply_payload, nftables_tproxy_active
 from .client import ControlPlaneClient, NodeState
 from .server_url import parse_server_url_list, resolve_server_urls_from_env
 from .metrics import collect_metrics
-from .env_sync import read_bootstrap_token, sync_bootstrap_token
+from .env_sync import read_bootstrap_token, sync_bootstrap_token, sync_server_urls
 from .public_ip import detect_public_ip
 from .routes import ROUTES_STATE, egress_snat_active, resolve_snat_iface, tproxy_policy_active
 from .singbox import singbox_config_ok
@@ -129,7 +129,20 @@ def run_loop(args: argparse.Namespace) -> None:
             metrics = collect_metrics(
                 client.server, reachable, Path(args.config_dir), args.poll_seconds
             )
-            client.heartbeat(metrics, args.node_name, detect_public_ip())
+            hb_resp = client.heartbeat(metrics, args.node_name, detect_public_ip())
+
+            # 平台可能已在系统设置里改了对外 IP —— 心跳响应里带新地址就自动同步
+            remote_urls = hb_resp.get("server_urls") if isinstance(hb_resp, dict) else None
+            if isinstance(remote_urls, list) and remote_urls:
+                msg = sync_server_urls(remote_urls)
+                if msg:
+                    print(f"[urls] {msg}", flush=True)
+                    # ControlPlaneClient 用 os.environ 取 URLs，重建让下一轮心跳走新出口
+                    state = load_state(args.state_file) or state
+                    client = ControlPlaneClient(
+                        resolve_server_urls_from_env(),
+                        state.node_token if state else None,
+                    )
 
             cfg = client.pull_config()
             version = cfg["version"]

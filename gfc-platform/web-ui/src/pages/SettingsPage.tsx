@@ -2,6 +2,7 @@ import {
   BranchesOutlined,
   DashboardOutlined,
   DatabaseOutlined,
+  GlobalOutlined,
   MailOutlined,
   RightOutlined,
   SafetyOutlined,
@@ -75,6 +76,14 @@ const ITEMS: HubItem[] = [
         <Tag color="orange">未配置 SMTP</Tag>
       );
     },
+  },
+  {
+    key: "platform-urls",
+    title: "控制平台对外地址",
+    desc: "按角色配置（客户端盒子走国内 NAT、节点走国际 NAT），已激活设备心跳后自动切换到新地址。",
+    path: "/settings/platform-urls",
+    icon: <GlobalOutlined style={{ fontSize: 22 }} />,
+    status: () => <Tag color="blue">需在公网 NAT 变更时维护</Tag>,
   },
   {
     key: "node-health",

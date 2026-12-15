@@ -74,8 +74,10 @@ class ControlPlaneClient:
             node_token=data["node_token"],
         )
 
-    def heartbeat(self, metrics: dict[str, Any], node_name: str, public_ip: str | None) -> None:
-        self._request(
+    def heartbeat(
+        self, metrics: dict[str, Any], node_name: str, public_ip: str | None
+    ) -> dict[str, Any]:
+        resp = self._request(
             "POST",
             "/nodes/heartbeat",
             headers=self._headers,
@@ -87,6 +89,7 @@ class ControlPlaneClient:
             },
             timeout=15,
         )
+        return resp.json() if resp is not None else {}
 
     def pull_config(self) -> dict[str, Any]:
         resp = self._request(
