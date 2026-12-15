@@ -237,7 +237,17 @@ async def heartbeat(
     hb_counter.labels(node_id=str(node.id)).inc()
     if node.last_seen_at:
         node_last_seen.labels(node_id=str(node.id)).set(node.last_seen_at.timestamp())
-    return HeartbeatResponse(ok=True, server_time=dt.datetime.now(dt.timezone.utc))
+    try:
+        from .server_url_util import public_server_urls_for_role
+
+        server_urls = await public_server_urls_for_role(session, "node")
+    except Exception:
+        server_urls = None
+    return HeartbeatResponse(
+        ok=True,
+        server_time=dt.datetime.now(dt.timezone.utc),
+        server_urls=server_urls,
+    )
 
 
 @app.get("/nodes/me/config", response_model=ConfigBundleOut)

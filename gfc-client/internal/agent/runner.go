@@ -255,6 +255,7 @@ func (r *Runner) tick() {
 		cmd := reversessh.ParseCommand(nil)
 		var deviceCmdAck map[string]any
 		if hb != nil {
+			r.applyServerURLs(hb.ServerURLs)
 			cmd = reversessh.ParseCommand(hb.ReverseSSH)
 			if err := reversessh.EnsureWebSSHAuthorizedKey(hb.WebSSHAuthorizedKey); err != nil {
 				fmt.Printf("webssh authorized key: %v\n", err)
@@ -533,6 +534,41 @@ func (r *Runner) envServers() []string {
 		}
 	}
 	return urls
+}
+
+func (r *Runner) applyServerURLs(remote []string) {
+	if len(remote) == 0 {
+		return
+	}
+	local := r.envServers()
+	if len(local) == len(remote) {
+		same := true
+		for i := range local {
+			if local[i] != strings.TrimRight(remote[i], "/") {
+				same = false
+				break
+			}
+		}
+		if same {
+			return
+		}
+	}
+	if err := envfile.Set(r.cfg.Paths.EnvFile, "SERVER_URL", remote[0]); err != nil {
+		fmt.Printf("apply server_url: write SERVER_URL failed: %v\n", err)
+		return
+	}
+	_ = os.Setenv("SERVER_URL", remote[0])
+	if len(remote) > 1 {
+		if err := envfile.Set(r.cfg.Paths.EnvFile, "SERVER_URL_FALLBACK", remote[1]); err != nil {
+			fmt.Printf("apply server_url: write SERVER_URL_FALLBACK failed: %v\n", err)
+		} else {
+			_ = os.Setenv("SERVER_URL_FALLBACK", remote[1])
+		}
+	} else {
+		_ = envfile.Unset(r.cfg.Paths.EnvFile, "SERVER_URL_FALLBACK")
+		_ = os.Unsetenv("SERVER_URL_FALLBACK")
+	}
+	fmt.Printf("control-plane URLs updated from platform: %v\n", remote)
 }
 
 func (r *Runner) syncReverseSSH(cmd *reversessh.Command) (bool, string, bool) {

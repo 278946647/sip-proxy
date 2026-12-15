@@ -234,7 +234,7 @@ async def _sync_line_code(
     commit: bool = True,
 ) -> str:
     """Re-encode line code from current DB fields; persist when stale."""
-    code = refresh_line_code(line, node)
+    code = await refresh_line_code(session, line, node)
     if code != (line.line_code_b32 or ""):
         line.line_code_b32 = code
         session.add(line)
@@ -1909,6 +1909,58 @@ async def update_node_health_settings(
     )
     await session.commit()
     return resolved
+
+
+@router.get("/settings/platform-urls")
+async def get_platform_urls(
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    from .platform_url_settings import load_platform_urls
+
+    return await load_platform_urls(session, use_cache=False)
+
+
+@router.put("/settings/platform-urls", dependencies=[Depends(require_action("write_critical"))])
+async def update_platform_urls(
+    body: dict[str, Any],
+    session: AsyncSession = Depends(get_session),
+    operator: str = Query("admin"),
+) -> dict[str, Any]:
+    from .platform_url_settings import save_platform_urls
+
+    resolved = await save_platform_urls(session, body)
+    await _log_op(
+        session,
+        operator,
+        "update_platform_urls",
+        "platform_public_urls",
+        json.dumps(resolved, ensure_ascii=False),
+    )
+    await session.commit()
+    return resolved
+
+
+@router.get("/settings/platform-urls/defaults")
+async def get_platform_urls_defaults(
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """给前端创建节点/生线路码时的默认值：按角色取一组 URL。"""
+    from .platform_url_settings import load_platform_urls, ROLE_CLIENT, ROLE_NODE
+
+    data = await load_platform_urls(session, use_cache=False)
+    out: dict[str, Any] = {}
+    for role in (ROLE_CLIENT, ROLE_NODE):
+        row = data.get(role) or {}
+        primary = (row.get("primary") or "").strip()
+        fallback = (row.get("fallback") or "").strip()
+        if not primary:
+            # 兜底 legacy env / settings.public_url（load_platform_urls 里已经处理）
+            primary = f"http://127.0.0.1:8181"
+        out[role] = {
+            "primary": primary,
+            "fallback": fallback,
+        }
+    return out
 
 
 @router.get("/nodes/{node_id}/health-samples", response_model=list[NodeHealthSampleOut])

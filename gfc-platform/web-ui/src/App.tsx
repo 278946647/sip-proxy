@@ -25,6 +25,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { SettingsSecurityPage } from "./pages/SettingsSecurityPage";
 import { SettingsEmailPage } from "./pages/SettingsEmailPage";
 import { SettingsNodeHealthPage } from "./pages/SettingsNodeHealthPage";
+import { SettingsPlatformURLPage } from "./pages/SettingsPlatformURLPage";
 import { SettingsBackupPage } from "./pages/SettingsBackupPage";
 import { SettingsUpgradePage } from "./pages/SettingsUpgradePage";
 import { getToken } from "./api/auth";
@@ -68,6 +69,7 @@ export function App() {
               <Route path="settings/email" element={<SettingsEmailPage />} />
               <Route path="settings/artifacts" element={<Navigate to="/settings/upgrade?tab=artifacts" replace />} />
               <Route path="settings/node-health" element={<SettingsNodeHealthPage />} />
+              <Route path="settings/platform-urls" element={<SettingsPlatformURLPage />} />
               <Route path="settings/upgrade" element={<SettingsUpgradePage />} />
               <Route path="settings/backup" element={<SettingsBackupPage />} />
               <Route path="logs" element={<LogsPage />} />

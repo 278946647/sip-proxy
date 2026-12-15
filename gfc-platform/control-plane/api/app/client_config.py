@@ -24,6 +24,8 @@ from .line_code import encode_line_code
 from .models import AwgPeer, ClientDevice, DeviceEgress, Line, Node, SocksProfile
 from .reality_util import REALITY_DEFAULT_PORT, REALITY_DEFAULT_SNI, ensure_node_reality_config
 from .server_url_util import public_server_urls
+from .server_url_util import public_server_urls_for_role
+from .platform_url_settings import ROLE_CLIENT, ROLE_NODE
 
 
 def public_server_url() -> str:
@@ -31,8 +33,36 @@ def public_server_url() -> str:
     return urls[0] if urls else "http://127.0.0.1:8181"
 
 
+async def public_server_url_for(session: Any, role: str = ROLE_CLIENT) -> str:
+    urls = await public_server_urls_for_role(session, role)
+    return urls[0] if urls else "http://127.0.0.1:8181"
+
+
+async def build_line_code_payload_async(
+    session: Any,
+    line: Line,
+    node: Node,
+) -> dict[str, Any]:
+    """Client line code: 按 client 角色选 URL + line binding。"""
+    servers = await public_server_urls_for_role(session, ROLE_CLIENT)
+    payload: dict[str, Any] = {
+        "v": 2,
+        "kind": "line",
+        "server": servers[0],
+        "lineId": line.id,
+        "tid": line.tid,
+        "uuid": line.client_uuid,
+        "nodeId": node.id,
+        "nodeName": node.name,
+    }
+    if len(servers) > 1:
+        payload["serverFallback"] = servers[1]
+        payload["servers"] = servers
+    return payload
+
+
 def build_line_code_payload(line: Line, node: Node) -> dict[str, Any]:
-    """Client line code: control-plane URLs + line binding (one paste after box install)."""
+    """同步 legacy 版本：用 legacy env / settings.public_url。"""
     servers = public_server_urls()
     payload: dict[str, Any] = {
         "v": 2,
@@ -64,8 +94,12 @@ def build_platform_bootstrap_payload() -> dict[str, Any]:
     return payload
 
 
-def refresh_line_code(line: Line, node: Node) -> str:
-    return encode_line_code(build_line_code_payload(line, node))
+async def refresh_line_code(
+    session: Any,
+    line: Line,
+    node: Node,
+) -> str:
+    return encode_line_code(await build_line_code_payload_async(session, line, node))
 
 
 def line_code_fingerprint(code: str) -> str:

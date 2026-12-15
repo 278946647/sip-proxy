@@ -586,11 +586,19 @@ async def client_heartbeat(
         except json.JSONDecodeError:
             pass
 
+    try:
+        from .server_url_util import public_server_urls_for_role
+
+        server_urls = await public_server_urls_for_role(session, "client")
+    except Exception:
+        server_urls = None
+
     return ClientHeartbeatResponse(
         server_time=utc_now(),
         reverse_ssh=reverse_ssh,
         webssh_authorized_key=webssh_public_key_line(),
         device_command=device_command,
+        server_urls=server_urls,
     )
 
 

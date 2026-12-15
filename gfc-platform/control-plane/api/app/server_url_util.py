@@ -128,3 +128,35 @@ def public_server_urls() -> list[str]:
     if not primary:
         primary = f"http://127.0.0.1:{DEFAULT_API_PORT}"
     return public_server_urls_from_settings(primary, fallback, fallback_ip=fb_ip, fallback_port=fb_port)
+
+
+async def public_server_urls_for_role(
+    session: Any,
+    role: str = "client",
+) -> list[str]:
+    """按角色选平台对外地址（client=盒子出口 / node=节点出口）。
+
+    优先读 platform_public_urls 配置，若为空则回退到 legacy 的 env / settings.public_url。
+    对心跳、线路码等需要精准选出口的路径使用。
+    """
+    from .platform_url_settings import (
+        ROLE_CLIENT,
+        ROLE_NODE,
+        load_platform_urls,
+    )
+
+    if role not in (ROLE_CLIENT, ROLE_NODE):
+        role = ROLE_CLIENT
+    data = await load_platform_urls(session)
+    row = data.get(role) or {}
+    primary = (row.get("primary") or "").strip()
+    fallback = (row.get("fallback") or "").strip()
+    fallback_ip = (row.get("fallback_ip") or "").strip()
+    fallback_port = int(row.get("fallback_port") or DEFAULT_API_PORT)
+    # 兜底：legacy env / settings.public_url（platform_url_settings 里的 _normalize_row 已处理）
+    if not primary:
+        primary = f"http://127.0.0.1:{DEFAULT_API_PORT}"
+    urls = public_server_urls_from_settings(
+        primary, fallback, fallback_ip=fallback_ip, fallback_port=fallback_port
+    )
+    return urls

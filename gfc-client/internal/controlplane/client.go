@@ -116,6 +116,8 @@ type HeartbeatResult struct {
 	ReverseSSH          map[string]any `json:"reverse_ssh"`
 	WebSSHAuthorizedKey string         `json:"webssh_authorized_key"`
 	DeviceCommand       *DeviceCommand `json:"device_command"`
+	// 平台对外地址下发：与本地 env 不同时，agent 自动覆盖 gfc.env 并切换出口
+	ServerURLs []string `json:"server_urls"`
 }
 
 type DeviceCommand struct {

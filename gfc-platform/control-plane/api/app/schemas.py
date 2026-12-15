@@ -112,6 +112,8 @@ class VpnStaticKeyIssueIn(BaseModel):
 class HeartbeatResponse(BaseModel):
     ok: bool = True
     server_time: dt.datetime
+    # 平台当前对外地址（节点角色），用于节点心跳后自动更新 gfc.env 的 SERVER_URL
+    server_urls: list[str] | None = None
 
 
 class SocksProfileIn(BaseModel):
@@ -695,6 +697,8 @@ class ClientHeartbeatResponse(BaseModel):
     reverse_ssh: ReverseSSHCommandOut | None = None
     webssh_authorized_key: str | None = None
     device_command: DeviceCommandOut | None = None
+    # 平台当前对外地址（客户端角色），用于盒子心跳后自动更新 gfc.env 的 SERVER_URL
+    server_urls: list[str] | None = None
 
 
 class ClientConfigAckIn(BaseModel):
