@@ -265,16 +265,25 @@ async def check_egress_health(
 
 async def probe_all_socks(session: AsyncSession) -> None:
     rows = (await session.execute(select(SocksProfile))).scalars().all()
-    for sp in rows:
-        res = await asyncio.to_thread(
-            probe_socks,
-            sp.host,
-            sp.port,
-            sp.username,
-            sp.password,
-            probe_url=settings.socks_probe_url,
-            timeout_seconds=settings.socks_probe_timeout_seconds,
+    if not rows:
+        return
+    # 并发探测：串行时每条不可达的代理都要等满 timeout（默认 12s），
+    # 一轮能拖到分钟级，把整个监控周期顶长。
+    results = await asyncio.gather(
+        *(
+            asyncio.to_thread(
+                probe_socks,
+                sp.host,
+                sp.port,
+                sp.username,
+                sp.password,
+                probe_url=settings.socks_probe_url,
+                timeout_seconds=settings.socks_probe_timeout_seconds,
+            )
+            for sp in rows
         )
+    )
+    for sp, res in zip(rows, results):
         prev = sp.is_healthy
         sp.is_healthy = res.ok
         sp.last_probe_at = utc_now()
