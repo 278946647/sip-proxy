@@ -96,7 +96,7 @@ sudo bash deploy/control/install-docker.sh --config deploy/control/install.env -
 ### 3.2 验证
 
 ```bash
-cd /opt/gfc
+cd /opt/sip-proxy/gfc-platform   # 克隆目录下的 gfc-platform（不是 /opt/gfc）
 curl -fsS http://127.0.0.1:8181/healthz
 docker-compose ps
 docker-compose logs api 2>&1 | grep "GFC] Security"   # 首次安装可见自动生成的密钥提示
@@ -181,12 +181,31 @@ systemctl status gfc-node-agent gfc-sing-box --no-pager
 
 ## 6. 已运行系统 — 控制平台升级
 
-> **前提**：服务器在 `main` 分支；数据库卷 `gfc-data` 会保留，无需重装。
+> **前提**：新代码已合进远端 `main`；数据库卷 `gfc-data` 会保留，无需重装。
+> 部署目录是**克隆目录下的 `gfc-platform`**（本文档用 `/opt/sip-proxy/gfc-platform`），不是 `/opt/gfc`
+> （那是构建机目录）。
+
+### 6.0 先同步代码（脚本只认 `main`）
+
+```bash
+cd /opt/sip-proxy/gfc-platform
+
+# .git 属 root，git 操作需 sudo
+sudo git fetch origin --prune
+sudo git status --porcelain                # 有未提交改动先处理，否则切换会失败
+sudo git stash push -u -m "pre-upgrade"    # 需要时执行
+sudo git checkout -B main origin/main
+sudo git log --oneline -1                  # 记下 SHA，升级后对照
+```
+
+> `upgrade-control.sh` 内部只 `fetch` 并切到 `origin/main`。
+> **代码若只在特性分支、没合进 `main`，重建出来的仍是旧版**（构建全绿、页面不变）。
+> 先在开发机：`git push origin <分支>` → `git checkout main && git merge --ff-only <分支> && git push origin main`。
 
 ### 6.1 全量升级（API + Web）
 
 ```bash
-cd /opt/gfc
+cd /opt/sip-proxy/gfc-platform
 sudo bash deploy/control/upgrade-control.sh
 ```
 
@@ -195,11 +214,15 @@ sudo bash deploy/control/upgrade-control.sh
 ### 6.2 仅升级 Web 前端
 
 ```bash
-cd /opt/gfc
+cd /opt/sip-proxy/gfc-platform
+sudo git fetch origin && sudo git checkout -B main origin/main   # 先同步代码
 sudo bash deploy/control/redeploy-web.sh
 ```
 
 适用于只改 UI、不动 API 的场景；不触碰数据库。
+
+验证生效：`sudo git log --oneline -1` 与同步时的 SHA 一致，且登录页页脚版本号已更新
+（`Ctrl+Shift+R` 强刷）。
 
 ### 6.3 日常 Compose 命令（统一用 gfc-compose）
 

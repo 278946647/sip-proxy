@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """转发节点一键修复（不依赖 bash，避免 Windows CRLF 破坏脚本）。
 
-在转发节点上执行:
-  sudo python3 /var/socks/deploy/node/repair_forward_node.py
+在转发节点上执行（仓库根目录任意，脚本按自身位置定位仓库）:
+  sudo python3 <仓库根>/gfc-platform/deploy/node/repair_forward_node.py
+
+仓库不标准时可显式指定：
+  sudo REPO_ROOT=/var/socks-src/gfc-platform python3 deploy/node/repair_forward_node.py
 
 若本文件报 SyntaxError，可直接执行:
-  sudo python3 /var/socks/deploy/node/_repair_impl.py
+  sudo python3 deploy/node/_repair_impl.py
 """
 from __future__ import annotations
 

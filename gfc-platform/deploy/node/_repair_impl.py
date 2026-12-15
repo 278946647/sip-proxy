@@ -19,7 +19,10 @@ if str(_DIR) not in sys.path:
 
 from crlf_util import fix_tree, patch_corrupted_python  # noqa: E402
 
-REPO = Path(os.environ.get("REPO_ROOT", "/var/socks"))
+# 仓库根默认由本文件位置推断（deploy/node/_repair_impl.py → 仓库根），
+# 不再写死 /var/socks：克隆到 /var/socks-src 等任意目录都能直接跑。
+_DEFAULT_REPO = Path(__file__).resolve().parents[2]
+REPO = Path(os.environ.get("REPO_ROOT", str(_DEFAULT_REPO)))
 GFC_ROOT = Path(os.environ.get("GFC_ROOT", "/opt/gfc-node"))
 SINGBOX_VERSION = os.environ.get("SINGBOX_VERSION", "1.13.4")
 STATE_FILE = GFC_ROOT / "node-agent/state/node_state.json"

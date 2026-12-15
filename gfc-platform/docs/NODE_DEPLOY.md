@@ -2,12 +2,12 @@
 
 ## 一键安装（推荐）
 
-在**全新 Ubuntu 20.04+** 上，将**整个仓库**拷到节点（如 `/var/socks`）。脚本会通过 `apt` 安装 Python、nftables、openvpn、rsync 等，无需事先手工装依赖。
+在**全新 Ubuntu 20.04+** 上，将**整个仓库**拷到节点（如 `/var/socks-src`）。脚本会通过 `apt` 安装 Python、nftables、openvpn、rsync 等，无需事先手工装依赖。
 
 ### 方式 A：交互式（安装时输入参数）
 
 ```bash
-cd /var/socks
+cd /var/socks-src/gfc-platform
 sudo bash deploy/node/install.sh
 ```
 
@@ -82,23 +82,54 @@ sudo SERVER_URL=http://<IP>:8181 NODE_NAME=MY-Node-01 GFC_TPROXY_IFACE=ens224 \
 ## 手工调试（前台日志）
 
 ```bash
-cd /var/socks
+cd /var/socks-src/gfc-platform
 cp deploy/node/install.env.example deploy/node/install.env   # 编辑 SERVER_URL 等
 bash deploy/node/run-manual-debug.sh
+```
+
+## 升级已装节点（不重装）
+
+**不要用 `install.sh` 升级**——它是全新安装器，非交互模式还要求 `--config` 或
+`SERVER_URL` / `CONTROL_PLANE_HOST` / `CONTROL_PLANE_IP`，直接 `--yes` 会报错。
+
+```bash
+cd /var/socks-src/gfc-platform          # 以实际克隆目录为准
+sudo git fetch origin --prune
+sudo git checkout -B main origin/main
+sudo git log --oneline -1
+
+sudo python3 deploy/node/repair_forward_node.py   # 同步 agent/依赖/sing-box 单元并重启自检
+```
+
+脚本按自身位置推断仓库根（`REPO_ROOT` 可显式覆盖），正常输出：
+
+```
+==> GFC 转发节点一键修复
+    仓库: /var/socks-src/gfc-platform
+    安装: /opt/gfc-node
+...
+==> 修复完成
+```
+
+若报 `missing .../node-agent`，说明用的是写死 `/var/socks` 的旧脚本，显式指定即可：
+
+```bash
+sudo REPO_ROOT="$(pwd)" python3 deploy/node/repair_forward_node.py
 ```
 
 ## 已安装但异常
 
 ```bash
-sudo python3 /var/socks/deploy/node/repair_forward_node.py
+cd /var/socks-src/gfc-platform
+sudo python3 deploy/node/repair_forward_node.py
 ```
 
 或：
 
 ```bash
 set -a && source /etc/gfc-node/gfc.env && set +a
-export REPO_SRC=/var/socks
-sudo -E bash /var/socks/deploy/node/repair-install.sh
+export REPO_SRC=/var/socks-src/gfc-platform
+sudo -E bash deploy/node/repair-install.sh
 ```
 
 排查激活失败：
