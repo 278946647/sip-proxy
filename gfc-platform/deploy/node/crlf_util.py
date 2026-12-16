@@ -69,13 +69,18 @@ def patch_corrupted_python(root: Path) -> int:
     """Repair .py files broken by an old CRLF pass that split pipefail string literals."""
     n = 0
     for p in root.rglob("*.py"):
+        if p.name in _SKIP_CRLF:
+            # 本模块自身也在树里：_GOOD_BLOCK 含 \" 与 \\r\\n，任何改写都会自损。
+            continue
         raw = p.read_bytes().decode("utf-8", errors="replace")
         if "if p.suffix == \".sh\":" in raw and _PIPEFAIL_MERGED not in raw:
             if 'fixed = fixed.replace("pipefail\n' not in raw:
                 continue
         if not _CORRUPT_BLOCK.search(raw):
             continue
-        new = _CORRUPT_BLOCK.sub(_GOOD_BLOCK, raw, count=1)
+        # 必须用纯函数替换：直接传 _GOOD_BLOCK 会被 re.sub 当作模板，
+        # \" 与 \\r\\n 的转义会在替换时被吃掉，把文件写成语法错误的版本。
+        new = _CORRUPT_BLOCK.sub(lambda _m: _GOOD_BLOCK, raw, count=1)
         if new == raw:
             continue
         p.write_text(new, encoding="utf-8", newline="\n")
