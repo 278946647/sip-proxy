@@ -290,4 +290,11 @@ def collect_metrics(
         dns_report = load_dns_health_report(config_dir)
         if dns_report:
             out["dns"] = dns_report
+
+    # 出口探针（非阻塞：后台线程周期探测，这里只读最近结果）
+    from .egress_probe import latest_egress
+
+    egress = latest_egress()
+    if egress:
+        out["egress"] = egress
     return out

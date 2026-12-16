@@ -32,6 +32,9 @@ def _migrate_sync(sync_conn: Connection) -> None:
         "awg_pool_cidr": (
             "ALTER TABLE nodes ADD COLUMN awg_pool_cidr VARCHAR(64) DEFAULT '10.66.0.0/16'"
         ),
+        "egress_ok": "ALTER TABLE nodes ADD COLUMN egress_ok BOOLEAN DEFAULT 1",
+        "egress_reason": "ALTER TABLE nodes ADD COLUMN egress_reason VARCHAR(128)",
+        "egress_checked_at": "ALTER TABLE nodes ADD COLUMN egress_checked_at DATETIME",
     }
     line_cols = {
         "tid": "ALTER TABLE lines ADD COLUMN tid VARCHAR(64)",

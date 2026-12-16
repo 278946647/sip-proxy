@@ -381,3 +381,59 @@ async def process_heartbeat_metrics(
             alert_type="control_plane_unreachable",
             message=f"Node {node.name} reports control plane unreachable from agent",
         )
+
+    egress = metrics.get("egress")
+    if isinstance(egress, dict):
+        await apply_egress_health(session, node, egress)
+
+
+async def apply_egress_health(
+    session: AsyncSession,
+    node: Node,
+    egress: dict[str, Any],
+) -> None:
+    """把 node-agent 的出口探针结果落到 nodes.egress_*，并做告警。
+
+    判定只看真实 HTTPS/HTTP 204：
+    - ok=False（境外 reset/timeout）→ 节点 degraded，平台拒绝新激活；
+    - 恢复 ok=True → 清空原因，下次激活自动放行。
+    """
+    ok = bool(egress.get("ok"))
+    reason = str(egress.get("degraded_reason") or "")
+    node.egress_ok = ok
+    node.egress_reason = (None if ok else reason[:128]) or None
+    node.egress_checked_at = utc_now()
+    session.add(node)
+
+    if ok:
+        return
+
+    overseas = egress.get("overseas") if isinstance(egress.get("overseas"), dict) else {}
+    cn = egress.get("cn") if isinstance(egress.get("cn"), dict) else {}
+    parts: list[str] = []
+    for name, item in (("境外", overseas), ("国内", cn)):
+        if not isinstance(item, dict) or item.get("ok"):
+            continue
+        kind = str(item.get("error_kind") or "failed")
+        ms = item.get("ms")
+        url = str(item.get("url") or "")
+        parts.append(f"{name} {kind}（{ms}ms, {url}）")
+    detail = "；".join(parts) or reason or "unknown"
+    msg = (
+        f"Node {node.name}(#{node.id}) 出口不可用[{reason}]：{detail}；"
+        "该节点上的线路会表现为可解析但请求被重置，已暂停新设备激活"
+    )
+    created = await emit_alert(
+        session,
+        node_id=node.id,
+        level="critical",
+        alert_type="node_egress_blocked",
+        message=msg,
+    )
+    if created:
+        notify_alert(
+            subject=f"[GFC] Node egress blocked on {node.name}",
+            body=msg,
+            level="critical",
+            alert_type="node_egress_blocked",
+        )

@@ -41,6 +41,13 @@ class Node(Base):
     connect_mode: Mapped[str] = mapped_column(String(32), default="ethernet")
     vpn_config_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_metrics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 节点出口探针（node-agent 上报）：overseas/cn 真实 HTTPS 可达性。
+    # egress_ok=False 时平台拒绝在该节点上新激活设备，避免把被阻断的线路发给客户。
+    egress_ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    egress_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    egress_checked_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     agent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     static_routes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     reality_config_json: Mapped[str | None] = mapped_column(Text, nullable=True)

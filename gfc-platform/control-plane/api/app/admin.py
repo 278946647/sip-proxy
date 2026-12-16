@@ -541,6 +541,13 @@ async def list_nodes(session: AsyncSession = Depends(get_session)) -> list[dict[
                 "region": n.region,
                 "country": n.country or n.region,
                 "publicIp": n.public_ip,
+                "egressOk": n.egress_ok,
+                "egressReason": n.egress_reason,
+                "egressCheckedAt": (
+                    ensure_utc(n.egress_checked_at).isoformat()
+                    if n.egress_checked_at
+                    else None
+                ),
                 "isActive": n.is_active,
                 "online": online,
                 "heartbeatSeen": heartbeat_seen,
@@ -3850,6 +3857,7 @@ async def get_line_code(
 async def refresh_line_code_endpoint(
     line_id: int,
     rotate_uuid: bool = Query(False, description="生成新 UUID 并使旧线码失效"),
+    force: bool = Query(False, description="节点出口异常时仍强制刷新"),
     session: AsyncSession = Depends(get_session),
     operator: PlatformUser = Depends(get_current_user),
 ) -> dict[str, str]:
@@ -3861,10 +3869,17 @@ async def refresh_line_code_endpoint(
         raise HTTPException(404, "line not found")
     if (line.line_type or "client") != "client":
         raise HTTPException(400, "not a client line")
+    if not force and getattr(line.node, "egress_ok", True) is False:
+        raise HTTPException(
+            409,
+            f"node egress unavailable ({line.node.egress_reason or 'probe failed'}); "
+            "move this line to a healthy node, or pass force=true to override",
+        )
     if rotate_uuid or not line.client_uuid:
         line.client_uuid = str(uuid.uuid4())
     code = await _sync_line_code(session, line, line.node, commit=False)
-    await _log_op(session, operator.username, "refresh_line_code", line.tid)
+    detail = "forced with degraded egress" if force and not getattr(line.node, "egress_ok", True) else None
+    await _log_op(session, operator.username, "refresh_line_code", line.tid, detail=detail)
     await session.commit()
     return _line_code_response(line, code)
 

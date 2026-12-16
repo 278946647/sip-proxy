@@ -138,6 +138,10 @@ type NodeRow = {
   name: string;
   region: string;
   publicIp: string | null;
+  // 出口探针：false 表示节点境外出口被阻断（可解析但请求被重置），平台会拦截新激活
+  egressOk: boolean;
+  egressReason: string | null;
+  egressCheckedAt: string | null;
   online: boolean;
   heartbeatSeen: boolean;
   connectMode: string;
@@ -339,6 +343,9 @@ export function NodesPage() {
         name: r.name as string,
         region: r.region as string,
         publicIp: (r.publicIp as string) || null,
+        egressOk: r.egressOk !== false,
+        egressReason: (r.egressReason as string) || null,
+        egressCheckedAt: (r.egressCheckedAt as string) || null,
         online: r.online as boolean,
         heartbeatSeen: r.heartbeatSeen === true,
         createdAt: (r.createdAt as string) || null,
@@ -519,6 +526,21 @@ export function NodesPage() {
               ),
             },
             { title: "公网 IP", dataIndex: "publicIp", render: (v) => v || "-" },
+            {
+              title: "出口",
+              render: (_, r) =>
+                r.egressOk ? (
+                  <Tag color="green">正常</Tag>
+                ) : (
+                  <Tooltip
+                    title={`${r.egressReason || "探针失败"}${
+                      r.egressCheckedAt ? ` · ${new Date(r.egressCheckedAt).toLocaleString()}` : ""
+                    }；该节点会拦截新设备激活`}
+                  >
+                    <Tag color="red">被阻断</Tag>
+                  </Tooltip>
+                ),
+            },
             {
               title: "端口",
               render: (_, r) => (

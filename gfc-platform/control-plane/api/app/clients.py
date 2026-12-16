@@ -189,6 +189,16 @@ async def activate_client(
     if line.client_uuid and payload.get("uuid") and line.client_uuid != payload.get("uuid"):
         raise HTTPException(400, "line code uuid mismatch")
 
+    # 节点出口被阻断时拒绝激活：这类线路能解析但请求被 RST，
+    # 只会在客户现场表现为"上不了外网"，必须在平台侧拦住并换节点。
+    node = line.node
+    if node is not None and getattr(node, "egress_ok", True) is False:
+        reason = node.egress_reason or "egress probe failed"
+        raise HTTPException(
+            409,
+            f"node egress unavailable ({reason}); ask an admin to move this line to a healthy node",
+        )
+
     device_key = _device_key_from_mac(body.lan_mac, body.device_id)
 
     tombstone = await _active_tombstone(session, device_key)
