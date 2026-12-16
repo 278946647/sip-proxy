@@ -70,6 +70,13 @@ uci set network.wan.proto='dhcp'
 uci set network.wan.device="$wan_if"
 uci set network.wan.metric='10'
 
+# Stock wan6 still points at the old WAN port (now a LAN port), which makes
+# odhcp6c send SOLICIT out of a bridge member into nowhere. Follow the real WAN.
+if uci -q get network.wan6 >/dev/null 2>&1; then
+	uci set network.wan6.device="$wan_if"
+	uci -q delete network.wan6.ifname
+fi
+
 # Ensure br-lan device exists and only uses last NIC as port.
 if ! uci -q get network.@device[0] >/dev/null 2>&1; then
 	uci add network device >/dev/null

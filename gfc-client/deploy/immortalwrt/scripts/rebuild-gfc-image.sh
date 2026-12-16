@@ -42,6 +42,18 @@ ensure_gfc_package_index() {
   bash "$GFC_DEPLOY/scripts/ensure-gfc-package-index.sh"
 }
 
+# web/dist 不进 git，OpenWrt 打包（package/Makefile 的 Build/Prepare + install）只做
+# 拷贝、不会重建前端。打包前必须保证 dist 与 web/src 同步，否则固件会静默带上陈旧
+# 管理台（v2.2.2 就是这样丢了"静态路由状态列只读"的修复）。
+# build-web.sh 自带源码哈希判断：源码没变时秒级返回，不会每次真的 npm build。
+ensure_web_dist() {
+  local builder="${GFC_REPO}/deploy/build-web.sh"
+  [[ -f "$builder" ]] || die "missing $builder"
+  log "ensure web/dist fresh (auto build web when src changed)"
+  bash "$builder" || die "web build failed (see deploy/build-web.sh)"
+  [[ -f "${GFC_REPO}/web/dist/index.html" ]] || die "web/dist/index.html missing after build"
+}
+
 # Remove both CONFIG_PACKAGE_foo=... and "# CONFIG_PACKAGE_foo is not set" so =y wins.
 scrub_package_config_lines() {
   local file="$1" key="$2"
@@ -553,9 +565,14 @@ refresh_opkg_indexes() {
   # invocation of scripts/ipkg-make-index.sh for the target dir only.
   local tdir="$IMT_SRC/bin/targets/x86/64/packages"
   local idxscript="$IMT_SRC/scripts/ipkg-make-index.sh"
+  # ipkg-make-index.sh hashes each ipk via "$MKHASH sha256"; make normally
+  # exports MKHASH, but a direct invocation without it dies with
+  # "sha256: command not found" and leaves Packages stale — package/install then
+  # fails with "cannot find dependency kmod-…" for every freshly rebuilt kmod.
+  local mkhash="$IMT_SRC/staging_dir/host/bin/mkhash"
   if [[ -d "$tdir" && -x "$idxscript" ]]; then
     log "refresh target kmod Packages index: $tdir"
-    if ( cd "$tdir" && \
+    if ( cd "$tdir" && MKHASH="$mkhash" \
       "$idxscript" . 2>/dev/null > Packages.manifest && \
       grep -vE '^(Maintainer|LicenseFiles|Source|SourceName|Require|SourceDateEpoch)' \
         Packages.manifest > Packages && \
@@ -957,6 +974,20 @@ verify_kernel_ipk_for_install() {
   log "kernel ipk OK: $(basename "$ipk") Version=$ver"
 }
 
+# firewall depends on kmod-ipt-fullconenat, but this out-of-tree module is not
+# produced by package/kernel/linux. The ABI refresh above deletes every kmod ipk,
+# so rebuild it explicitly before opkg resolves package/install dependencies.
+ensure_fullconenat_kmod_ipk() {
+  cd "$IMT_SRC"
+  grep -q '^CONFIG_PACKAGE_kmod-ipt-fullconenat=[ym]' .config || return 0
+  log "compile kmod-ipt-fullconenat (firewall dependency)"
+  make package/network/utils/fullconenat/compile -j"$JOBS" V=s \
+    || die "fullconenat compile failed (firewall needs kmod-ipt-fullconenat)"
+  find bin/targets/x86/64/packages -maxdepth 1 -type f \
+    -name 'kmod-ipt-fullconenat_*.ipk' 2>/dev/null | grep -q . \
+    || die "kmod-ipt-fullconenat ipk not produced for package/install"
+}
+
 prepare_package_install_abi() {
   local hash kernel_ver pkgdir mixed
   cd "$IMT_SRC"
@@ -968,6 +999,7 @@ prepare_package_install_abi() {
   if [[ "${GFC_SKIP_KERNEL_REFRESH:-0}" == "1" ]]; then
     log "GFC_SKIP_KERNEL_REFRESH=1 — only verify existing kernel ipk"
     verify_kernel_ipk_for_install "$hash" "$kernel_ver"
+    ensure_fullconenat_kmod_ipk
     verify_trans_kmod_ipks "$hash" "$kernel_ver"
     verify_oem_vpn_kmod_ipks "$hash" "$kernel_ver"
     return 0
@@ -1008,6 +1040,7 @@ prepare_package_install_abi() {
   make package/kernel/linux/compile -j"$JOBS" V=s \
     || die "package/kernel/linux/compile failed"
   verify_kernel_ipk_for_install "$hash" "$kernel_ver"
+  ensure_fullconenat_kmod_ipk
   verify_trans_kmod_ipks "$hash" "$kernel_ver"
   verify_oem_vpn_kmod_ipks "$hash" "$kernel_ver"
 
@@ -1421,7 +1454,7 @@ sync_gfc_into_orig() {
     fi
   fi
   rootfs_has_gfc_opkg "$orig" || die "ORIG still missing gfc-client opkg after sync"
-  [[ -x "$orig/usr/bin/gfc-api" ]] || die "ORIG still missing gfc-api after sync"
+  rootfs_has_gfc_api "$orig" || die "ORIG still missing gfc-api after sync"
 }
 
 diagnose_missing_gfc() {
@@ -1592,6 +1625,17 @@ ipkg_extract_into_rootfs() {
   die "ipk has no data.tar.* member: $ipk"
 }
 
+# /usr/bin/gfc-api is an absolute symlink to /gfc-client/bin/gfc-api, so `-x`
+# on the rootfs copy tests the HOST path and always fails. Check the real file
+# (or the link itself) inside the rootfs.
+rootfs_has_gfc_api() {
+  local root="$1"
+  [[ -f "$root/gfc-client/bin/gfc-api" ]] && return 0
+  [[ -L "$root/usr/bin/gfc-api" ]] && return 0
+  [[ -x "$root/usr/bin/gfc-api" ]] && return 0
+  return 1
+}
+
 ensure_gfc_in_rootfs() {
   local root="$1"
   local ipk lipk
@@ -1599,12 +1643,12 @@ ensure_gfc_in_rootfs() {
   lipk="$(find_luci_ipk 2>/dev/null || true)"
 
   # Prefer native install path: if ORIG already has opkg metadata, package/install succeeded.
-  if rootfs_has_gfc_opkg "$ROOTFS_ORIG_DIR" && [[ -x "$ROOTFS_ORIG_DIR/usr/bin/gfc-api" ]]; then
+  if rootfs_has_gfc_opkg "$ROOTFS_ORIG_DIR" && rootfs_has_gfc_api "$ROOTFS_ORIG_DIR"; then
     log "ORIG already has gfc-client (native package/install) — OK for manifest"
     return 0
   fi
 
-  if rootfs_has_gfc_opkg "$root" && [[ -x "$root/usr/bin/gfc-api" ]]; then
+  if rootfs_has_gfc_opkg "$root" && rootfs_has_gfc_api "$root"; then
     log "TARGET_DIR has gfc; syncing to ORIG for Image/Manifest"
     sync_gfc_into_orig "$root" "$ROOTFS_ORIG_DIR"
     return 0
@@ -1616,7 +1660,7 @@ ensure_gfc_in_rootfs() {
   log "register gfc-client via opkg into TARGET_DIR (arch=$(detect_opkg_arch))"
   if ! opkg_install_ipk_into_rootfs "$root" "$ipk"; then
     log "opkg install failed — extract + register metadata"
-    if [[ ! -x "$root/usr/bin/gfc-api" ]]; then
+    if ! rootfs_has_gfc_api "$root"; then
       ipkg_extract_into_rootfs "$ipk" "$root"
     fi
     register_opkg_metadata_from_ipk "$ipk" "$root"
@@ -1628,7 +1672,7 @@ ensure_gfc_in_rootfs() {
       || { ipkg_extract_into_rootfs "$lipk" "$root"; register_opkg_metadata_from_ipk "$lipk" "$root"; }
   fi
 
-  [[ -x "$root/usr/bin/gfc-api" ]] || die "gfc-api still missing after rootfs inject"
+  rootfs_has_gfc_api "$root" || die "gfc-api still missing after rootfs inject"
   rootfs_has_gfc_opkg "$root" \
     || die "gfc-api present but opkg status missing on TARGET_DIR"
   sync_gfc_into_orig "$root" "$ROOTFS_ORIG_DIR"
@@ -1736,7 +1780,7 @@ verify_manifest() {
   root="$(find_rootfs_dir)"
   orig="$ROOTFS_ORIG_DIR"
   [[ -f "$manifest" ]] || die "missing $manifest"
-  log "TARGET_DIR: $(test -x "$root/usr/bin/gfc-api" && echo has gfc-api || echo NO gfc-api)"
+  log "TARGET_DIR: $(rootfs_has_gfc_api "$root" && echo has gfc-api || echo NO gfc-api)"
   log "ORIG: $(rootfs_has_gfc_opkg "$orig" && echo gfc-client registered || echo NO gfc-client opkg)"
   log "firstboot: $(test -f "$orig/etc/uci-defaults/99-gfc-firstboot" && echo present || echo MISSING)"
   if ! grep -q gfc-client "$manifest"; then
@@ -1857,8 +1901,10 @@ publish_versioned_image() {
   outdir="$IMT_SRC/bin/targets/x86/64"
   src="$(ls -1t "$outdir"/*ext4*combined*efi*.img.gz 2>/dev/null | grep -vE '/gfc-(os|build)-' | head -1 || true)"
   [[ -n "$src" && -f "$src" ]] || die "no stock combined-efi img.gz to copy"
-  pkg_ver="$(grep -E '^PKG_VERSION:=' "$GFC_DEPLOY/package/Makefile" | head -1 | cut -d= -f2-)"
-  pkg_rel="$(grep -E '^PKG_RELEASE:=' "$GFC_DEPLOY/package/Makefile" | head -1 | cut -d= -f2-)"
+  # tr -d '\r': a Windows (core.autocrlf) checkout leaves CRLF in the Makefile,
+  # which used to end up inside the artifact filename.
+  pkg_ver="$(grep -E '^PKG_VERSION:=' "$GFC_DEPLOY/package/Makefile" | head -1 | cut -d= -f2- | tr -d '\r')"
+  pkg_rel="$(grep -E '^PKG_RELEASE:=' "$GFC_DEPLOY/package/Makefile" | head -1 | cut -d= -f2- | tr -d '\r')"
   [[ -n "$pkg_ver" && -n "$pkg_rel" ]] || die "cannot read PKG_VERSION/RELEASE from Makefile"
   gitsha="$(git -C "${GFC_REPO}/.." rev-parse --short HEAD 2>/dev/null || echo nogit)"
 
@@ -1895,6 +1941,7 @@ main() {
   verify_dotconfig
   refresh_build_metadata
   prepare_gfc_env
+  ensure_web_dist
   build_packages
   force_rootfs
   build_image

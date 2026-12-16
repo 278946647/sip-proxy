@@ -319,6 +319,28 @@ purge_dnsmasq_dns_hijack() {
 	nft delete table inet dnsmasq 2>/dev/null || true
 }
 
+# AAAA 按上游能力动态过滤：没有可用 IPv6 上游时下发 AAAA 只会让客户端
+# 拿到不可达地址并卡在首包超时；有 IPv6 上游（默认路由或 WAN 上全球地址）
+# 则放行。只在取值变化时提交 UCI 并重启 dnsmasq，避免每次 start 都抖动 DNS。
+apply_aaaa_policy() {
+	command -v uci >/dev/null 2>&1 || return 0
+	uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1 || return 0
+	local want=1 cur v6up=0
+	if ip -6 route show default 2>/dev/null | grep -q '^default'; then
+		v6up=1
+	elif ip -6 addr show dev "$WAN_IFACE" 2>/dev/null | grep -q 'inet6 2[0-9a-f]'; then
+		v6up=1
+	fi
+	[ "$v6up" = "1" ] && want=0
+	cur="$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || true)"
+	[ -n "$cur" ] || cur=0
+	[ "$cur" = "$want" ] && return 0
+	uci set dhcp.@dnsmasq[0].filter_aaaa="$want" || return 0
+	uci commit dhcp 2>/dev/null || true
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	echo "aaaa filter: filter_aaaa=$want (ipv6_upstream=$v6up)"
+}
+
 stop_proxy_only() {
 	_clear_fwmark_rules
 	_clear_bypass_fib_rules
@@ -337,6 +359,7 @@ start_direct() {
 	purge_dnsmasq_dns_hijack
 	apply_wan_nat
 	apply_dns_hijack
+	apply_aaaa_policy || true
 	echo "gfc routing: direct mode (dns hijack + snat, proxy disabled)"
 }
 
@@ -2371,6 +2394,7 @@ start_rules() {
 	fi
 	apply_wan_nat || echo "WARN: apply_wan_nat failed" >&2
 	apply_dns_hijack || echo "WARN: apply_dns_hijack failed" >&2
+	apply_aaaa_policy || true
 	apply_policy_table || echo "WARN: apply_policy_table failed" >&2
 	apply_output_policy || true
 	load_cn_set || true

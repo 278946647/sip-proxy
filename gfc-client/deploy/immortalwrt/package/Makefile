@@ -1,8 +1,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gfc-client
-PKG_VERSION:=2.2.2
+# 版本号唯一来源：gfc-client/VERSION（$(CURDIR) = .../gfc-client/deploy/immortalwrt/package）。
+# 与 Go 二进制注入的 config.Version、镜像/OTA 包名保持同一来源，避免多处手改不同步。
+PKG_VERSION:=$(shell cat $(CURDIR)/../../../VERSION 2>/dev/null | tr -d '\r\n')
 PKG_RELEASE:=1
+
+ifeq ($(strip $(PKG_VERSION)),)
+$(error gfc-client: PKG_VERSION 为空，缺少 $(CURDIR)/../../../VERSION)
+endif
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 PKG_BUILD_DEPENDS:=golang/host
 GFC_CLIENT_SRC ?= $(abspath $(CURDIR)/../../..)
@@ -48,6 +54,8 @@ define Package/gfc-client/install
 	$(LN) /gfc-client/bin/gfc-bootstrap $(1)/usr/bin/gfc-bootstrap
 
 	$(CP) $(PKG_BUILD_DIR)/deploy $(1)/gfc-client/app/
+	# 版本文件：升级后 /gfc-client/app/VERSION 可与 ipk 版本对齐，运维/OTA 校验都依赖它。
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/VERSION $(1)/gfc-client/app/VERSION
 	if [ -d "$(PKG_BUILD_DIR)/share" ]; then $(CP) $(PKG_BUILD_DIR)/share $(1)/gfc-client/app/; fi
 	# Built SPA (80 客户看板/刷码 + 8080 管理台). $GFC_ROOT/web is the WebRoot the
 	# API serves, so without this the console answers "please use LuCI".

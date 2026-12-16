@@ -10,7 +10,7 @@ for _p in "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" \
 	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
 	if [ -f "$_p" ]; then . "$_p"; break; fi
 done
-[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
+command -v gfc_migrate_volatile_lib >/dev/null 2>&1 && gfc_migrate_volatile_lib 2>/dev/null || true
 GFC_WEB_PORT="${GFC_CLIENT_WEB_PORT:-8080}"
 GFC_MOSDNS_PORT="${GFC_MOSDNS_PORT:-1053}"
 GFC_MOSDNS_USER="${GFC_MOSDNS_USER:-mosdns}"

@@ -5,6 +5,10 @@ set -eu
 GFC_LOG_DIR="${GFC_LOG_DIR:-/gfc-client/log}"
 GFC_UNBOUND_USER="${GFC_UNBOUND_USER:-unbound}"
 
+# /gfc-client/log points into tmpfs, which is empty again after every reboot.
+# This service starts before gfc-api, so create the target before mkdir follows
+# the symlink (mkdir -p on the dangling link itself fails under set -e).
+mkdir -p /tmp/gfc-log
 mkdir -p /etc/unbound/conf.d /etc/unbound/local.d /var/lib/unbound /var/lib/unbound/etc/unbound "$GFC_LOG_DIR"
 
 _ensure_snippet() {

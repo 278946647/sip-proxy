@@ -3,7 +3,10 @@
 set -eu
 
 WWW_GFC="/www/gfc"
-SRC_ROOT="${GFC_ROOT:-/usr/lib/gfc-client}/deploy/immortalwrt/www"
+# Canonical tree first; the legacy compat symlink is only a fallback (it is a
+# self-referencing link on images firstbooted by an older release).
+SRC_ROOT="${GFC_ROOT:-/gfc-client/app}/deploy/immortalwrt/www"
+[ -d "$SRC_ROOT" ] || SRC_ROOT="/usr/lib/gfc-client/deploy/immortalwrt/www"
 
 if [ -d "$SRC_ROOT" ]; then
 	mkdir -p /www/cgi-bin /www/gfc

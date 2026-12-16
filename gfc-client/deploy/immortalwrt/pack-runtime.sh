@@ -4,6 +4,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="${OUT:-$ROOT/dist}"
+# 版本号唯一来源：gfc-client/VERSION（package/Makefile 与 Go 二进制中的 config.Version
+# 都由它派生）。取不到时才退回 git short SHA，避免出现"包里是 A 版本、上报是 B 版本"。
+VERSION="${VERSION:-$(tr -d '\r\n' <"$ROOT/VERSION" 2>/dev/null || true)}"
 VERSION="${VERSION:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)}"
 GOOS="${GOOS:-linux}"
 GOARCH="${GOARCH:-amd64}"
@@ -46,7 +49,12 @@ install -m 755 "$ROOT/bin/gfc-agent" "$STAGE/bin/gfc-agent"
 install -m 755 "$ROOT/bin/gfc-bootstrap" "$STAGE/bin/gfc-bootstrap"
 cp -a "$ROOT/deploy" "$STAGE/gfc-client/app/"
 cp -a "$ROOT/share" "$STAGE/gfc-client/app/"
-# Admin console (Vue SPA). Built on the dev host via deploy/build-web.sh.
+# Admin console (Vue SPA). build-web.sh 自带源码哈希判断：源码没变时直接跳过，
+# 有变更才真正 npm build，保证 OTA 包里不会混进陈旧前端。
+if [[ "${SKIP_WEB:-0}" != "1" && -f "$ROOT/deploy/build-web.sh" ]]; then
+  echo "==> ensure web/dist fresh"
+  bash "$ROOT/deploy/build-web.sh"
+fi
 if [[ -d "$ROOT/web/dist" ]]; then
   cp -a "$ROOT/web/dist" "$STAGE/gfc-client/app/web"
 else

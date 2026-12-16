@@ -10,8 +10,8 @@ for _p in "$GFC_ROOT/deploy/immortalwrt/lib-gfc-paths.sh" \
 	/usr/lib/gfc-client/deploy/immortalwrt/lib-gfc-paths.sh; do
 	if [ -f "$_p" ]; then . "$_p"; break; fi
 done
-[ "$(type gfc_migrate_layout 2>/dev/null)" = function ] && gfc_migrate_layout 2>/dev/null || true
-[ "$(type gfc_resolve_lib 2>/dev/null)" = function ] && gfc_resolve_lib 2>/dev/null || true
+command -v gfc_migrate_layout >/dev/null 2>&1 && gfc_migrate_layout 2>/dev/null || true
+command -v gfc_resolve_lib >/dev/null 2>&1 && gfc_resolve_lib 2>/dev/null || true
 export GFC_LIB="${GFC_LIB:-/gfc-client/data/lib}"
 export GFC_LOG_DIR="${GFC_LOG_DIR:-/gfc-client/log}"
 

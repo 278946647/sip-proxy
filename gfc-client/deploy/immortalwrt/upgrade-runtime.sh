@@ -177,8 +177,8 @@ fi
 # All file descriptors into /etc/gfc-client are now closed; overlayfs allows
 # mv of the real dir → compat symlinks can be created cleanly.
 step "migrate layout to /gfc-client + compat symlinks"
-[ "$(type gfc_migrate_layout 2>/dev/null)" = function ] && gfc_migrate_layout 2>/dev/null || true
-[ "$(type gfc_migrate_volatile_lib 2>/dev/null)" = function ] && gfc_migrate_volatile_lib 2>/dev/null || true
+command -v gfc_migrate_layout >/dev/null 2>&1 && gfc_migrate_layout 2>/dev/null || true
+command -v gfc_migrate_volatile_lib >/dev/null 2>&1 && gfc_migrate_volatile_lib 2>/dev/null || true
 
 step "install binaries"
 for bin in gfc-api gfc-agent gfc-bootstrap; do
@@ -205,7 +205,17 @@ ensure_group "$GFC_SINGBOX_USER" "$GFC_SINGBOX_UID"
 ensure_user "$GFC_SINGBOX_USER" "$GFC_SINGBOX_UID" "$GFC_SINGBOX_USER"
 env_set GFC_ROUTING_SCHEME "${GFC_ROUTING_SCHEME:-kernel-split}"
 env_set GFC_LIB "$GFC_LIB"
-env_set GFC_WEB_MODE "${GFC_WEB_MODE:-admin}"
+# Keep operator customizations (both = :80 flash/customer board + :8080 admin);
+# otherwise force admin so an OTA always lands on a working console.
+if [ -n "${GFC_WEB_MODE:-}" ]; then
+	env_set GFC_WEB_MODE "$GFC_WEB_MODE"
+else
+	cur_web_mode="$(sed -n 's/^GFC_WEB_MODE=//p' "$GFC_ETC/gfc.env" 2>/dev/null | tail -n1)"
+	case "$cur_web_mode" in
+		both|flash) ;;
+		*) env_set GFC_WEB_MODE admin ;;
+	esac
+fi
 env_set GFC_ENABLE_OUTPUT_POLICY 1
 env_set GFC_POLICY_MARK "${GFC_POLICY_MARK:-0x2023}"
 env_set GFC_POLICY_TABLE "${GFC_POLICY_TABLE:-2022}"

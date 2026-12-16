@@ -27,6 +27,19 @@ gfc_is_openwrt() {
 	return 1
 }
 
+# Force the canonical /gfc-client layout on OpenWrt. Legacy callers (older
+# uci-defaults scripts, gfc.env written by an older firstboot) may still export
+# GFC_ROOT=/usr/lib/gfc-client; honouring that value makes
+# gfc_ensure_symlink /usr/lib/gfc-client "$GFC_ROOT" create a link that points
+# at itself, which hides deploy/ and share/ from every later script.
+gfc_canonicalize() {
+	gfc_is_openwrt || return 0
+	GFC_ROOT=/gfc-client/app
+	GFC_DATA=/gfc-client/data
+	GFC_ETC="$GFC_DATA"
+	GFC_LIB_OPENWRT="$GFC_DATA/lib"
+}
+
 gfc_is_legacy_volatile_lib() {
 	case "${1:-}" in
 		""|"$GFC_LIB_VOLATILE"|/tmp/lib/gfc-client|/etc/gfc-client/lib) return 0 ;;
@@ -48,6 +61,16 @@ gfc_resolve_lib() {
 # timestamped backup first (never delete data outright).
 gfc_ensure_symlink() {
 	local link="$1" target="$2"
+	[ -n "$link" ] && [ -n "$target" ] || return 1
+	# A self-referencing symlink (link -> link) makes the whole subtree
+	# unreachable, so never create one — and drop a broken one left behind by an
+	# older firstboot instead of leaving it in place.
+	if [ "$link" = "$target" ]; then
+		if [ -L "$link" ] && [ ! -e "$link" ]; then
+			rm -f "$link" 2>/dev/null || true
+		fi
+		return 0
+	fi
 	if [ -L "$link" ] && [ "$(readlink "$link" 2>/dev/null)" = "$target" ]; then
 		return 0
 	fi
@@ -99,6 +122,7 @@ gfc_copy_dir_if_empty() {
 # One-time migration from legacy /etc/gfc-client + /usr/lib/gfc-client to /gfc-client.
 # Idempotent: once the compat symlinks are correct this is a no-op.
 gfc_migrate_layout() {
+	gfc_canonicalize
 	mkdir -p "$GFC_ROOT" "$GFC_DATA" \
 		"$GFC_DATA/lib/state" "$GFC_DATA/lib/rules" \
 		"$GFC_DATA/lib/dns-lists" "$GFC_DATA/lib/backups" 2>/dev/null || true
@@ -132,6 +156,9 @@ gfc_rewrite_env_lib() {
 	local envf="${GFC_ENV_FILE:-${GFC_ETC}/gfc.env}"
 	[ -f "$envf" ] || return 0
 	gfc_is_openwrt || return 0
+	# Rewrite against the canonical tree even when the caller still holds a
+	# legacy default — a stale gfc.env pins every later service to bad paths.
+	gfc_canonicalize
 	sed -i "s|^GFC_ROOT=.*|GFC_ROOT=$GFC_ROOT|" "$envf" 2>/dev/null || true
 	sed -i "s|^GFC_ETC=.*|GFC_ETC=$GFC_ETC|" "$envf" 2>/dev/null || true
 	if grep -q '^GFC_LIB=\(/var/lib/gfc-client\|/etc/gfc-client/lib\)' "$envf" 2>/dev/null; then
