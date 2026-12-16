@@ -29,6 +29,38 @@ Patch | Minor | Major | Dataplane-Arch
 
 ---
 
+## [2.2.4] - 2026-12-16
+
+### 级别
+Patch
+
+### 组件钉扎
+- control_plane_api: 0.1.0
+- node_agent: 0.4.2
+- gfc_client: 2.2.4-r1
+
+### 变更
+- **退库/解绑清场：** 软恢复与心跳 401（硬退库）现在先 `gfc-routing stop`（awg0 down、删 TUN/nft/策略路由/限速）→ 再写 idle sing-box（socks/vless 出站消失）→ 覆盖 bundle 为直连并重跑（保留 DNS 劫持与 SNAT）→ 最后才回 ACK；无 token 启动且残留代理 bundle 时同样清场而不是重放，退库后重启不会再起隧道
+- **平台门禁：** 软恢复不再在点击瞬间置 `code_cleared`，只由盒子 ACK 写入；未 ACK 时硬退库返回 400，离线设备需显式 `force=true`（前端弹强制退库确认）
+- **端口角色：** 首启脚本不再因 `set -e` + `uci delete` 删缺失选项（stock `wan6` 无 `ifname`）而中断；所有可选删除容错，失败显式 exit 3；新增 `init.d/gfc-netports` 每次开机自检“WAN 口是否为某个 bridge 成员”，是则重跑端口角色并 reload（自愈已刷坏端口角色的盒子）
+- **静态路由 500：** 后端保存失败写 syslog（`network routes apply failed`），前端优先展示后端 `error.message`，不再只有裸 `AxiosError`
+- **节点出口探针（node_agent 0.4.2）：** 后台周期探测境外 HTTPS 204 与国内 HTTP 204，随心跳上报 `metrics.egress`；平台落库 `nodes.egress_ok/egress_reason/egress_checked_at`，异常发 `node_egress_blocked` 告警
+- **degraded 拦截：** `egress_ok=false` 的节点上 `/activate` 返回 409、刷新线码接口需 `force=true`；节点列表新增「出口」列
+
+### 升级
+- 同 Major 直升：是（`2.2.x` → `2.2.4`）
+- 跨 Major：仍须 `v1.1.9` 桥接 + 固件/人工（见 `docs/releases/notes/v2.0.0.md`）
+- OTA 基线：1.1.0；本版含固件变更，OEM 镜像 rebuild 后 manifest `2.2.4-r1`
+
+### 验收探针
+- `/gfc-client/app/VERSION` == `2.2.4`；`gfc-client` 包版本 `2.2.4-r1`
+- 软恢复/硬退库后：`awg show` 无 awg0、`ip route show table 2022` 无默认路由、sing-box 仅 direct、`nft list tables` 无 gfc 表
+- 首启：`uci get network.@device[0].ports` 仅含最后一块物理网卡；`network.wan.device` 不在任何 `ports` 中
+- `curl -X POST /api/v1/network/routes` 失败时响应体与 syslog 都有具体原因
+- 节点心跳 `metrics.egress` 存在；出口被阻断时平台 `egress_ok=false` 且激活返回 409
+
+---
+
 ## [2.2.3] - 2026-12-16
 
 ### 级别

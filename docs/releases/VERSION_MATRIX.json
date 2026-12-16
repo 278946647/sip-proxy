@@ -8,15 +8,53 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.3",
+    "current": "2.2.4",
     "major": 2,
     "ota_baseline": "1.1.0",
     "ota_baseline_notes": "Boxes without Runtime OTA must bootstrap via install.sh / OEM image, then use platform OTA. Cross-major 1.x→2.0.0 is firmware/manual (not Runtime OTA Patch)."
   },
   "releases": [
     {
-      "version": "2.2.3",
+      "version": "2.2.4",
       "status": "current",
+      "git_tag": "v2.2.4",
+      "released": "2026-12-16",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.2.4-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.4",
+        "软恢复/硬退库后 awg0 down、table 2022 无默认路由、sing-box 仅 direct",
+        "首启 br-lan ports 只含最后一块物理网卡，WAN 不在任何 bridge ports 中",
+        "静态路由 500 时页面展示后端 message，syslog 有 network routes apply failed",
+        "node-agent metrics.egress 上报，出口被阻断节点 egress_ok=false 且激活返回 409",
+        "git rev-parse v2.2.4"
+      ],
+      "notes": "Patch: 退库/解绑清场（先停隧道切直连再 ACK，心跳 401 与无 token 启动同样清场）；首启端口角色脚本不再因 uci delete 缺失选项中断，并新增 gfc-netports 开机自愈；静态路由保存失败透出后端原因；平台新增节点出口探针与 degraded 拦截（node_agent 0.4.2）。"
+    },
+    {
+      "version": "2.2.3",
+      "status": "supported",
       "git_tag": "v2.2.3",
       "released": "2026-12-16",
       "components": {

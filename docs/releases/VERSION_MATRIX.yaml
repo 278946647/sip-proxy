@@ -4,12 +4,17 @@
 # 已发布行之 components / floors 钉扎禁止改写；纠错发新 Patch。
 
 policy.upgrade: same_major_only
-product.current: 2.2.3
+product.current: 2.2.4
 product.major: 2
 product.ota_baseline: 1.1.0
 
 releases:
-  - 2.2.3 (current, tag v2.2.3)
+  - 2.2.4 (current, tag v2.2.4)
+      gfc_client: 2.2.4-r1
+      node_agent: 0.4.2
+      notes: Patch — teardown on unbind/retire (stop tunnel, switch direct, then ack); port-role script no longer aborts on missing uci option + boot-time self-heal; static-route 500 surfaces backend message; platform node egress probe + degraded gating
+
+  - 2.2.3 (supported, tag v2.2.3)
       gfc_client: 2.2.3-r1
       notes: Patch — smoke-test fixes: WAN runtime addr, bridge WAN role, wan6 port, conditional AAAA, overview 6s SSE block, SQLite busy_timeout, default CST-8 timezone, public WAN IP on dashboard, routing retry
 

@@ -1142,6 +1142,8 @@ func (s *Server) putRoutes(c *gin.Context) {
 	}
 	result, err := s.network.ApplyRoutes(body)
 	if err != nil {
+		// 前端只显示 message，这里同步落一条日志，便于现场定位是哪条路由/设备导致 500
+		log.Printf("network routes apply failed: %v", err)
 		s.fail(c, 500, err.Error())
 		return
 	}

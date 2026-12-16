@@ -92,7 +92,8 @@ async function load() {
       selected.value = null
     }
   } catch (err) {
-    error.value = String(err)
+    // 后端 500 会带 error.message（如"device awg0 not found"），优先展示它而不是裸 AxiosError
+    error.value = (err as any)?.response?.data?.error?.message || String(err)
   } finally {
     loading.value = false
   }
