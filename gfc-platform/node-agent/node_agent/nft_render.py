@@ -46,12 +46,21 @@ def render_forward_nft(
                 f'    iifname "{awg_iface}" meta l4proto udp meta mark set {TPROXY_MARK} '
                 f"tproxy ip to :{tproxy_port} accept\n"
             )
+    ingress = [tproxy_iface]
+    if awg_iface and awg_iface != tproxy_iface:
+        ingress.append(awg_iface)
+    ingress_set = ", ".join(f'"{name}"' for name in ingress)
     return f"""#!/usr/sbin/nft -f
 # GFC forward node — see docs/NFT_ARCHITECTURE.md
 table inet gfc {{{bypass_block}
   chain prerouting {{
     type filter hook prerouting priority mangle; policy accept;
     meta mark {TPROXY_MARK} return
+    # Loop guard: only tunnel ingress may reach the tproxy port. A plain
+    # (non-TPROXY) connection carries no original destination, so sing-box
+    # dials its own listener and self-loops (8k TIME-WAIT, CPU 200%).
+    iifname != {{ {ingress_set} }} tcp dport {tproxy_port} counter drop
+    iifname != {{ {ingress_set} }} udp dport {tproxy_port} counter drop
     ip daddr {{ {RFC1918} }} return
     # Loop guard (ingress): any client reaching the node's own IP on the tproxy
     # port would be re-injected into sing-box and loop. Drop + count instead.
