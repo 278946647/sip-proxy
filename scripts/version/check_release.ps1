@@ -19,6 +19,10 @@ function Get-GfcClient {
   $t = Get-Content -Raw -Encoding UTF8 $Makefile
   if ($t -notmatch '(?m)^PKG_VERSION:=(.+)$') { throw "PKG_VERSION missing" }
   $ver = $Matches[1].Trim()
+  # PKG_VERSION 由 gfc-client/VERSION 派生（$(shell cat ...)），需解析成实际版本号
+  if ($ver -like '*$(shell*') {
+    $ver = (Get-Content -Raw -Encoding UTF8 (Join-Path $Root "gfc-client/VERSION")).Trim()
+  }
   if ($t -notmatch '(?m)^PKG_RELEASE:=(.+)$') { throw "PKG_RELEASE missing" }
   $rel = $Matches[1].Trim()
   return "$ver-r$rel"

@@ -2,7 +2,7 @@
 
 > **状态 / 卡点 / 踩坑：** [`FIRMWARE-BUILD-HANDOFF.md`](FIRMWARE-BUILD-HANDOFF.md)  
 > **Cursor 规则：** [`.cursor/rules/gfc-firmware-build.mdc`](../../../.cursor/rules/gfc-firmware-build.mdc)  
-> **包版本（源码）：** `gfc-client` 以 `package/Makefile` 的 `PKG_VERSION`-`rPKG_RELEASE` 与构建机 manifest 为准（当前 **2.1.0-r1**；**试编不升号**）  
+> **包版本（源码）：** `gfc-client` 以 `package/Makefile` 的 `PKG_VERSION`-`rPKG_RELEASE` 与构建机 manifest 为准（`PKG_VERSION` 由 `gfc-client/VERSION` 派生，当前 **2.2.3-r1**；**试编不升号**）  
 > **最后更新：** 2026-12-10（加入 `kmod-gre`；OEM 强制 `kmod-veth`；预装 WireGuard / OpenVPN 用户态，非当前数据面）
 
 本手册面向**构建机操作人员**：按目录、命令、模块、验收步骤操作即可产出可刷盘镜像。

@@ -1905,6 +1905,11 @@ publish_versioned_image() {
   # which used to end up inside the artifact filename.
   pkg_ver="$(grep -E '^PKG_VERSION:=' "$GFC_DEPLOY/package/Makefile" | head -1 | cut -d= -f2- | tr -d '\r')"
   pkg_rel="$(grep -E '^PKG_RELEASE:=' "$GFC_DEPLOY/package/Makefile" | head -1 | cut -d= -f2- | tr -d '\r')"
+  # PKG_VERSION 从 gfc-client/VERSION 派生（$(shell cat ...)），直接拼进文件名会是非法路径，
+  # 这里解析成实际版本号。
+  if [[ "$pkg_ver" == *'$(shell'* ]]; then
+    pkg_ver="$(tr -d '\r\n' <"${GFC_REPO}/VERSION")"
+  fi
   [[ -n "$pkg_ver" && -n "$pkg_rel" ]] || die "cannot read PKG_VERSION/RELEASE from Makefile"
   gitsha="$(git -C "${GFC_REPO}/.." rev-parse --short HEAD 2>/dev/null || echo nogit)"
 
