@@ -384,11 +384,13 @@ export function ClientDeviceDetailPage() {
     }
   };
 
-  const removeDevice = async () => {
+  const removeDevice = async (force = false) => {
     if (!id) return;
     try {
       const res = await apiDelete<{ ok: boolean; message?: string }>(
-        `/admin/client-devices/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}&confirm=true`
+        `/admin/client-devices/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}&confirm=true${
+          force ? "&force=true" : ""
+        }`
       );
       message.success(res.message || "已硬退库");
       nav("/client-devices");
@@ -651,6 +653,7 @@ export function ClientDeviceDetailPage() {
                   confirmHardRetire(device.name, () => removeDevice(), {
                     codeCleared: device.codeCleared,
                     lineBound: !!device.lineId,
+                    onForce: () => removeDevice(true),
                   });
                 }
               },

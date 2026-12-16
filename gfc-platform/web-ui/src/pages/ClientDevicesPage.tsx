@@ -345,10 +345,12 @@ export function ClientDevicesPage() {
     }
   }, [groups, groupFilter]);
 
-  const deleteRow = async (row: ClientDeviceListItem) => {
+  const deleteRow = async (row: ClientDeviceListItem, force = false) => {
     try {
       const res = await apiDelete<{ ok: boolean; message?: string }>(
-        `/admin/client-devices/${row.id}?operator=${localStorage.getItem("gfc_user") || "admin"}&confirm=true`
+        `/admin/client-devices/${row.id}?operator=${localStorage.getItem("gfc_user") || "admin"}&confirm=true${
+          force ? "&force=true" : ""
+        }`
       );
       message.success(res.message || "已硬退库");
       void load();
@@ -518,6 +520,7 @@ export function ClientDevicesPage() {
                 confirmHardRetire(row.name, () => deleteRow(row), {
                   codeCleared: row.codeCleared,
                   lineBound: !!row.lineId,
+                  onForce: () => deleteRow(row, true),
                 })
               }
             >

@@ -131,14 +131,31 @@ export function confirmSoftFactoryReset(
 export function confirmHardRetire(
   deviceName: string,
   onConfirm: () => Promise<void>,
-  opts?: { codeCleared?: boolean; lineBound?: boolean }
+  opts?: { codeCleared?: boolean; lineBound?: boolean; onForce?: () => Promise<void> }
 ) {
-  if (opts?.lineBound || !opts?.codeCleared) {
+  if (opts?.lineBound) {
     Modal.warning({
       title: "无法硬退库",
       content:
         "硬退库前必须先执行「软恢复出厂」（解除线路绑定并清除线路码）。硬退库后平台不再管控该设备，同 MAC 须管理员重新认领方可入库。",
       okText: "知道了",
+    });
+    return;
+  }
+  if (!opts?.codeCleared) {
+    // 盒子尚未回 ACK（离线/断电/已退网）：允许强制退库，但必须让操作员知道风险。
+    Modal.confirm({
+      title: `盒子尚未确认清场，仍要硬退库「${deviceName}」？`,
+      width: 560,
+      content:
+        "软恢复出厂命令还没被盒子确认（可能离线、断电或已退网）。\n\n" +
+        "强制退库会立即删除平台记录：盒子重新上线后会因 Token 失效自行清场" +
+        "（停 awg0 / sing-box 并切直连）；若盒子在下次心跳前仍在运行，可能短时间继续按旧线路转发。\n\n" +
+        "建议先等设备在线完成一次心跳再退库。",
+      okText: "强制退库",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: opts?.onForce ?? onConfirm,
     });
     return;
   }

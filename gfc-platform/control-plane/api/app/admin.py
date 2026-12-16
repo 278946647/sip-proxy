@@ -3637,8 +3637,8 @@ async def soft_factory_reset_client_device(
     request_id = str(uuid.uuid4())
     device.line_id = None
     device.binding_revoked_at = utc_now()
-    # Mark intent immediately; client ACK confirms code cleared on box.
-    device.code_cleared_at = utc_now()
+    # code_cleared_at 只在盒子 ACK 时由心跳置位（clients.py）；这里若立即置位，
+    # 硬退库校验就形同虚设 —— 设备记录被删后盒子再也拿不到这条命令。
     device.pending_device_command_json = json.dumps(
         {"action": "factory_reset_soft", "requestId": request_id},
         ensure_ascii=False,
@@ -3661,6 +3661,7 @@ async def delete_client_device(
     session: AsyncSession = Depends(get_session),
     operator: PlatformUser = Depends(get_current_user),
     confirm: bool = Query(False, description="Must be true to hard-retire device"),
+    force: bool = Query(False, description="Hard-retire even if the box has not acked the soft reset"),
 ) -> dict[str, str | bool]:
     """Hard retire: requires soft factory reset first; writes tombstone + port cooldown."""
     if not confirm:
@@ -3683,10 +3684,11 @@ async def delete_client_device(
             400,
             "硬退库前须先执行软恢复出厂（解除线路绑定并清除线路码）",
         )
-    if device.code_cleared_at is None:
+    if device.code_cleared_at is None and not force:
         raise HTTPException(
             400,
-            "硬退库前须先执行软恢复出厂",
+            "盒子尚未确认已清除线路码（软恢复出厂 ACK）；请等设备在线完成一次心跳，"
+            "设备已离线/退网时可加 force=true 强制退库",
         )
 
     label = device.name or device.device_key
@@ -3719,7 +3721,13 @@ async def delete_client_device(
         existing_tomb.reclaimed_at = None
         session.add(existing_tomb)
 
-    await _log_op(session, operator.username, "hard_retire_client_device", label, f"id={device_id}")
+    await _log_op(
+        session,
+        operator.username,
+        "hard_retire_client_device",
+        label,
+        f"id={device_id}" + (" forced_without_ack" if device.code_cleared_at is None else ""),
+    )
     # SQLite 默认不强制外键级联，硬退库时显式清理分组归属，避免孤儿成员。
     await session.execute(
         delete(ClientDeviceGroupMember).where(
