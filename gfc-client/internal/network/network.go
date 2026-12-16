@@ -602,9 +602,24 @@ func (m *Manager) ApplyRoutes(body map[string]any) (map[string]any, error) {
 			}
 		}
 	}
-	res, err := m.saveNetworkConfig("network-routes.json", cfg, true)
+	// P3: 保存前校验裸设备（kind=dev）存在，避免脏数据入库 + 前端假成功。
+	if err := validateRouteDevices(cfg); err != nil {
+		return nil, err
+	}
+	// P4: 仅写 JSON，不触发全量 applyOpenWrt（后者会 restart network/dnsmasq/
+	// gfc-routing，约 7s 业务瞬断）。路由变更走增量 apply。
+	res, err := m.saveNetworkConfig("network-routes.json", cfg, false)
 	if err != nil {
 		return res, err
+	}
+	var applyRes map[string]any
+	if platform.IsOpenWrt() {
+		applyRes, err = m.applyOpenWrtRoutesIncremental(cfg)
+	} else {
+		applyRes, err = m.applyNetworkScript()
+	}
+	if applyRes != nil {
+		res = mergeResult(res, applyRes)
 	}
 	// dev 路由（awg0/gfctun 等裸设备）的失败必须回传给前端。历史上这里只把失败写进
 	// messages，接口照样返回成功，页面提示"已保存"，而 `ip route` 里查不到任何条目。
@@ -613,7 +628,94 @@ func (m *Manager) ApplyRoutes(body map[string]any) (map[string]any, error) {
 			return res, fmt.Errorf("静态路由已保存，但设备路由下发失败：%s", strings.Join(failed, "；"))
 		}
 	}
-	return res, nil
+	return res, err
+}
+
+// validateRouteDevices 校验所有启用的 kind=dev 路由所指向的裸设备当前确实存在。
+// 拿不到接口表时不拦截（交由 ApplyDeviceRoutes 运行时报错），避免误伤。
+func validateRouteDevices(cfg map[string]any) error {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	exists := make(map[string]bool, len(ifaces))
+	for _, iface := range ifaces {
+		exists[iface.Name] = true
+	}
+	for _, r := range objectList(cfg["routes"]) {
+		if !strings.EqualFold(strings.TrimSpace(text(r["kind"])), "dev") {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(text(r["enabled"])), "false") {
+			continue
+		}
+		dev := strings.TrimSpace(text(r["device"]))
+		if dev == "" {
+			dev = strings.TrimSpace(text(r["interface"]))
+		}
+		if dev == "" {
+			continue
+		}
+		if !exists[dev] {
+			return fmt.Errorf("路由下发失败：设备 %q 不存在，请选择接口列表中的设备", dev)
+		}
+	}
+	return nil
+}
+
+// applyOpenWrtRoutesIncremental 只把路由变更落到 OpenWrt：写 UCI + commit +
+// ubus network reload（增量，不 down/up 接口）+ 裸设备 ip route。不会 restart
+// network/dnsmasq/gfc-routing，因此不会清掉 gfc-routing 的策略路由，业务不中断。
+func (m *Manager) applyOpenWrtRoutesIncremental(cfg map[string]any) (map[string]any, error) {
+	if _, err := exec.LookPath("uci"); err != nil {
+		return nil, fmt.Errorf("uci not found; not an OpenWrt/ImmortalWrt runtime")
+	}
+	var msgs []string
+	if err := m.applyOpenWrtRoutes(cfg); err != nil {
+		return nil, err
+	}
+	msgs = append(msgs, "static routes updated (uci)")
+	if out, err := uci("commit", "network"); err != nil {
+		return map[string]any{"messages": msgs, "output": out}, err
+	}
+	reload := []string{}
+	// 增量重载 netifd：让 UCI 静态路由生效，不重启接口。
+	if out, err := exec.Command("ubus", "call", "network", "reload").CombinedOutput(); err != nil {
+		reload = append(reload, "network reload: "+strings.TrimSpace(string(out)))
+	} else {
+		reload = append(reload, "network: reloaded (incremental)")
+	}
+	// 裸设备路由直接 ip route（无需重启），失败回传给前端。
+	dmsgs, dfailed := m.ApplyDeviceRoutes()
+	reload = append(reload, dmsgs...)
+	return map[string]any{
+		"ok":                true,
+		"messages":          msgs,
+		"reload":            reload,
+		"deviceRouteErrors": dfailed,
+	}, nil
+}
+
+// applyNetworkScript 非 OpenWrt 环境下跑 deploy/apply-network.sh（保持原行为）。
+func (m *Manager) applyNetworkScript() (map[string]any, error) {
+	script := filepath.Join(m.cfg.Paths.Root, "deploy", "apply-network.sh")
+	if _, err := os.Stat(script); err == nil {
+		cmd := exec.Command("bash", script)
+		out, err := cmd.CombinedOutput()
+		return map[string]any{"output": string(out), "ok": err == nil}, err
+	}
+	return map[string]any{"message": "saved, run deploy/apply-network.sh on device"}, nil
+}
+
+// mergeResult 把 extra 的字段合并进 base（extra 覆盖同名字段），返回 base。
+func mergeResult(base, extra map[string]any) map[string]any {
+	if base == nil {
+		return extra
+	}
+	for k, v := range extra {
+		base[k] = v
+	}
+	return base
 }
 
 // validSource 判断路由来源是否合法：platform 为平台下发，manual 为本地手工添加。
@@ -807,6 +909,13 @@ func defaultRouteEnabled(cfg map[string]any) {
 // comment 等附加字段原样透传，写入 JSON 后可在下次加载时恢复。
 func normalizeRoutes(cfg map[string]any) {
 	for _, r := range objectList(cfg["routes"]) {
+		// P2: 携带 device（裸设备，如 awg0/gfctun）但未指定 kind 的路由，一律视为
+		// kind=dev，由 ApplyDeviceRoutes 用 ip route 直下发。否则会被当成 UCI 路由写到
+		// interface=wan，导致流量走错口（实测走 eth0）且非法设备被静默接受（P3）。
+		if strings.TrimSpace(text(r["device"])) != "" &&
+			strings.TrimSpace(text(r["kind"])) == "" {
+			r["kind"] = "dev"
+		}
 		dest := strings.TrimSpace(text(r["destination"]))
 		if dest == "" {
 			continue

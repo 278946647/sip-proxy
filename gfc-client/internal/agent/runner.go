@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -371,15 +372,35 @@ func (r *Runner) tick() {
 }
 
 // retryRoutingStart 在 apply 成功后补一次 gfc-routing start（后台，不阻塞 tick）：
-// 首次 apply 时 gfctun 往往还没起来，策略路由会被推迟到 hotplug；hotplug 偶发
-// 缺失时这里兜底一次。只补一次，且已有策略路由/未配置隧道时不动作。
+// 首次 apply 时出口隧道往往还没起来，策略路由会被推迟到 hotplug；hotplug 偶发
+// 缺失时这里兜底。已有策略路由/未配置隧道时不动作。
+//
+// P5: 原实现固定 sleep 20s 才兜底。AWG 线路出口接口是 awg0，而 hotplug
+// 99-gfc-tun 只匹配 gfctun、不会触发，因此 AWG 激活后策略路由只能等满 20s，
+// 是“刷码→出口生效 ~43s”的主因。改为轮询出口隧道（awg0/gfctun）就绪，就绪后
+// 立即起策略路由；20s 仍作为超时兜底，故障场景行为不变。
+//
+// P7: 轮询期间若已被清场（bundle 变直连）或失去凭据，则跳过，避免与 decommission
+// 的 gfc-routing stop + 直连覆盖竞争。
 func (r *Runner) retryRoutingStart() {
 	if _, err := os.Stat(r.cfg.Paths.SingboxConfig); err != nil {
 		return // 未配置隧道（未激活）：没有策略路由可补
 	}
 	go func() {
-		time.Sleep(20 * time.Second)
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if policyRouteInstalled() {
+				return
+			}
+			if egressTunnelUp() {
+				break
+			}
+			time.Sleep(1 * time.Second)
+		}
 		if policyRouteInstalled() {
+			return
+		}
+		if payloadutil.IsDirect(r.engine.LoadBundle()) || r.hasNoCredentials() {
 			return
 		}
 		root := r.cfg.Paths.Root
@@ -401,6 +422,21 @@ func (r *Runner) retryRoutingStart() {
 		}
 		fmt.Printf("routing retry: gfc-routing start ok\n")
 	}()
+}
+
+// egressTunnelUp 检查出口隧道接口（awg0/gfctun）是否已存在且 UP，
+// 供 retryRoutingStart 判断何时可以起策略路由。
+func egressTunnelUp() bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range ifaces {
+		if (iface.Name == "awg0" || iface.Name == "gfctun") && iface.Flags&net.FlagUp != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // hasNoCredentials 判断本地已无 client token，且残留的 bundle 仍是代理配置。
