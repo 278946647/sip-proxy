@@ -27,6 +27,11 @@ HEALTH_RETENTION_DAYS = 7
 # 连续超阈计数：避免 CPU 瞬时毛刺触发告警
 _resource_streaks: dict[tuple[int, str], int] = {}
 
+# 出口探针降级阈值：节点出口存在间歇性抖动（实测同一节点连续两次探测一次超时一次通），
+# 必须连续失败才标记 degraded，避免单次抖动误伤激活；恢复一次成功即解除。
+_egress_fail_streak: dict[int, int] = {}
+EGRESS_DEGRADE_AFTER = 2
+
 
 def _as_float(value: Any) -> float | None:
     try:
@@ -400,13 +405,22 @@ async def apply_egress_health(
     """
     ok = bool(egress.get("ok"))
     reason = str(egress.get("degraded_reason") or "")
-    node.egress_ok = ok
-    node.egress_reason = (None if ok else reason[:128]) or None
-    node.egress_checked_at = utc_now()
-    session.add(node)
 
+    streak = 0 if ok else _egress_fail_streak.get(node.id, 0) + 1
+    _egress_fail_streak[node.id] = streak
+
+    node.egress_checked_at = utc_now()
+    node.egress_reason = (None if ok else reason[:128]) or None
     if ok:
+        node.egress_ok = True
+        session.add(node)
         return
+    if streak < EGRESS_DEGRADE_AFTER:
+        # 首次失败只记录原因，不翻转 egress_ok，也不告警
+        session.add(node)
+        return
+    node.egress_ok = False
+    session.add(node)
 
     overseas = egress.get("overseas") if isinstance(egress.get("overseas"), dict) else {}
     cn = egress.get("cn") if isinstance(egress.get("cn"), dict) else {}
