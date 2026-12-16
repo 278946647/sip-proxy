@@ -86,14 +86,20 @@ func (r *Runner) Run() {
 	// 系统指标（CPU/内存/磁盘）历史采集，供 Dashboard 趋势图
 	go metrics.NewSystemRecorder(r.store).Run()
 
-	if ok, msg := r.engine.ReapplyLocal(true); !ok {
-		fmt.Printf("bootstrap dataplane failed: %s\n", msg)
+	if r.hasNoCredentials() {
+		// 退库/解绑后本地仍留着旧 bundle：无 token 且无线路码时绝不能复用，
+		// 否则设备会继续按旧线路转发，平台既管不到也不计费。
+		r.decommissionDataplane("no_credentials")
 	} else {
-		fmt.Printf("bootstrap dataplane: %s\n", msg)
+		if ok, msg := r.engine.ReapplyLocal(true); !ok {
+			fmt.Printf("bootstrap dataplane failed: %s\n", msg)
+		} else {
+			fmt.Printf("bootstrap dataplane: %s\n", msg)
+		}
+		// C2: 开机时 gfc-routing 常早于 gfctun 就绪，策略路由被推迟到 hotplug；
+		// 这里非阻塞补一次 start 兜底，不等待、不调整启动时序。
+		r.retryRoutingStart()
 	}
-	// C2: 开机时 gfc-routing 常早于 gfctun 就绪，策略路由被推迟到 hotplug；
-	// 这里非阻塞补一次 start 兜底，不等待、不调整启动时序。
-	r.retryRoutingStart()
 	// 启动时若 policyrouting store 已含 platform 条目但 nft 可能未生效
 	// （上次 apply 失败 / 二进制升级），标记 pending 让首次 tick 补 apply.
 	if r.policyroutingHasPlatformEntries() {
@@ -253,6 +259,8 @@ func (r *Runner) tick() {
 			// Hard-retire invalidates token; clear local state so we do not loop forever.
 			// Soft unbind keeps token — do not clear on generic heartbeat errors.
 			fmt.Printf("heartbeat auth failed; clearing client state (re-flash or reclaim required)\n")
+			// 平台已硬退库：本地旧的 awg/sing-box 数据面必须清掉，否则仍按旧线路转发。
+			r.decommissionDataplane("token_revoked")
 			_ = os.Remove(r.cfg.Paths.StateFile)
 			return
 		}
@@ -393,6 +401,45 @@ func (r *Runner) retryRoutingStart() {
 		}
 		fmt.Printf("routing retry: gfc-routing start ok\n")
 	}()
+}
+
+// hasNoCredentials 判断本地已无 client token，且残留的 bundle 仍是代理配置。
+// 纯新盒子（无 bundle / 已是直连）返回 false，避免首启多做一次清场。
+func (r *Runner) hasNoCredentials() bool {
+	if st, err := r.activation.LoadClientState(); err == nil && st != nil && strings.TrimSpace(st.ClientToken) != "" {
+		return false
+	}
+	return !payloadutil.IsDirect(r.engine.LoadBundle())
+}
+
+// decommissionDataplane 解绑/退库后的清场：停隧道（awg0 + sing-box + TUN/nft/策略路由）
+// 并切回直连（保留 DNS 劫持与 SNAT，业务不断网）。用于软恢复出厂、token 失效与
+// 无凭据启动三种场景，避免设备按旧线路继续转发。
+func (r *Runner) decommissionDataplane(reason string) {
+	script := filepath.Join(r.cfg.Paths.Root, "deploy", "immortalwrt", "gfc-routing.sh")
+	if _, err := os.Stat(script); err != nil {
+		script = filepath.Join(r.cfg.Paths.Root, "deploy", "gfc-routing.sh")
+	}
+	if _, err := os.Stat(script); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		out, err := exec.CommandContext(ctx, "sh", script, "stop").CombinedOutput()
+		cancel()
+		if err != nil {
+			fmt.Printf("decommission(%s): gfc-routing stop: %v (%s)\n", reason, err, strings.TrimSpace(string(out)))
+		}
+	}
+	// ApplyDirect 会写 idle sing-box 配置（清掉 socks/vless 出站）、覆盖 bundle 为直连，
+	// 并重跑 gfc-routing direct（DNS 劫持 + SNAT）。
+	payload := map[string]any{
+		"dataplaneMode": "direct",
+		"reason":        reason,
+		"node":          map[string]any{"address": ""},
+	}
+	if ok, msg := r.engine.ApplyDirect(payload, "direct-"+reason, true); !ok {
+		fmt.Printf("decommission(%s): apply direct failed: %s\n", reason, msg)
+		return
+	}
+	fmt.Printf("decommission(%s): tunnel stopped, direct egress restored\n", reason)
 }
 
 // policyRouteInstalled 判断策略路由表是否已有默认路由。
@@ -647,9 +694,16 @@ func (r *Runner) applyDeviceCommand(cmd *controlplane.DeviceCommand) map[string]
 	case "factory_reset_soft":
 		if err := r.activation.ClearLineCode(); err != nil {
 			fmt.Printf("soft factory reset: clear line code: %v\n", err)
-		} else {
-			fmt.Printf("soft factory reset: line code cleared (platform custody retained)\n")
+			return map[string]any{
+				"request_id": cmd.RequestID,
+				"status":     "error",
+				"action":     cmd.Action,
+				"message":    err.Error(),
+			}
 		}
+		fmt.Printf("soft factory reset: line code cleared (platform custody retained)\n")
+		// 解绑后必须同时清数据面：否则 awg0 与 socks 出站会继续按旧线路转发。
+		r.decommissionDataplane("factory_reset_soft")
 		return map[string]any{
 			"request_id": cmd.RequestID,
 			"status":     "ok",
