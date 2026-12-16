@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .apply import apply_payload, nftables_tproxy_active
+from .bypass_sync import sync_bypass_endpoints
 from .client import ControlPlaneClient, NodeState
 from .server_url import parse_server_url_list, resolve_server_urls_from_env
 from .metrics import collect_metrics
@@ -203,6 +204,15 @@ def run_loop(args: argparse.Namespace) -> None:
                 if drift:
                     print(drift, flush=True)
                 print(f"config unchanged version={version}", flush=True)
+
+            # 隧道封装包的出口 = peer endpoint，必须留在 bypass_ip 里；
+            # 以 awg 自身状态为准，避免依赖任何"自报公网 IP"（隧道通时会报国际出口）。
+            awg_cfg = payload.get("awg") if isinstance(payload, dict) else None
+            if isinstance(awg_cfg, dict) and awg_cfg.get("enabled", True):
+                for line in sync_bypass_endpoints(
+                    [str(awg_cfg.get("iface") or "awg0")], config_dir
+                ):
+                    print(line, flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"error: {e}", flush=True)
         time.sleep(args.poll_seconds)

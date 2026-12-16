@@ -4,7 +4,9 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 import socket
+import subprocess
 import urllib.error
 import urllib.request
 from typing import Iterable
@@ -16,6 +18,13 @@ _HTTP_PROBE_URLS = (
     "https://ifconfig.me/ip",
     "https://ip.gs",
 )
+# 绑定出接口 + 国内可达接口：隧道/代理开启时也不会把代理出口误当成自身公网 IP。
+_BOUND_PROBE_URLS = (
+    "http://ip.3322.net",
+    "https://myip.ipip.net",
+    "https://www.taobao.com/help/getip.php",
+)
+_IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
 _HTTP_TIMEOUT = 4.0
 _GCP_METADATA_URL = (
     "http://metadata.google.internal/computeMetadata/v1/"
@@ -84,6 +93,47 @@ def _probe_gcp_metadata() -> str | None:
     )
 
 
+def _default_route_iface() -> str:
+    try:
+        r = subprocess.run(
+            ["ip", "route", "get", "1.1.1.1"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"\bdev\s+(\S+)", r.stdout or "")
+    return m.group(1) if m else ""
+
+
+def _probe_http_bound() -> str | None:
+    """绑定默认出接口探测公网 IPv4。
+
+    隧道/代理起来以后，走默认路由的 ip.gs 会返回代理出口（国际侧），
+    那不是本机 WAN 地址。绑定物理出接口可以确保拿到真实 WAN 出口。
+    """
+    iface = (os.environ.get("GFC_NODE_WAN_IFACE") or "").strip() or _default_route_iface()
+    if not iface:
+        return None
+    for url in _BOUND_PROBE_URLS:
+        try:
+            r = subprocess.run(
+                ["curl", "-4", "-fsS", "--max-time", "5", "--interface", iface, url],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for cand in _IPV4_RE.findall(r.stdout or ""):
+            if is_globally_routable_ipv4(cand):
+                return cand
+    return None
+
+
 def _probe_udp_source() -> str | None:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -103,7 +153,8 @@ def detect_public_ip() -> str | None:
     """
     Best-effort public IPv4 for control-plane Node.public_ip / client VLESS server.
 
-    Order: env override → GCP metadata → HTTP egress probes → UDP source (public only).
+    Order: env override → GCP metadata → bound-egress probes (真实 WAN) →
+    HTTP egress probes (可能拿到代理出口，仅兜底) → UDP source (public only).
     Never returns RFC1918 / link-local / CGNAT addresses.
     """
     override = _env_override()
@@ -112,6 +163,7 @@ def detect_public_ip() -> str | None:
 
     for name, fn in (
         ("gcp-metadata", _probe_gcp_metadata),
+        ("http-bound", _probe_http_bound),
         ("http-egress", _probe_http),
         ("udp-source", _probe_udp_source),
     ):
