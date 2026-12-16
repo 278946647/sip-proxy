@@ -1,0 +1,32 @@
+#!/bin/sh /etc/rc.common
+# 每次开机自检端口角色：WAN 口绝不允许是任何网桥的成员。
+# 旧镜像（首启脚本中途失败）或用户手工改过 br-lan 的盒子会停在
+# "eth0 在 br-lan 里" 的 stock 状态，这里自动纠正一次。
+# START 早于 gfc-routing（95）前的 network（20）之后即可。
+START=50
+STOP=10
+
+start() {
+	wan="$(uci -q get network.wan.device 2>/dev/null)"
+	[ -n "$wan" ] || return 0
+
+	viol=0
+	i=0
+	while uci -q get "network.@device[$i]" >/dev/null 2>&1; do
+		for p in $(uci -q get "network.@device[$i].ports" 2>/dev/null); do
+			[ "$p" = "$wan" ] && viol=1
+		done
+		i=$((i + 1))
+	done
+	[ "$viol" = "1" ] || return 0
+
+	logger -t gfc-netports "WAN $wan is a bridge port; re-applying port roles" 2>/dev/null || true
+	script="${GFC_ROOT:-/gfc-client/app}/deploy/immortalwrt/configure-network-ports.sh"
+	[ -f "$script" ] || script="/usr/lib/gfc-client/deploy/immortalwrt/configure-network-ports.sh"
+	[ -f "$script" ] || return 0
+
+	sh "$script" >>/tmp/gfc-network-ports.log 2>&1 || \
+		logger -t gfc-netports "re-apply failed, see /tmp/gfc-network-ports.log" 2>/dev/null || true
+	[ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+	logger -t gfc-netports "port roles re-applied (wan=$wan)" 2>/dev/null || true
+}

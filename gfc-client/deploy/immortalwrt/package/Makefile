@@ -92,6 +92,7 @@ define Package/gfc-client/install
 	$(INSTALL_BIN) ./files/etc/init.d/gfc-sing-box $(1)/etc/init.d/gfc-sing-box
 	$(INSTALL_BIN) ./files/etc/init.d/gfc-routing $(1)/etc/init.d/gfc-routing
 	$(INSTALL_BIN) ./files/etc/init.d/gfc-lan-dhcp $(1)/etc/init.d/gfc-lan-dhcp
+	$(INSTALL_BIN) ./files/etc/init.d/gfc-netports $(1)/etc/init.d/gfc-netports
 
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/93-gfc-vga-console $(1)/etc/uci-defaults/93-gfc-vga-console
@@ -136,6 +137,7 @@ mkdir -p /gfc-client/data/lib/state /gfc-client/data/lib/rules \
 /etc/init.d/gfc-sing-box enable
 /etc/init.d/gfc-routing enable
 /etc/init.d/gfc-lan-dhcp enable
+/etc/init.d/gfc-netports enable
 if [ -f /gfc-client/data/lib/state/config_bundle.json ]; then
 	GFC_PLATFORM=immortalwrt GFC_LIB=/gfc-client/data/lib gfc-bootstrap --reapply >/tmp/gfc-bootstrap.log 2>&1 || echo "gfc-bootstrap reapply failed; keeping existing config" >>/tmp/gfc-bootstrap.log
 else
