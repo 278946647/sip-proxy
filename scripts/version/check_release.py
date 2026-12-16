@@ -14,6 +14,8 @@ MAKEFILE = ROOT / "gfc-client" / "deploy" / "immortalwrt" / "package" / "Makefil
 NODE_VERSION = ROOT / "gfc-platform" / "node-agent" / "node_agent" / "version.py"
 API_SETTINGS = ROOT / "gfc-platform" / "control-plane" / "api" / "app" / "settings.py"
 CHANGELOG = ROOT / "docs" / "releases" / "CHANGELOG.md"
+CLIENT_VERSION_FILE = ROOT / "gfc-client" / "VERSION"
+CLIENT_CONFIG_GO = ROOT / "gfc-client" / "internal" / "config" / "config.go"
 
 
 def parse_semver(v: str) -> tuple[int, int, int]:
@@ -29,7 +31,12 @@ def read_gfc_client() -> str:
     rel = re.search(r"^PKG_RELEASE:=(.+)$", text, re.M)
     if not ver or not rel:
         raise RuntimeError(f"cannot parse PKG_VERSION/PKG_RELEASE in {MAKEFILE}")
-    return f"{ver.group(1).strip()}-r{rel.group(1).strip()}"
+    # PKG_VERSION 从 gfc-client/VERSION 派生（$(shell cat ...)），这里解析成实际值，
+    # 否则校验永远拿表达式和版本文件比较。
+    pkg_ver = ver.group(1).strip()
+    if "$(shell" in pkg_ver:
+        pkg_ver = read_client_version_file()
+    return f"{pkg_ver}-r{rel.group(1).strip()}"
 
 
 def read_node_agent() -> str:
@@ -46,6 +53,47 @@ def read_api_version() -> str:
     if not m:
         raise RuntimeError(f"cannot parse api_version in {API_SETTINGS}")
     return m.group(1)
+
+
+def read_client_version_file() -> str:
+    return CLIENT_VERSION_FILE.read_text(encoding="utf-8").strip()
+
+
+def read_client_config_version() -> str:
+    text = CLIENT_CONFIG_GO.read_text(encoding="utf-8")
+    m = re.search(r'^var Version = "([^"]+)"', text, re.M)
+    if not m:
+        raise RuntimeError(f"cannot parse var Version in {CLIENT_CONFIG_GO}")
+    return m.group(1)
+
+
+def check_client_version_sources(errors: list[str]) -> None:
+    """gfc-client 版本唯一来源是 gfc-client/VERSION。
+
+    package/Makefile 的 PKG_VERSION 由它派生，Go 二进制由 -ldflags 注入它；
+    config.go 里的默认值只用于未注入场景，但必须与之一致，否则"版本升级了、
+    上报版本没变"会再次发生。
+    """
+    src = read_client_version_file()
+    try:
+        parse_semver(src)
+    except ValueError as e:
+        errors.append(f"gfc-client/VERSION: {e}")
+        return
+
+    pkg_ver = read_gfc_client().split("-r")[0]
+    if pkg_ver != src:
+        errors.append(
+            f"package/Makefile PKG_VERSION={pkg_ver} != gfc-client/VERSION={src} "
+            f"(PKG_VERSION 应从 VERSION 文件派生)"
+        )
+
+    go_ver = read_client_config_version()
+    if go_ver != src:
+        errors.append(
+            f"internal/config/config.go Version={go_ver} != gfc-client/VERSION={src} "
+            f"(未注入时的默认值需保持一致)"
+        )
 
 
 def find_release(matrix: dict, version: str) -> dict | None:
@@ -149,6 +197,7 @@ def main() -> int:
 
     check_upgrade_policy(matrix, errors)
     check_monotonic_versions(matrix, errors)
+    check_client_version_sources(errors)
     if not args.skip_repo_pins:
         try:
             check_current_pins(matrix, errors, warnings)

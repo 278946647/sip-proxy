@@ -4,12 +4,16 @@
 # 已发布行之 components / floors 钉扎禁止改写；纠错发新 Patch。
 
 policy.upgrade: same_major_only
-product.current: 2.1.0
+product.current: 2.2.3
 product.major: 2
 product.ota_baseline: 1.1.0
 
 releases:
-  - 2.1.0 (current, tag v2.1.0)
+  - 2.2.3 (current, tag v2.2.3)
+      gfc_client: 2.2.3-r1
+      notes: Patch — smoke-test fixes: WAN runtime addr, bridge WAN role, wan6 port, conditional AAAA, overview 6s SSE block, SQLite busy_timeout, default CST-8 timezone, public WAN IP on dashboard, routing retry
+
+  - 2.1.0 (supported, tag v2.1.0)
       gfc_client: 2.1.0-r1
       notes: Minor — one-level wildcard FQDN via UDP/53 snoop; last FQDN snapshot before transparent mode
 

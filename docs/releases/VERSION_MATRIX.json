@@ -8,15 +8,53 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.1",
+    "current": "2.2.3",
     "major": 2,
     "ota_baseline": "1.1.0",
     "ota_baseline_notes": "Boxes without Runtime OTA must bootstrap via install.sh / OEM image, then use platform OTA. Cross-major 1.x→2.0.0 is firmware/manual (not Runtime OTA Patch)."
   },
   "releases": [
     {
-      "version": "2.2.1",
+      "version": "2.2.3",
       "status": "current",
+      "git_tag": "v2.2.3",
+      "released": "2026-12-16",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.1",
+        "gfc_client": "2.2.3-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.3",
+        "GET /api/v1/connectivity/overview returns < 1s (no SSE /traffic block)",
+        "GET /api/v1/network/wan address/gateway non-empty under dhcp",
+        "uci get dhcp.@dnsmasq[0].filter_aaaa == 1 when no IPv6 upstream",
+        "date shows CST-8 on first boot",
+        "git rev-parse v2.2.3"
+      ],
+      "notes": "Patch: 冒烟测试问题批量修复 —— WAN 运行时地址回填、bridge WAN 角色识别、wan6 端口冲突、AAAA 按上游条件过滤、overview 6s 阻塞、SQLite busy_timeout、首启默认时区、仪表盘 WAN 显示国内公网、agent 兜底补一次策略路由；构建改为 web 源码哈希增量与版本单一来源。2.2.2 为未发版测试镜像，不单独占矩阵行。"
+    },
+    {
+      "version": "2.2.1",
+      "status": "supported",
       "git_tag": "v2.2.1",
       "released": "2026-12-15",
       "components": {

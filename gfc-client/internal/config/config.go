@@ -11,9 +11,13 @@ import (
 	_ "time/tzdata"
 )
 
-const (
-	Version = "2.2.0"
+// Version 由构建时注入（gfc-client/Makefile 通过
+// -ldflags "-X .../internal/config.Version=$(GFC_VERSION)"），权威值在仓库根的
+// gfc-client/VERSION 文件。这里的默认值只用于 go run / 单元测试等未注入的场景，
+// 改版本请改 VERSION 文件，不要改这里。
+var Version = "2.2.3"
 
+const (
 	// Canonical layout (ADR-0001 D6): all GFC-owned files live under /gfc-client.
 	//   app  — package-owned assets (deploy/, share/, VERSION), replaced on upgrade
 	//   data — device-persistent state (gfc.env, rendered configs, lib/state, sqlite)

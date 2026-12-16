@@ -29,6 +29,41 @@ Patch | Minor | Major | Dataplane-Arch
 
 ---
 
+## [2.2.3] - 2026-12-16
+
+### 级别
+Patch
+
+### 组件钉扎
+- control_plane_api: 0.1.0
+- node_agent: 0.4.1
+- gfc_client: 2.2.3-r1
+
+### 变更
+- **WAN 展示（A1）：** `/api/v1/network/wan` 在 DHCP/PPPoE 下用 `ubus` 运行时地址回填 address/netmask/gateway/DNS；非 static 模式不再把租约回写进 `network-wan.json`
+- **角色识别（A2）：** 默认 bridge 的 `wan` 不再取“第一个网卡”（会落到 `dummy0`），优先角色表/配置 WAN，跳过 dummy/ifb/gfctun/veth/br-/awg
+- **IPv6（A3/A4）：** 首启把 `wan6.device` 跟随真实 WAN 口（修 odhcp6c 朝 LAN 口发 SOLICIT）；`filter_aaaa` 按上游能力动态设置（无 IPv6 上游才过滤），仅在取值变化时重启 dnsmasq
+- **overview 6s（A5）：** `stats.Singbox` 不再拉 `/traffic`（SSE 永不结束）与 `/memory`（无响应），根因消除 overview 固定 6.04s 阻塞
+- **SQLite（A6）：** modernc/mattn DSN 增加 `busy_timeout(5000)`，消除 `SQLITE_BUSY database is locked`
+- **时区（A7）：** 首启默认 `CST-8` / `Asia/Shanghai`（写 `/etc/TZ` 与 `gfc.env`），已有非 UTC 时区不覆盖
+- **WAN 公网显示（B1）：** 后台每 5 分钟绑定 WAN 出接口探测国内公网 IP 并缓存进 `status.network.wanPublicIp`，仪表盘在 WAN 为私网时显示公网地址
+- **策略路由兜底（C2）：** agent 启动/apply 成功后非阻塞补一次 `gfc-routing start`（已有策略路由或未配置隧道时不动作）
+- **构建：** `build-web.sh` 源码哈希增量（未变跳过）、`rebuild-gfc-image.sh`/`pack-runtime.sh` 自动接入；版本号唯一来源收敛到 `gfc-client/VERSION`
+- **说明：** 2.2.2 为未发版测试镜像，不再单独占用矩阵行
+
+### 升级
+- 同 Major 直升：是（`2.2.x` → `2.2.3`）
+- 跨 Major：仍须 `v1.1.9` 桥接 + 固件/人工（见 `docs/releases/notes/v2.0.0.md`）
+- OTA 基线：1.1.0；本版含固件变更，OEM 镜像 rebuild 后 manifest `2.2.3-r1`
+
+### 验收探针
+- `/gfc-client/app/VERSION` == `2.2.3`；`gfc-client` 包版本 `2.2.3-r1`
+- `GET /api/v1/connectivity/overview` < 1s
+- `GET /api/v1/network/wan` 的 address/gateway 非空（dhcp）
+- 无 IPv6 上游时 `uci get dhcp.@dnsmasq[0].filter_aaaa` == `1`
+- `date` 显示 CST-8；仪表盘 WAN 显示国内公网 IP
+- `git rev-parse v2.2.3`
+
 ## [2.1.0] - 2026-08-31
 
 ### 级别

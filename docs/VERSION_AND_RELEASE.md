@@ -33,7 +33,7 @@
 | 控制面 API | `cp` 字段 | 矩阵 + 发布说明 | 与 Docker/部署同发；勿只升 web |
 | 控制面 Web | 随产品 tag | 与 API **同发** | |
 | 节点 Agent | `node_agent` | `gfc-platform/node-agent/node_agent/version.py` | 心跳上报 |
-| 客户端运行时 | `gfc-client` = `PKG_VERSION-rPKG_RELEASE` | `gfc-client/deploy/immortalwrt/package/Makefile` | **仅正式发版且含固件变更时** bump `PKG_RELEASE`（见 §1.5） |
+| 客户端运行时 | `gfc-client` = `PKG_VERSION-rPKG_RELEASE` | **`gfc-client/VERSION`**（`PKG_VERSION` 由它派生，Go 二进制 `config.Version` 由 `-ldflags` 注入） | 只改 `VERSION` 一处即可；**仅正式发版且含固件变更时** bump `PKG_RELEASE`（见 §1.5） |
 | LuCI | `luci-app-gfc ~git` | OpenWrt manifest | **辅证**；≠ `gfc-client` rN |
 | 协议契约 | `client_proto` / `node_proto` | 矩阵 + 配置/心跳根字段（演进中） | 决定「能否吃新配置」 |
 | 配置内容 | `config_version` | 控制面生成的内容指纹 | **只表示内容变了，不表示契约兼容** |
@@ -233,8 +233,8 @@ scripts/version/
 
 | 项 | 值 |
 |----|-----|
-| 产品当前 | `v2.1.0`（Major **2**） |
-| 客户端包 | `gfc-client 2.1.0-r1` |
+| 产品当前 | `v2.2.3`（Major **2**） |
+| 客户端包 | `gfc-client 2.2.3-r1` |
 | OTA 基线 | 1.x 含 Runtime OTA 的客户端（矩阵 `product.ota_baseline`） |
 | 节点 Agent | `0.3.1` |
 | 跨到 v2 | **已开放路径**：桥接 `v1.1.9` + `docs/releases/notes/v2.0.0.md`（固件/人工，禁止 1.x 直升 2.0.0） |

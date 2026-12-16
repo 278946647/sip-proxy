@@ -41,6 +41,7 @@
 
 # Build output
 **/dist/
+**/web/.gfc-web-stamp
 gfc-client/bin/
 gfc-client/dist-deploy/
 gfc-client/web/dist.tar.gz
