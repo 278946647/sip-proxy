@@ -28,6 +28,23 @@ class ForwardNftRenderTests(unittest.TestCase):
         self.assertIn('iifname "ens160" return', text)
         self.assertIn("tproxy ip to :12345", text)
 
+    def test_tproxy_port_loop_guard(self) -> None:
+        text = render_forward_nft(
+            wan_iface="eth0",
+            tproxy_iface="awg0",
+            tproxy_port=12345,
+            bypass_cidrs=["1.2.3.4"],
+            awg_iface="awg0",
+            awg_port=51820,
+        )
+        # 自环只可能来自 lo（sing-box 自己拨自己）或 wan（外部直连）。
+        self.assertIn('iifname "lo" tcp dport 12345 counter drop', text)
+        self.assertIn('iifname "lo" udp dport 12345 counter drop', text)
+        self.assertIn('iifname "eth0" tcp dport 12345 counter drop', text)
+        # 隧道入口不能被拦：任意数量/命名的隧道都要放行。
+        self.assertNotIn('iifname != "awg0"', text)
+        self.assertNotIn('iifname != { ', text)
+
     def test_bypass_before_tproxy(self) -> None:
         text = render_forward_nft(
             wan_iface="eth0",
