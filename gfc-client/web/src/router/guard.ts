@@ -7,8 +7,21 @@ import { notFoundRoute } from './routes/static'
 
 const WHITE_LIST = ['/login', '/flash.html']
 
+// 盒子 :80 的 flash 监听把 index.html 直接返回给 /flash.html。hash 路由在
+// 页面加载时若没有 hash（或残留了上一次的 #/login），会先解析成 "/" →
+// /overview/dashboard，再被守卫踢到登录页。必须在任何鉴权判断之前把它
+// 强行拉回 /flash.html，否则客户看板/刷码页永远看不到。
+function isFlashEntry(): boolean {
+  return typeof window !== 'undefined' && /\/flash\.html$/.test(window.location.pathname)
+}
+
 export function setupGuards(router: Router, pinia: Pinia) {
   router.beforeEach((to, _from, next) => {
+    if (isFlashEntry() && to.path !== '/flash.html') {
+      next({ path: '/flash.html', replace: true })
+      return
+    }
+
     const token = getToken()
 
     if (!token && !WHITE_LIST.includes(to.path)) {

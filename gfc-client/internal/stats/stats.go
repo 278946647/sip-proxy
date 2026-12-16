@@ -158,7 +158,7 @@ func Singbox(clashURL string) map[string]any {
 	if clashURL == "" {
 		clashURL = "http://127.0.0.1:9090"
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{Timeout: 2 * time.Second}
 	out := map[string]any{"controller": clashURL, "ok": false}
 
 	resp, err := client.Get(clashURL + "/")
@@ -169,14 +169,10 @@ func Singbox(clashURL string) map[string]any {
 	defer resp.Body.Close()
 	out["ok"] = resp.StatusCode == 200
 
-	if traffic, err := fetchJSON(client, clashURL+"/traffic"); err == nil {
-		out["traffic"] = traffic
-	}
+	// 只查一次性返回的端点。/traffic 是 SSE 长连接（永不结束）、/memory 在部分版本
+	// 不返回，二者都会把调用方拖到客户端超时（overview 页曾因此固定多 6s）。
 	if conns, err := fetchJSON(client, clashURL+"/connections"); err == nil {
 		out["connections"] = conns
-	}
-	if mem, err := fetchJSON(client, clashURL+"/memory"); err == nil {
-		out["memory"] = mem
 	}
 	return out
 }

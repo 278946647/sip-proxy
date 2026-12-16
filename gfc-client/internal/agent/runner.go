@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -89,6 +91,9 @@ func (r *Runner) Run() {
 	} else {
 		fmt.Printf("bootstrap dataplane: %s\n", msg)
 	}
+	// C2: 开机时 gfc-routing 常早于 gfctun 就绪，策略路由被推迟到 hotplug；
+	// 这里非阻塞补一次 start 兜底，不等待、不调整启动时序。
+	r.retryRoutingStart()
 	// 启动时若 policyrouting store 已含 platform 条目但 nft 可能未生效
 	// （上次 apply 失败 / 二进制升级），标记 pending 让首次 tick 补 apply.
 	if r.policyroutingHasPlatformEntries() {
@@ -349,11 +354,55 @@ func (r *Runner) tick() {
 			// payload 可能带了新的三档语义（default_action），需要重放策略尾规则。
 			r.platformApplyPending = true
 			r.tryApplyPlatformDataplane()
+			r.retryRoutingStart()
 		} else {
 			_ = client.AckConfig(bundle.Version, "failed", msg)
 			fmt.Printf("apply failed: %s\n", msg)
 		}
 	}
+}
+
+// retryRoutingStart 在 apply 成功后补一次 gfc-routing start（后台，不阻塞 tick）：
+// 首次 apply 时 gfctun 往往还没起来，策略路由会被推迟到 hotplug；hotplug 偶发
+// 缺失时这里兜底一次。只补一次，且已有策略路由/未配置隧道时不动作。
+func (r *Runner) retryRoutingStart() {
+	if _, err := os.Stat(r.cfg.Paths.SingboxConfig); err != nil {
+		return // 未配置隧道（未激活）：没有策略路由可补
+	}
+	go func() {
+		time.Sleep(20 * time.Second)
+		if policyRouteInstalled() {
+			return
+		}
+		root := r.cfg.Paths.Root
+		script := filepath.Join(root, "deploy", "immortalwrt", "gfc-routing.sh")
+		if _, err := os.Stat(script); err != nil {
+			script = filepath.Join(root, "deploy", "gfc-routing.sh")
+			if _, err := os.Stat(script); err != nil {
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sh", script, "start")
+		cmd.Env = append(os.Environ(), "GFC_ROUTING_TUN_WAIT=10")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			fmt.Printf("routing retry: gfc-routing start failed: %v (%s)\n", err, strings.TrimSpace(string(out)))
+			return
+		}
+		fmt.Printf("routing retry: gfc-routing start ok\n")
+	}()
+}
+
+// policyRouteInstalled 判断策略路由表是否已有默认路由。
+func policyRouteInstalled() bool {
+	table := strings.TrimSpace(os.Getenv("GFC_POLICY_TABLE"))
+	if table == "" {
+		table = "2022"
+	}
+	out, err := exec.Command("ip", "-4", "route", "show", "table", table).Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 func (r *Runner) syncNode(payload map[string]any) {

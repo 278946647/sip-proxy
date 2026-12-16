@@ -101,21 +101,17 @@ func (m *Manager) loadBridge() map[string]any {
 	path := filepath.Join(m.cfg.Paths.Etc, "network-bridge.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return defaultBridge(m.cfg)
+		return defaultBridge(m.cfg, m.WANDevice())
 	}
 	var cfg map[string]any
 	if json.Unmarshal(data, &cfg) != nil {
-		return defaultBridge(m.cfg)
+		return defaultBridge(m.cfg, m.WANDevice())
 	}
 	return cfg
 }
 
-func defaultBridge(cfg *config.Config) map[string]any {
-	ifaces := ListInterfaces()
-	wan := ""
-	if len(ifaces) > 0 {
-		wan = ifaces[0]
-	}
+func defaultBridge(cfg *config.Config, wanHint string) map[string]any {
+	wan := pickDefaultWAN(cfg, wanHint)
 	bridgeName := "bridge_lan"
 	lanAddress := cfg.LanAddress
 	dhcpStart := "192.168.68.100"
@@ -131,6 +127,40 @@ func defaultBridge(cfg *config.Config) map[string]any {
 		"mode": "bridge", "bridgeName": bridgeName, "wan": wan,
 		"lanAddress": lanAddress, "dhcpStart": dhcpStart, "dhcpEnd": dhcpEnd,
 	}
+}
+
+// pickDefaultWAN 选默认 WAN 网卡：优先角色表/配置里的 WAN，其次第一块真实物理网卡。
+// net.Interfaces() 是按下标排序的，dummy0/ifb/gfctun 等虚拟设备可能排在最前，
+// 直接取第一个会把 bridge.wan 记成虚拟设备。
+func pickDefaultWAN(cfg *config.Config, wanHint string) string {
+	ifaces := ListInterfaces()
+	exists := func(n string) bool {
+		for _, x := range ifaces {
+			if x == n {
+				return true
+			}
+		}
+		return false
+	}
+	for _, wan := range []string{strings.TrimSpace(wanHint), strings.TrimSpace(cfg.WanIface)} {
+		if wan != "" && exists(wan) {
+			return wan
+		}
+	}
+	for _, n := range ifaces {
+		switch {
+		case strings.HasPrefix(n, "dummy"), strings.HasPrefix(n, "ifb"),
+			strings.HasPrefix(n, "gfctun"), strings.HasPrefix(n, "tun"),
+			strings.HasPrefix(n, "veth"), strings.HasPrefix(n, "br-"),
+			strings.HasPrefix(n, "awg"), strings.HasPrefix(n, "wg"):
+			continue
+		}
+		return n
+	}
+	if len(ifaces) > 0 {
+		return ifaces[0]
+	}
+	return ""
 }
 
 func defaultWAN(cfg *config.Config) map[string]any {
@@ -327,10 +357,23 @@ func (m *Manager) ApplyWAN(body map[string]any) (map[string]any, error) {
 	for k, v := range body {
 		cfg[k] = v
 	}
+	stripWANRuntimeFields(cfg)
 	if iface, ok := cfg["interface"].(string); ok && strings.TrimSpace(iface) != "" {
 		_ = m.saveRoles(map[string]any{"wan": strings.TrimSpace(iface)})
 	}
 	return m.saveNetworkConfig("network-wan.json", cfg, true)
+}
+
+// stripWANRuntimeFields 在非 static 模式下丢弃运行时地址字段：
+// WAN 页会把 GET 回来的地址原样 POST 回来，若落盘就会把一次 DHCP 租约
+// 当成用户配置长期展示（且掩盖后续租约变化）。
+func stripWANRuntimeFields(cfg map[string]any) {
+	if strings.EqualFold(strings.TrimSpace(text(cfg["mode"])), "static") {
+		return
+	}
+	for _, k := range []string{"address", "netmask", "gateway"} {
+		delete(cfg, k)
+	}
 }
 
 // ApplyWANInterface writes WAN JSON and reloads only the WAN interface.
@@ -343,6 +386,7 @@ func (m *Manager) ApplyWANInterface(body map[string]any) (map[string]any, error)
 	if iface, ok := cfg["interface"].(string); ok && strings.TrimSpace(iface) != "" {
 		_ = m.saveRoles(map[string]any{"wan": strings.TrimSpace(iface)})
 	}
+	stripWANRuntimeFields(cfg)
 	path := filepath.Join(m.cfg.Paths.Etc, "network-wan.json")
 	raw, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.WriteFile(path, raw, 0o644); err != nil {

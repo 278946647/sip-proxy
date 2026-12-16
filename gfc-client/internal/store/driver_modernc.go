@@ -11,6 +11,7 @@ import (
 )
 
 // openSQLite 在非 MIPS 平台上使用 modernc.org/sqlite（CGO_ENABLED=0 可交叉编译）。
+// busy_timeout 让并发写（agent 心跳 / API 采样）在锁冲突时等待而不是直接 SQLITE_BUSY。
 func openSQLite(path string) (*sql.DB, error) {
-	return sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	return sql.Open("sqlite", path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 }

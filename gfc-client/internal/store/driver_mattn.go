@@ -13,6 +13,7 @@ import (
 )
 
 // openSQLite 在 MIPS 平台上使用 mattn/go-sqlite3。
+// busy_timeout 与 modernc 版保持一致，避免并发写直接 SQLITE_BUSY。
 func openSQLite(path string) (*sql.DB, error) {
-	return sql.Open("sqlite3", path+"?_foreign_keys=1")
+	return sql.Open("sqlite3", path+"?_foreign_keys=1&_busy_timeout=5000")
 }

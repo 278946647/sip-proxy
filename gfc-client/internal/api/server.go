@@ -71,6 +71,13 @@ type Server struct {
 	// 客户看板：实时连接速率的采样缓存（sing-box /connections 逐连接计数）
 	connMu   sync.Mutex
 	connPrev map[string]connSample
+
+	// 客户看板 WAN 显示：WAN 直连国内公网 IP（后台刷新，接口只读缓存）
+	wanPubMu  sync.Mutex
+	wanPubIP  string
+	wanPubSrc string
+	wanPubErr string
+	wanPubAt  time.Time
 }
 
 func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
@@ -94,6 +101,7 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	s.proxyMode.SetUCIWANMode(netMgr.UCIWANMode)
 	s.proxyMode.Resume()
 	s.network.StartIfaceGuard()
+	s.startWANPublicIPRefresher()
 	s.trans = transparent.NewSupervisor(cfg)
 	s.trans.Notify(proxymode.NormalizeMode(cfg.ProxyMode))
 	policyrouting.StartDNSSnoop(cfg, s.policyRoutingEnv)
@@ -563,11 +571,13 @@ func (s *Server) getStatus(c *gin.Context) {
 	if s.activation.IsActivated() {
 		state = "active"
 	}
+	netStatus := s.network.Status()
+	netStatus["wanPublicIp"] = s.wanPublicIPStatus()
 	data := map[string]any{
 		"state":     state,
 		"device":    device,
 		"dataplane": readJSONFile(s.cfg.Paths.DataplaneMode),
-		"network":   s.network.Status(),
+		"network":   netStatus,
 		"system":    stats.System(),
 		"tun":       stats.TunStatus(config.TunInterface),
 		"dns":       stats.DNSProbe("127.0.0.1", config.DefaultDNSPort),
@@ -1008,7 +1018,7 @@ func (s *Server) putBridge(c *gin.Context) {
 }
 
 func (s *Server) getWAN(c *gin.Context) {
-	s.ok(c, s.network.LoadWAN())
+	s.ok(c, s.network.WANStatus())
 }
 
 func (s *Server) putWAN(c *gin.Context) {

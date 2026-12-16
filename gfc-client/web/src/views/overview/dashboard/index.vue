@@ -67,6 +67,9 @@ const sysInfo = computed(() => {
       }
     }
   }
+  // WAN 拿到私网地址时展示国内公网出口（后端后台探测缓存，绑定 WAN 出接口）
+  const publicIp = textValue(asRecord(network.value.wanPublicIp).ip)
+  if (publicIp && isPrivateIPv4(wanIp)) wanIp = publicIp
 
   return {
     hostname: textValue(device.value.name || device.value.device_name || device.value.hostname, '-'),
@@ -77,6 +80,20 @@ const sysInfo = computed(() => {
     wanIp,
   }
 })
+
+// isPrivateIPv4 判断 RFC1918 / CGNAT / 链路本地 等不可公网路由的 IPv4。
+function isPrivateIPv4(ip: string): boolean {
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (!m) return false
+  const a = Number(m[1])
+  const b = Number(m[2])
+  if (a === 10 || a === 127 || a === 0) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 169 && b === 254) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
 
 function formatUptime(sec: number): string {
   if (!sec) return '-'

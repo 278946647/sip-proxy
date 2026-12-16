@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>GFC Client</title>
+    <script>
+      // 盒子 :80 的 flash 监听把本文件直接返回给 /flash.html。hash 路由初始化时
+      // 若 hash 为空（或残留上一次的 #/login），会先解析成 "/" 再被守卫踢到登录页。
+      // 必须在 Vue 启动前锁定 #/flash.html，客户看板/刷码页才能正常显示。
+      if (/\/flash\.html$/.test(location.pathname) && location.hash !== '#/flash.html') {
+        location.replace(location.pathname + '#/flash.html')
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>

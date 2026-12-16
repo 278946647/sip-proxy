@@ -55,11 +55,10 @@ func SyncPlatformObjects(st *Store, objStore *objects.Store) (changed bool, err 
 	}
 
 	// --- apps ---
+	// 镜像「策略 → 对象管理 → 应用」的全部条目（平台下发 + 对象库本地录入），
+	// 否则客户看板「从应用库添加」与本机应用库看到的不是同一份列表。
 	var platApps []App
 	for _, a := range apps {
-		if !a.Platform {
-			continue
-		}
 		if app := appFromPlatformEntry(a); app != nil {
 			platApps = append(platApps, *app)
 		}
@@ -69,12 +68,20 @@ func SyncPlatformObjects(st *Store, objStore *objects.Store) (changed bool, err 
 		return false, err
 	}
 	keptApps := make([]App, 0, len(existingApps))
+	keptAppIDs := make(map[string]struct{}, len(existingApps))
 	for _, a := range existingApps {
+		keptAppIDs[a.ID] = struct{}{}
 		if a.Source != SourcePlatform {
 			keptApps = append(keptApps, a)
 		}
 	}
-	mergedApps := append(keptApps, platApps...)
+	mergedApps := keptApps
+	for _, a := range platApps {
+		if _, dup := keptAppIDs[a.ID]; dup {
+			continue
+		}
+		mergedApps = append(mergedApps, a)
+	}
 	if !jsonEqual(existingApps, mergedApps) {
 		if err := st.SaveApps(mergedApps); err != nil {
 			return false, err

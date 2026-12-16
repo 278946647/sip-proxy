@@ -304,9 +304,19 @@ func (s *Server) getCustomerAppSplit(c *gin.Context) {
 	}
 
 	// 应用库中尚未展示的应用，供管理员挑选加入看板。
+	// 排除「客户看板内置分类」（app_cust_*，由 hidden_builtins / 恢复内置分类
+	// 单独管理），其余来源（app_builtin_* 内置库、manual、platform）都应列出，
+	// 保证这里与「策略 → 对象管理 → 应用库」看到的是同一份列表。
+	customerBuiltinIDs := make(map[string]struct{}, len(customerBuiltinApps))
+	for _, def := range customerBuiltinApps {
+		customerBuiltinIDs[builtinAppID(def.Key)] = struct{}{}
+	}
 	available := make([]customerAppOption, 0)
 	for _, a := range allApps {
-		if seen[a.ID] || a.Source == builtinAppSource {
+		if seen[a.ID] {
+			continue
+		}
+		if _, isCustomerBuiltin := customerBuiltinIDs[a.ID]; isCustomerBuiltin {
 			continue
 		}
 		available = append(available, customerAppOption{
