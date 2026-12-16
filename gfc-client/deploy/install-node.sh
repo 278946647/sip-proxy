@@ -4,6 +4,8 @@ ensure_node() {
   local min=${NODE_MIN:-18}
   local ver=${NODE_VERSION:-20.18.1}
   local arch=${NODE_ARCH:-}
+  # NODE_PREFIX 可指向用户可写目录（构建机以非 root 编译时 /usr/local 不可写）
+  local prefix=${NODE_PREFIX:-/usr/local/node}
 
   if [[ -z "$arch" ]]; then
     case "$(uname -m)" in
@@ -13,7 +15,7 @@ ensure_node() {
     esac
   fi
 
-  export PATH="/usr/local/node/bin:${PATH}"
+  export PATH="${prefix}/bin:${PATH}"
 
   if command -v node >/dev/null 2>&1; then
     local have major
@@ -32,14 +34,14 @@ ensure_node() {
   url="https://nodejs.org/dist/v${ver}/node-v${ver}-linux-${arch}.tar.xz"
   echo "    Download $url"
   curl -fsSL "$url" -o "$tmp/node.tar.xz"
-  rm -rf /usr/local/node
-  mkdir -p /usr/local/node
-  tar -xJf "$tmp/node.tar.xz" -C /usr/local/node --strip-components=1
+  rm -rf "$prefix"
+  mkdir -p "$prefix"
+  tar -xJf "$tmp/node.tar.xz" -C "$prefix" --strip-components=1
   rm -rf "$tmp"
 
-  export PATH="/usr/local/node/bin:${PATH}"
-  if ! grep -qs '/usr/local/node/bin' /etc/profile.d/gfc-node-path.sh 2>/dev/null; then
-    echo 'export PATH=/usr/local/node/bin:$PATH' >/etc/profile.d/gfc-node-path.sh
+  export PATH="${prefix}/bin:${PATH}"
+  if [ -w /etc/profile.d ] && ! grep -qs "${prefix}/bin" /etc/profile.d/gfc-node-path.sh 2>/dev/null; then
+    echo "export PATH=${prefix}/bin:\$PATH" >/etc/profile.d/gfc-node-path.sh
     chmod 644 /etc/profile.d/gfc-node-path.sh
   fi
 
