@@ -829,6 +829,7 @@ export function ClientDevicesPage() {
           rowKey="id"
           loading={tombLoading}
           dataSource={filteredTombs}
+          scroll={{ x: "max-content" }}
           pagination={{ pageSize: 20, showSizeChanger: false }}
           rowSelection={
             perms.canDeleteStructural
