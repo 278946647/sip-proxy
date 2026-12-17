@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { networkApi } from '@/api/network'
+import { policyRoutingApi } from '@/api/policy-routing'
+import type { PRObject } from '@/api/types/policy-routing'
 import { asArray, asRecord, textValue } from '@/utils/data'
 
 interface FWPolicy {
@@ -12,6 +14,9 @@ interface FWPolicy {
   dst_zones: string[]
   src_cidrs: string[]
   dst_cidrs: string[]
+  // 引用对象目录中的网段/范围对象，保存时展开为 CIDR 内联到 nft 规则（B-3）
+  src_objects: string[]
+  dst_objects: string[]
   services: string[]
   action: 'accept' | 'deny'
   nat: 'none' | 'masquerade' | 'snat'
@@ -30,6 +35,9 @@ const counters = ref<Record<string, Record<string, string>>>({})
 const search = ref('')
 const selectedId = ref<string | null>(null)
 
+// 对象目录中可被防火墙内联的对象（仅网段/范围；域名/国家无法内联到 nft 过滤规则，故不列出）
+const addressObjects = ref<PRObject[]>([])
+
 const showForm = ref(false)
 const formMode = ref<'new' | 'edit'>('new')
 const form = ref<FWPolicy>(blank())
@@ -37,7 +45,8 @@ const form = ref<FWPolicy>(blank())
 function blank(): FWPolicy {
   return {
     id: '', enabled: true, name: '', rank: 100,
-    src_zones: [], dst_zones: [], src_cidrs: [], dst_cidrs: [], services: [],
+    src_zones: [], dst_zones: [], src_cidrs: [], dst_cidrs: [],
+    src_objects: [], dst_objects: [], services: [],
     action: 'accept', nat: 'none', snat_addr: '', log: false, comment: '',
   }
 }
@@ -56,6 +65,25 @@ function zoneOptions(): string[] {
 function zoneDev(name: string): string {
   const z = zones.value.find((it) => textValue(asRecord(it).name) === name)
   return z ? textValue(asRecord(z).device, '') : ''
+}
+function objName(id: string): string {
+  return addressObjects.value.find((o) => o.id === id)?.name ?? id
+}
+function addrCell(cidrs: string[], objs: string[]): string {
+  const all = [...cidrs, ...objs.map(objName)]
+  return all.length ? all.join(', ') : 'any'
+}
+async function loadObjects() {
+  try {
+    const res = await policyRoutingApi.objects()
+    if (res.ok && res.data) {
+      addressObjects.value = (res.data.objects || []).filter(
+        (o) => o.type === 'subnet' || o.type === 'range',
+      )
+    }
+  } catch {
+    /* 非关键路径：对象列表加载失败不阻断防火墙页面 */
+  }
 }
 
 async function load() {
@@ -88,6 +116,8 @@ function normalize(r: Record<string, unknown>): FWPolicy {
     dst_zones: asArray(r.dst_zones).map(String),
     src_cidrs: asArray(r.src_cidrs).map(String),
     dst_cidrs: asArray(r.dst_cidrs).map(String),
+    src_objects: asArray(r.src_objects).map(String),
+    dst_objects: asArray(r.dst_objects).map(String),
     services: asArray(r.services).map(String),
     action: (textValue(r.action, 'accept') === 'deny' ? 'deny' : 'accept'),
     nat: (['masquerade', 'snat'].includes(textValue(r.nat, 'none')) ? textValue(r.nat, 'none') : 'none') as FWPolicy['nat'],
@@ -107,6 +137,8 @@ async function persist(next: FWPolicy[]) {
         ...p,
         src_cidrs: p.src_cidrs.filter(Boolean),
         dst_cidrs: p.dst_cidrs.filter(Boolean),
+        src_objects: p.src_objects.filter(Boolean),
+        dst_objects: p.dst_objects.filter(Boolean),
         services: p.services.filter(Boolean),
       })),
     })
@@ -201,7 +233,10 @@ const svcText = computed({
   set: (v: string) => { form.value.services = csvToLines(v) },
 })
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadObjects()
+})
 </script>
 
 <template>
@@ -249,8 +284,8 @@ onMounted(load)
             <td><strong>{{ p.name }}</strong><div v-if="p.comment" class="sub">{{ p.comment }}</div></td>
             <td>{{ p.src_zones.length ? p.src_zones.map(z => `${z}${zoneDev(z) ? '(' + zoneDev(z) + ')' : ''}`).join(', ') : 'any' }}</td>
             <td>{{ p.dst_zones.length ? p.dst_zones.join(', ') : 'any' }}</td>
-            <td class="mono">{{ p.src_cidrs.length ? p.src_cidrs.join(', ') : 'any' }}</td>
-            <td class="mono">{{ p.dst_cidrs.length ? p.dst_cidrs.join(', ') : 'any' }}</td>
+            <td class="mono">{{ addrCell(p.src_cidrs, p.src_objects) }}</td>
+            <td class="mono">{{ addrCell(p.dst_cidrs, p.dst_objects) }}</td>
             <td class="mono">{{ p.services.length ? p.services.join(', ') : 'any' }}</td>
             <td><span class="act" :class="p.action">{{ p.action === 'deny' ? '拒绝' : '允许' }}</span></td>
             <td>{{ p.nat === 'none' ? '-' : (p.nat === 'masquerade' ? 'SNAT(伪装)' : 'SNAT ' + p.snat_addr) }}</td>
@@ -296,6 +331,18 @@ onMounted(load)
         </label>
         <label>源地址（CIDR，每行一个）<textarea v-model="srcText" rows="3" placeholder="192.168.68.0/24" :disabled="saving" /></label>
         <label>目的地址（CIDR，每行一个）<textarea v-model="dstText" rows="3" placeholder="10.10.0.0/16" :disabled="saving" /></label>
+        <label class="full">源地址对象（引用对象目录中的网段/范围对象）
+          <select v-model="form.src_objects" multiple :disabled="saving">
+            <option v-for="o in addressObjects" :key="'so-' + o.id" :value="o.id">{{ o.name }}（{{ o.type === 'range' ? '范围' : '网段' }} {{ o.value }}）</option>
+          </select>
+          <span class="mini-hint">留空 = 不引用；可多选。选中对象保存时展开为 CIDR 内联到 nft 规则；之后在对象目录编辑该对象，防火墙会自动重应用。</span>
+        </label>
+        <label class="full">目的地址对象（引用对象目录中的网段/范围对象）
+          <select v-model="form.dst_objects" multiple :disabled="saving">
+            <option v-for="o in addressObjects" :key="'do-' + o.id" :value="o.id">{{ o.name }}（{{ o.type === 'range' ? '范围' : '网段' }} {{ o.value }}）</option>
+          </select>
+          <span class="mini-hint">域名 / 国家对象无法内联到 nft 过滤规则，故不在此列出。</span>
+        </label>
         <label class="full">服务<input v-model="svcText" placeholder="any 或 tcp/80, udp/53, tcp/443" :disabled="saving" /></label>
         <label class="full">注释<input v-model="form.comment" :disabled="saving" /></label>
       </div>

@@ -96,6 +96,13 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 		unboundMgr: unboundmgr.New(cfg),
 		mode:       mode,
 	}
+	// B-3: let firewall rules inline policy-routing address objects by ID.
+	// The resolver reads objects lazily at render time so edits to an object
+	// are reflected after the next firewall re-apply.
+	s.network.SetObjectResolver(func(ids []string) (map[string][]string, []string) {
+		objs, _ := s.policyRouting().GetObjects()
+		return policyrouting.ExpandObjectCIDRs(objs, ids)
+	})
 	s.proxyMode = proxymode.NewController(cfg, netMgr.ApplyWANInterface, s.lanCIDR)
 	s.proxyMode.SetDataplaneApply(s.applyProxyModeDataplane)
 	s.proxyMode.SetUCIWANMode(netMgr.UCIWANMode)
@@ -418,6 +425,7 @@ func (s *Server) buildRouter(mode string) *gin.Engine {
 		v1.PUT("/settings/singbox/logging", s.putLogging)
 		v1.POST("/settings/singbox/logging", s.putLogging)
 		v1.GET("/maintenance/config/export", s.exportConfig)
+		v1.POST("/maintenance/config/preview", s.previewConfig)
 		v1.POST("/maintenance/config/import", s.importConfig)
 		v1.GET("/system/time", s.getSystemTime)
 		v1.PUT("/system/time", s.putSystemTime)
@@ -1495,7 +1503,8 @@ func (s *Server) getUpgradePlan(c *gin.Context) {
 	s.ok(c, plan)
 }
 
-func (s *Server) checkUpgrade(c *gin.Context) {	var body struct {
+func (s *Server) checkUpgrade(c *gin.Context) {
+	var body struct {
 		ManifestURL string `json:"manifest_url"`
 	}
 	_ = c.BindJSON(&body)

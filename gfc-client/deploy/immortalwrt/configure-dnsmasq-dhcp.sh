@@ -27,6 +27,10 @@ uci -q delete dhcp.@dnsmasq[0].server
 uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353'
 uci set dhcp.@dnsmasq[0].cachesize='1000'
 uci set dhcp.@dnsmasq[0].confdir='/etc/dnsmasq.d'
+# dnsmasq 的唯一上游是本机 unbound(:5353)，由 GFC 完全管控，不存在外部 DNS
+# 投毒的 rebind 风险。开启 rebind_protection 会丢弃 unbound 返回的 RFC1918
+# 地址，导致用户配置的静态解析指向私网 IP 时经 :53 返回空结果（B-1），故关闭。
+uci set dhcp.@dnsmasq[0].rebind_protection='0'
 
 if ! uci -q get dhcp.lan >/dev/null 2>&1; then
 	uci set dhcp.lan=dhcp

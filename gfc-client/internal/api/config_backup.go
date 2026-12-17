@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,7 +22,10 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/platform"
 )
 
-const backupSchema = 1
+// schema 1: files stored base64-encoded.
+// schema 2: files stored as raw text (human-readable, editable outside the box).
+// Import accepts both 1 and 2 for backward compatibility.
+const backupSchema = 2
 
 // 功能配置：默认导出/导入。
 var backupConfigFiles = []string{
@@ -100,70 +107,16 @@ func (s *Server) importConfig(c *gin.Context) {
 	if !s.requireAdminAuth(c) {
 		return
 	}
-	fh, err := c.FormFile("file")
-	if err != nil {
-		s.fail(c, http.StatusBadRequest, "请上传 .gfcbackup 文件")
-		return
-	}
-	if fh.Size > 32<<20 {
-		s.fail(c, http.StatusBadRequest, "文件超过 32MB")
-		return
-	}
-	f, err := fh.Open()
+	archive, err := s.readBackupArchive(c)
 	if err != nil {
 		s.fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 32<<20))
+
+	items, skipped, err := s.collectImportItems(archive)
 	if err != nil {
 		s.fail(c, http.StatusBadRequest, err.Error())
 		return
-	}
-	var archive configArchive
-	if err := json.Unmarshal(raw, &archive); err != nil {
-		s.fail(c, http.StatusBadRequest, "不是有效的配置备份文件: "+err.Error())
-		return
-	}
-	if archive.Schema != backupSchema {
-		s.fail(c, http.StatusBadRequest, fmt.Sprintf("不支持的备份版本 schema=%d", archive.Schema))
-		return
-	}
-	if len(archive.Files) == 0 {
-		s.fail(c, http.StatusBadRequest, "备份文件不包含任何配置")
-		return
-	}
-
-	allowed := map[string]bool{}
-	for _, key := range backupConfigFiles {
-		allowed[key] = true
-	}
-	for _, key := range backupSecretFiles {
-		allowed[key] = true
-	}
-
-	var items []pendingImportFile
-	var skipped []string
-	for key, encoded := range archive.Files {
-		if !allowed[key] {
-			skipped = append(skipped, key)
-			continue
-		}
-		path := s.backupFilePath(key)
-		if path == "" || (strings.HasPrefix(key, "etc/") && !platform.IsOpenWrt()) {
-			skipped = append(skipped, key)
-			continue
-		}
-		data, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			s.fail(c, http.StatusBadRequest, "文件内容解码失败: "+key)
-			return
-		}
-		mode := os.FileMode(0o644)
-		if isSecretBackupFile(key) {
-			mode = 0o600
-		}
-		items = append(items, pendingImportFile{key: key, path: path, data: data, mode: mode})
 	}
 	if len(items) == 0 {
 		s.fail(c, http.StatusBadRequest, "没有可导入的配置文件")
@@ -233,6 +186,171 @@ func (s *Server) importConfig(c *gin.Context) {
 	s.ok(c, out)
 }
 
+// readBackupArchive 读取并解析上传的 .gfcbackup（不写盘），兼容 schema 1/2。
+func (s *Server) readBackupArchive(c *gin.Context) (configArchive, error) {
+	fh, err := c.FormFile("file")
+	if err != nil {
+		return configArchive{}, fmt.Errorf("请上传 .gfcbackup 文件")
+	}
+	if fh.Size > 32<<20 {
+		return configArchive{}, fmt.Errorf("文件超过 32MB")
+	}
+	f, err := fh.Open()
+	if err != nil {
+		return configArchive{}, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 32<<20))
+	if err != nil {
+		return configArchive{}, err
+	}
+	var archive configArchive
+	if err := json.Unmarshal(raw, &archive); err != nil {
+		return configArchive{}, fmt.Errorf("不是有效的配置备份文件: %w", err)
+	}
+	if archive.Schema < 1 || archive.Schema > backupSchema {
+		return configArchive{}, fmt.Errorf("不支持的备份版本 schema=%d", archive.Schema)
+	}
+	if len(archive.Files) == 0 {
+		return configArchive{}, fmt.Errorf("备份文件不包含任何配置")
+	}
+	return archive, nil
+}
+
+// decodeBackupFile 按 schema 解码备份中的文件内容：schema 1 为 base64，schema 2 为原始文本。
+func decodeBackupFile(archive configArchive, encoded string) ([]byte, error) {
+	switch archive.Schema {
+	case 1:
+		return base64.StdEncoding.DecodeString(encoded)
+	case 2:
+		return []byte(encoded), nil
+	default:
+		return nil, fmt.Errorf("不支持的备份版本 schema=%d", archive.Schema)
+	}
+}
+
+// collectImportItems 把备份文件解码为待写入项，并返回不在白名单/当前平台不适用的跳过项。
+func (s *Server) collectImportItems(archive configArchive) ([]pendingImportFile, []string, error) {
+	allowed := map[string]bool{}
+	for _, key := range backupConfigFiles {
+		allowed[key] = true
+	}
+	for _, key := range backupSecretFiles {
+		allowed[key] = true
+	}
+	var items []pendingImportFile
+	var skipped []string
+	for key, encoded := range archive.Files {
+		if !allowed[key] {
+			skipped = append(skipped, key)
+			continue
+		}
+		path := s.backupFilePath(key)
+		if path == "" || (strings.HasPrefix(key, "etc/") && !platform.IsOpenWrt()) {
+			skipped = append(skipped, key)
+			continue
+		}
+		data, err := decodeBackupFile(archive, encoded)
+		if err != nil {
+			return nil, nil, fmt.Errorf("文件内容解码失败: %s: %w", key, err)
+		}
+		mode := os.FileMode(0o644)
+		if isSecretBackupFile(key) {
+			mode = 0o600
+		}
+		items = append(items, pendingImportFile{key: key, path: path, data: data, mode: mode})
+	}
+	return items, skipped, nil
+}
+
+// previewConfig 只解析上传备份并与当前磁盘内容做 diff，不写盘、不生成自动备份，供导入前人工确认。
+func (s *Server) previewConfig(c *gin.Context) {
+	if !s.requireAdminAuth(c) {
+		return
+	}
+	archive, err := s.readBackupArchive(c)
+	if err != nil {
+		s.fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	items, skipped, err := s.collectImportItems(archive)
+	if err != nil {
+		s.fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	type fileDiff struct {
+		Key            string `json:"key"`
+		Changed        bool   `json:"changed"`
+		CurrentExists  bool   `json:"current_exists"`
+		CurrentSHA     string `json:"current_sha"`
+		NewSHA         string `json:"new_sha"`
+		CurrentPreview string `json:"current_preview"`
+		NewPreview     string `json:"new_preview"`
+	}
+	changes := make([]fileDiff, 0, len(items))
+	changedCount := 0
+	rebootRequired := false
+	restartRequired := false
+	for _, it := range items {
+		cur, curErr := os.ReadFile(it.path)
+		curExists := curErr == nil
+		curSHA := ""
+		if curExists {
+			curSHA = sha256hex(cur)
+		}
+		newSHA := sha256hex(it.data)
+		changed := !curExists || !bytes.Equal(cur, it.data)
+		if changed {
+			changedCount++
+			if strings.HasPrefix(it.key, "etc/config/") {
+				rebootRequired = true
+			}
+			if it.key == "data/gfc.env" {
+				restartRequired = true
+			}
+		}
+		changes = append(changes, fileDiff{
+			Key:            it.key,
+			Changed:        changed,
+			CurrentExists:  curExists,
+			CurrentSHA:     curSHA,
+			NewSHA:         newSHA,
+			CurrentPreview: previewText(cur),
+			NewPreview:     previewText(it.data),
+		})
+	}
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Key < changes[j].Key })
+	sort.Strings(skipped)
+
+	s.ok(c, gin.H{
+		"schema":           archive.Schema,
+		"device":           archive.Device,
+		"version":          archive.Version,
+		"created_at":       archive.CreatedAt,
+		"includes_secrets": archive.IncludesSecrets,
+		"changes":          changes,
+		"changed_count":    changedCount,
+		"total":            len(changes),
+		"skipped":          skipped,
+		"reboot_required":  rebootRequired,
+		"restart_required": restartRequired,
+	})
+}
+
+func sha256hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func previewText(b []byte) string {
+	const max = 600
+	if len(b) > max {
+		return string(b[:max]) + "…"
+	}
+	return string(b)
+}
+
 func (s *Server) buildConfigArchive(includeSecrets bool) (configArchive, error) {
 	host, _ := os.Hostname()
 	archive := configArchive{
@@ -256,7 +374,8 @@ func (s *Server) buildConfigArchive(includeSecrets bool) (configArchive, error) 
 		if err != nil {
 			continue
 		}
-		archive.Files[key] = base64.StdEncoding.EncodeToString(data)
+		// schema 2: 存原始文本，JSON 序列化时自动转义，便于在盒子外人工查看/编辑。
+		archive.Files[key] = string(data)
 	}
 	return archive, nil
 }

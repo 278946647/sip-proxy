@@ -1158,6 +1158,15 @@ export function ClientDeviceDetailPage() {
               <Descriptions.Item label="底包版本">{device.baseVersion || "未上报"}</Descriptions.Item>
               <Descriptions.Item label="架构">{device.deviceArch || "—"}</Descriptions.Item>
               <Descriptions.Item label="硬件型号">{device.boardModel || "—"}</Descriptions.Item>
+              <Descriptions.Item label="固件兼容">
+                {device.firmwareCompat === "ok" ? (
+                  <Tag color="green">兼容</Tag>
+                ) : device.firmwareCompat === "too_old" ? (
+                  <Tag color="red">版本过低（要求 ≥ {device.minFirmwareVersion || "?"}）</Tag>
+                ) : (
+                  <Tag>未知</Tag>
+                )}
+              </Descriptions.Item>
               <Descriptions.Item label="推荐版本">
                 {device.recommendedVersion ? (
                   <Tag color="green">{device.recommendedVersion}</Tag>

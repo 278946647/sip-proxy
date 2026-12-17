@@ -128,6 +128,42 @@ func objectRangeCIDRs(value string) []string {
 	return rangeToCIDRs(uint64(ipToUint32(start.To4())), uint64(ipToUint32(end.To4())))
 }
 
+// ExpandObjectCIDRs materializes a list of object IDs into their static CIDR
+// members, for inlining into firewall nft filter rules. Only subnet and range
+// objects resolve to CIDRs; fqdn and country objects cannot be inlined into a
+// plain nft filter and are returned in `skipped` so the caller can warn the
+// operator (B-3: 防火墙策略引用对象).
+func ExpandObjectCIDRs(objs []Object, ids []string) (resolved map[string][]string, skipped []string) {
+	resolved = map[string][]string{}
+	if len(ids) == 0 {
+		return resolved, nil
+	}
+	om := objectMap(objs)
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		o, ok := om[id]
+		if !ok {
+			skipped = append(skipped, id)
+			continue
+		}
+		switch o.Type {
+		case ObjectTypeSubnet:
+			if o.Value != "" {
+				resolved[id] = append(resolved[id], o.Value)
+			}
+		case ObjectTypeRange:
+			resolved[id] = append(resolved[id], objectRangeCIDRs(o.Value)...)
+		default:
+			// fqdn / country cannot be inlined into nft filter rules.
+			skipped = append(skipped, id)
+		}
+	}
+	return resolved, skipped
+}
+
 type resolvedGroupValues struct {
 	Values    []string
 	Countries []string

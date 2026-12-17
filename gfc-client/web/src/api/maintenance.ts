@@ -38,6 +38,11 @@ export const maintenanceApi = {
     form.append('file', file)
     return post<Record<string, unknown>>('/maintenance/config/import', form)
   },
+  previewConfig: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return post<Record<string, unknown>>('/maintenance/config/preview', form)
+  },
   systemTime: () => get<Record<string, unknown>>('/system/time'),
   updateSystemTime: (payload: { zonename?: string; epoch?: number }) =>
     put<Record<string, unknown>>('/system/time', payload),

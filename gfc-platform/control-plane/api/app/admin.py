@@ -245,14 +245,17 @@ async def _sync_line_code(
 
 async def _log_op(
     session: AsyncSession,
-    username: str,
+    username: Any,
     action: str,
     target: str,
     detail: str | None = None,
 ) -> None:
+    # 兼容历史调用点：部分 handler 直接传入 PlatformUser 对象而非 username 字符串，
+    # 这里统一提取 .username，避免操作日志 username 字段被序列化成整个用户 JSON（B-7）。
+    uname = getattr(username, "username", None) or username
     session.add(
         OperationLog(
-            username=username,
+            username=uname,
             action=action,
             target=target,
             detail=detail,
@@ -1023,6 +1026,7 @@ async def get_line(line_id: int, session: AsyncSession = Depends(get_session)) -
 async def create_line(
     body: LineCreateIn,
     session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
 ) -> LineDetailOut:
     node = await session.get(Node, body.node_id)
     if not node:
@@ -1079,7 +1083,7 @@ async def create_line(
         socks_remark=body.socks_remark,
         status="active",
         is_enabled=True,
-        created_by=body.created_by,
+        created_by=operator.username,
         transport=transport,
         min_firmware_version=body.min_firmware_version
         or ("2.2.0" if transport == "awg" else None),
@@ -1129,7 +1133,7 @@ async def create_line(
         await _sync_line_code(session, line, node, commit=False)
     await _log_op(
         session,
-        body.created_by,
+        operator.username,
         "create_line",
         tid,
         f"node={node.name} transport={transport}",
@@ -2771,6 +2775,13 @@ def _client_device_list_item(
             subscribed_ids = [int(i) for i in json.loads(device.subscribed_object_group_ids)]
         except (json.JSONDecodeError, ValueError, TypeError):
             subscribed_ids = None
+    min_fv = getattr(line, "min_firmware_version", None) if line is not None else None
+    if line is None or not device.agent_version:
+        firmware_compat = "unknown"
+    elif _firmware_supports(device, line):
+        firmware_compat = "ok"
+    else:
+        firmware_compat = "too_old"
     return ClientDeviceListItem(
         id=device.id,
         name=device.name,
@@ -2799,6 +2810,8 @@ def _client_device_list_item(
         base_version=device.base_version,
         board_model=device.board_model,
         device_arch=device.device_arch,
+        min_firmware_version=min_fv,
+        firmware_compat=firmware_compat,
         created_at=device.created_at,
         subscribed_object_group_ids=subscribed_ids,
         group_ids=group_ids or [],

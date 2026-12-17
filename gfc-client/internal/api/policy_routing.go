@@ -38,6 +38,70 @@ func (s *Server) policyRouting() *policyrouting.Service {
 	return svc
 }
 
+// applyPolicyRoutingFromStore reconciles the live nft dataplane to whatever is
+// currently saved on disk. It runs automatically after every policy-routing
+// mutation so deletions/edits take effect immediately instead of requiring a
+// manual "应用到数据面" click (B-5). Apply failures are best-effort: the save
+// already succeeded, so the apply outcome is surfaced in the response rather
+// than failing the request.
+func (s *Server) applyPolicyRoutingFromStore() gin.H {
+	if s.tunnels != nil {
+		_ = s.tunnels.ApplyAll()
+	}
+	res, err := s.policyRouting().Apply(policyrouting.ApplyInput{})
+	out := gin.H{"applied": false, "note": res.DataplaneNote}
+	if res.DataplaneApplied {
+		out["applied"] = true
+	}
+	if err != nil {
+		out["error"] = err.Error()
+	}
+	return out
+}
+
+// applyFirewall re-renders and re-applies the unified firewall table. Used
+// after an object is created/edited/deleted so any firewall policy that
+// inlines that object's CIDRs picks up the change (B-3: 编辑对象需重应用).
+func (s *Server) applyFirewall() gin.H {
+	out := gin.H{"applied": false}
+	if s.network == nil {
+		return out
+	}
+	reload, err := s.network.ApplyFirewallPolicies()
+	out["reload"] = reload
+	if err == nil {
+		out["applied"] = true
+	} else {
+		out["error"] = err.Error()
+	}
+	return out
+}
+
+// firewallRefsToObject returns the names of firewall policies that reference
+// the given object ID in their src_objects / dst_objects. Used to block
+// deleting an object that is still inlined into an active firewall rule (B-3).
+func (s *Server) firewallRefsToObject(id string) []string {
+	if s.network == nil {
+		return nil
+	}
+	var names []string
+	for _, p := range s.network.LoadFW().Policies {
+		for _, oid := range p.SrcObjects {
+			if oid == id {
+				names = append(names, p.Name)
+				break
+			}
+		}
+		for _, oid := range p.DstObjects {
+			if oid == id {
+				names = append(names, p.Name)
+				break
+			}
+		}
+	}
+	return names
+}
+
 // failLuCI returns HTTP 200 with ok=false so BusyBox wget (used by luci-app-gfc)
 // can read the JSON error. wget -qO- on HTTP 4xx exits 8 with empty stdout
 // ("wget exit 8") and hides the real message.
@@ -107,7 +171,7 @@ func (s *Server) postPolicyRoutingObjects(c *gin.Context) {
 		s.failPolicyRouting(c, err)
 		return
 	}
-	s.ok(c, gin.H{"object": obj})
+	s.ok(c, gin.H{"object": obj, "apply": s.applyPolicyRoutingFromStore(), "fw_reload": s.applyFirewall()})
 }
 
 func (s *Server) putPolicyRoutingObject(c *gin.Context) {
@@ -121,15 +185,21 @@ func (s *Server) putPolicyRoutingObject(c *gin.Context) {
 		s.failPolicyRouting(c, err)
 		return
 	}
-	s.ok(c, gin.H{"object": obj})
+	s.ok(c, gin.H{"object": obj, "apply": s.applyPolicyRoutingFromStore(), "fw_reload": s.applyFirewall()})
 }
 
 func (s *Server) deletePolicyRoutingObject(c *gin.Context) {
-	if err := s.policyRouting().DeleteObject(c.Param("id")); err != nil {
+	id := c.Param("id")
+	// B-3: block deletion if a firewall policy still inlines this object.
+	if refs := s.firewallRefsToObject(id); len(refs) > 0 {
+		s.failLuCI(c, "对象被防火墙策略 "+strings.Join(refs, "、")+" 引用，无法删除（请先从防火墙策略中移除该对象）")
+		return
+	}
+	if err := s.policyRouting().DeleteObject(id); err != nil {
 		s.failPolicyRouting(c, err)
 		return
 	}
-	s.ok(c, gin.H{"ok": true})
+	s.ok(c, gin.H{"ok": true, "apply": s.applyPolicyRoutingFromStore(), "fw_reload": s.applyFirewall()})
 }
 
 // ---- local application library ----
@@ -154,7 +224,7 @@ func (s *Server) postPolicyRoutingApp(c *gin.Context) {
 		s.failPolicyRouting(c, err)
 		return
 	}
-	s.ok(c, gin.H{"app": app})
+	s.ok(c, gin.H{"app": app, "apply": s.applyPolicyRoutingFromStore()})
 }
 
 func (s *Server) putPolicyRoutingApp(c *gin.Context) {
@@ -168,7 +238,7 @@ func (s *Server) putPolicyRoutingApp(c *gin.Context) {
 		s.failPolicyRouting(c, err)
 		return
 	}
-	s.ok(c, gin.H{"app": app})
+	s.ok(c, gin.H{"app": app, "apply": s.applyPolicyRoutingFromStore()})
 }
 
 func (s *Server) deletePolicyRoutingApp(c *gin.Context) {
@@ -176,7 +246,7 @@ func (s *Server) deletePolicyRoutingApp(c *gin.Context) {
 		s.failPolicyRouting(c, err)
 		return
 	}
-	s.ok(c, gin.H{"ok": true})
+	s.ok(c, gin.H{"ok": true, "apply": s.applyPolicyRoutingFromStore()})
 }
 
 func (s *Server) getPolicyRoutingGroups(c *gin.Context) {
@@ -201,7 +271,7 @@ func (s *Server) putPolicyRoutingGroups(c *gin.Context) {
 		s.failPolicyRouting(c, err)
 		return
 	}
-	s.ok(c, gin.H{"groups": groups})
+	s.ok(c, gin.H{"groups": groups, "apply": s.applyPolicyRoutingFromStore()})
 }
 
 func (s *Server) getPolicyRoutingPolicies(c *gin.Context) {
@@ -226,7 +296,7 @@ func (s *Server) putPolicyRoutingPolicies(c *gin.Context) {
 		s.failLuCI(c, err.Error())
 		return
 	}
-	s.ok(c, gin.H{"policies": policies})
+	s.ok(c, gin.H{"policies": policies, "apply": s.applyPolicyRoutingFromStore()})
 }
 
 func (s *Server) postPolicyRoutingApply(c *gin.Context) {
@@ -292,6 +362,7 @@ func (s *Server) putPolicyRoutingSettings(c *gin.Context) {
 		s.failLuCI(c, err.Error())
 		return
 	}
+	s.applyPolicyRoutingFromStore()
 	s.ok(c, s.policyRouting().GetSettings())
 }
 

@@ -297,6 +297,15 @@ def build_plan(
             base_version=base_version,
             arch=arch,
         )
+    if target_row.get("status") == "archived":
+        return UpgradePlanOut(
+            from_version=src,
+            to_version=dst,
+            allowed=False,
+            reason=f"目标版本 {dst} 已归档（archived），不再作为升级目标；如需启用请在版本矩阵中恢复为 supported/current",
+            base_version=base_version,
+            arch=arch,
+        )
 
     seq = _walk_path(releases, src, dst)
     if seq is None:

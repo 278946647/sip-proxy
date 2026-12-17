@@ -46,6 +46,12 @@ Patch
 - **静态路由 500：** 后端保存失败写 syslog（`network routes apply failed`），前端优先展示后端 `error.message`，不再只有裸 `AxiosError`
 - **节点出口探针（node_agent 0.4.2）：** 后台周期探测境外 HTTPS 204 与国内 HTTP 204，随心跳上报 `metrics.egress`；平台落库 `nodes.egress_ok/egress_reason/egress_checked_at`，异常发 `node_egress_blocked` 告警
 - **degraded 拦截：** `egress_ok=false` 的节点上 `/activate` 返回 409、刷新线码接口需 `force=true`；节点列表新增「出口」列
+- **设备身份稳定（P1，客户端）：** `device_key` 改用物理网卡 `eth0` 的 MAC，跳过 `dummy0`/`br-lan` 等虚拟设备，修复同一盒子刷码后身份漂移成多台设备
+- **静态路由走对口（P2，客户端）：** 携带 `device` 未指定 `kind` 的路由兜底为 `kind=dev`，避免被当成 UCI `wan` 路由下到 `eth0`
+- **路由设备校验（P3，客户端）：** 保存前校验 `kind=dev` 路由设备存在于 `net.Interfaces()`，非法设备返回错误且不入库
+- **保存路由不瞬断（P4，客户端）：** 静态路由保存改增量 `uci commit` + `ubus call network reload` + 写内核路由，不再 `restart network/dnsmasq/gfc-routing`；`apply-network` 全量路径不变
+- **激活提速（P5，客户端）：** 策略路由重试由固定 `sleep 20s` 改轮询 `awg0`/`gfctun` 就绪即起，AWG 激活到出口生效从 ~40s 降到 ~15s；20s 兜底不变
+- **清场不抢跑（P7，客户端）：** 策略路由重试期间若已清场（直连）或失凭据则跳过，避免与 decommission 竞争
 
 ### 升级
 - 同 Major 直升：是（`2.2.x` → `2.2.4`）

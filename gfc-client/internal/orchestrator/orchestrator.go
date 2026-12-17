@@ -3,10 +3,12 @@ package orchestrator
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
@@ -464,7 +466,23 @@ func (o *Orchestrator) applyTrafficShaping() []string {
 	return nil
 }
 
+var (
+	dnsReloadMu      sync.Mutex
+	lastDNSRestartAt time.Time
+)
+
+// minDNSRestartGap serializes unbound restarts. Two rapid restarts (e.g. the
+// user clicking "save" twice in a row, or two API saves back-to-back) make
+// procd's stop/start race on unbound's control socket / pidfile, which can
+// crash unbound on startup with a segfault (B-2). Gapping restarts removes the
+// race; a readiness probe + single retry ensures we never report success while
+// unbound is still crash-looping.
+const minDNSRestartGap = 1500 * time.Millisecond
+
 func (o *Orchestrator) ReloadDNS() (bool, string) {
+	dnsReloadMu.Lock()
+	defer dnsReloadMu.Unlock()
+
 	if o.LoadBundle() == nil {
 		if o.hasLastGoodActiveTun() {
 			return true, "bundle missing; kept last-good dns"
@@ -477,7 +495,45 @@ func (o *Orchestrator) ReloadDNS() (bool, string) {
 	if err := unbound.CheckConfig(o.cfg.Paths.UnboundConfig); err != nil {
 		return false, err.Error()
 	}
-	return true, o.restartUnit(config.ServiceUnbound)
+	// Throttle: ensure a minimum gap since the previous restart so rapid saves
+	// cannot pile up overlapping procd stop/start cycles.
+	if wait := minDNSRestartGap - time.Since(lastDNSRestartAt); wait > 0 {
+		time.Sleep(wait)
+	}
+	msg := o.restartUnit(config.ServiceUnbound)
+	lastDNSRestartAt = time.Now()
+	if waitUnboundReady(10 * time.Second) {
+		return true, msg
+	}
+	// unbound failed to come up (the race produced a crash-loop); retry once.
+	retryMsg := o.restartUnit(config.ServiceUnbound)
+	lastDNSRestartAt = time.Now()
+	if waitUnboundReady(10 * time.Second) {
+		return true, msg + "; " + retryMsg + " (recovered after retry)"
+	}
+	return false, msg + "; " + retryMsg + "; unbound 重启后未就绪"
+}
+
+// waitUnboundReady polls the unbound listener until it accepts a TCP connection
+// or the timeout elapses. On OpenWrt/ImmortalWrt unbound is moved to :5353
+// (dnsmasq owns :53); elsewhere it stays on :53.
+func waitUnboundReady(timeout time.Duration) bool {
+	addr := "127.0.0.1:53"
+	if platform.IsOpenWrt() {
+		addr = "127.0.0.1:5353"
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // ReloadSingbox re-renders then AlignBindWithProxyMode: transparent omits bind

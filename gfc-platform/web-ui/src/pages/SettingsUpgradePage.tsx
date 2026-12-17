@@ -106,6 +106,7 @@ const STATUS_COLOR: Record<string, string> = {
   supported: "blue",
   planned: "gold",
   eol: "default",
+  archived: "default",
 };
 
 function formatBytes(n: number) {
@@ -467,6 +468,7 @@ function MatrixPanel({
   const [cols, setCols] = useVisibleCols(RELEASE_STORAGE, RELEASE_KEYS);
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
   const [editRow, setEditRow] = useState<Release | null>(null);
   const [editForm] = Form.useForm();
   const [importOpen, setImportOpen] = useState(false);
@@ -475,7 +477,12 @@ function MatrixPanel({
   const filtered = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return releases.filter((r) => {
-      if (statusFilter && r.status !== statusFilter) return false;
+      // 显式按状态筛选时，尊重筛选（含 archived 人工审核视图）；否则默认隐藏归档版本。
+      if (statusFilter) {
+        if (r.status !== statusFilter) return false;
+      } else if (!showArchived && r.status === "archived") {
+        return false;
+      }
       if (!kw) return true;
       return (
         r.version.toLowerCase().includes(kw) ||
@@ -483,7 +490,9 @@ function MatrixPanel({
         (r.requires_base ?? "").toLowerCase().includes(kw)
       );
     });
-  }, [releases, q, statusFilter]);
+  }, [releases, q, statusFilter, showArchived]);
+
+  const archivedCount = releases.filter((r) => r.status === "archived").length;
 
   const doImport = async () => {
     const file = importFile[0]?.originFileObj;
@@ -628,10 +637,18 @@ function MatrixPanel({
             { value: "supported", label: "supported" },
             { value: "planned", label: "planned" },
             { value: "eol", label: "eol" },
+            { value: "archived", label: "archived（归档）" },
           ]}
+        />
+        <Switch
+          checked={showArchived}
+          onChange={setShowArchived}
+          checkedChildren="显示归档"
+          unCheckedChildren="隐藏归档"
         />
         <Typography.Text type="secondary">
           匹配 {filtered.length} / {releases.length}
+          {archivedCount > 0 ? `（已归档 ${archivedCount} 个，默认隐藏）` : ""}
         </Typography.Text>
         {writable ? (
           <Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>
@@ -687,6 +704,10 @@ function MatrixPanel({
                 { value: "supported", label: "supported" },
                 { value: "planned", label: "planned" },
                 { value: "eol", label: "eol" },
+                {
+                  value: "archived",
+                  label: "archived（归档：不占主列表、不作为 OTA 目标）",
+                },
               ]}
             />
           </Form.Item>

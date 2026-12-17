@@ -110,6 +110,10 @@ export type ClientDeviceListItem = {
   boardModel: string | null;
   deviceArch: string | null;
   recommendedVersion: string | null;
+  /** 线路要求的最低固件版本（无线路/未设置时为 null） */
+  minFirmwareVersion: string | null;
+  /** 盒子固件与线路要求的兼容状态 */
+  firmwareCompat: "ok" | "too_old" | "unknown";
   createdAt: string;
   subscribedObjectGroupIds: number[] | null;
   /** 所属设备分组 id（多对多，平台组织维度） */
@@ -494,6 +498,8 @@ export function mapClientDevice(raw: Record<string, unknown>): ClientDeviceListI
     boardModel: (raw.board_model as string | null) ?? null,
     deviceArch: (raw.device_arch as string | null) ?? null,
     recommendedVersion: (raw.recommended_version as string | null) ?? null,
+    minFirmwareVersion: (raw.min_firmware_version as string | null) ?? null,
+    firmwareCompat: ((raw.firmware_compat as string) || "unknown") as ClientDeviceListItem["firmwareCompat"],
     createdAt: raw.created_at as string,
     subscribedObjectGroupIds: (raw.subscribed_object_group_ids as number[] | null) ?? null,
     groupIds: (raw.group_ids as number[] | null) ?? [],

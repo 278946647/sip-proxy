@@ -57,6 +57,7 @@ const COLUMN_OPTIONS = [
   { key: "line", label: "关联线路" },
   { key: "routing", label: "代理模式" },
   { key: "agentVersion", label: "Agent 版本" },
+  { key: "firmwareCompat", label: "固件兼容" },
   { key: "lastSeen", label: "最后在线" },
   { key: "actions", label: "操作" },
 ] as const;
@@ -67,6 +68,8 @@ const DEFAULT_VISIBLE_COLUMNS = [
   "management",
   "service",
   "line",
+  "agentVersion",
+  "firmwareCompat",
   "lastSeen",
   "actions",
 ];
@@ -476,6 +479,19 @@ export function ClientDevicesPage() {
       key: "agentVersion",
       title: "Agent 版本",
       render: (_, row) => row.agentVersion || "—",
+    },
+    {
+      key: "firmwareCompat",
+      title: "固件兼容",
+      render: (_, row) => {
+        const c = row.firmwareCompat;
+        if (c === "ok") return <Tag color="green">兼容</Tag>;
+        if (c === "too_old")
+          return (
+            <Tag color="red">版本过低（要求 ≥ {row.minFirmwareVersion || "?"}）</Tag>
+          );
+        return <Tag>未知</Tag>;
+      },
     },
     {
       key: "lastSeen",

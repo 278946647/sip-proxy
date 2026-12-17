@@ -16,11 +16,19 @@ import (
 )
 
 type Manager struct {
-	cfg *config.Config
+	cfg         *config.Config
+	objResolver func(ids []string) (map[string][]string, []string)
 }
 
 func New(cfg *config.Config) *Manager {
 	return &Manager{cfg: cfg}
+}
+
+// SetObjectResolver injects a function that expands policy-routing object IDs
+// into CIDRs, used to inline referenced objects into firewall rules (B-3).
+// nil means object references are ignored (firewall falls back to raw CIDRs).
+func (m *Manager) SetObjectResolver(fn func(ids []string) (map[string][]string, []string)) {
+	m.objResolver = fn
 }
 
 func (m *Manager) Status() map[string]any {
@@ -45,19 +53,19 @@ func (m *Manager) Status() map[string]any {
 		}
 	}
 	return map[string]any{
-		"wan":         wan,
-		"lan":         lan,
-		"interfaces":  ListInterfaceDetails(),
-		"lanAddress":  lanAddress,
-		"lanNetwork":  lanNetwork,
-		"gateway":     lanAddress,
-		"dhcp":        map[string]any{"enabled": lan != "", "interface": lan},
-		"bridge":      m.loadBridge(),
-		"wanConfig":   m.LoadWAN(),
-		"dhcpConfig":  m.LoadDHCP(),
-		"routes":      m.LoadRoutes(),
-		"vlan":        m.LoadVLAN(),
-		"zones":       m.LoadZones().Zones,
+		"wan":        wan,
+		"lan":        lan,
+		"interfaces": ListInterfaceDetails(),
+		"lanAddress": lanAddress,
+		"lanNetwork": lanNetwork,
+		"gateway":    lanAddress,
+		"dhcp":       map[string]any{"enabled": lan != "", "interface": lan},
+		"bridge":     m.loadBridge(),
+		"wanConfig":  m.LoadWAN(),
+		"dhcpConfig": m.LoadDHCP(),
+		"routes":     m.LoadRoutes(),
+		"vlan":       m.LoadVLAN(),
+		"zones":      m.LoadZones().Zones,
 	}
 }
 

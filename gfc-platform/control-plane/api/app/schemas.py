@@ -747,6 +747,10 @@ class ClientDeviceListItem(BaseModel):
     board_model: str | None = None
     device_arch: str | None = None
     recommended_version: str | None = None
+    # 线路要求的最低固件版本；无线路或未设置时为 None。
+    min_firmware_version: str | None = None
+    # 盒子固件与线路要求的兼容状态：ok / too_old / unknown。
+    firmware_compat: str = "unknown"
     created_at: dt.datetime
     subscribed_object_group_ids: list[int] | None = None
     # 所属设备分组 id（多对多）；平台组织维度，不下发盒子。
@@ -961,7 +965,9 @@ class VersionReleaseOut(BaseModel):
 
 
 class VersionReleaseUpdateIn(BaseModel):
-    status: str | None = Field(default=None, pattern="^(current|supported|planned|eol)$")
+    status: str | None = Field(
+        default=None, pattern="^(current|supported|planned|eol|archived)$"
+    )
     channels: dict[str, Any] | None = None
     requires_base: str | None = None
     is_recommended: bool | None = None

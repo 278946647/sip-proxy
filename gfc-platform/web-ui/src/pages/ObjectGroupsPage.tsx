@@ -513,6 +513,14 @@ export function ObjectGroupsPage() {
         </Space>
       </div>
 
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="对象组仅在订阅到客户端设备后才会同步下发到盒子"
+        description="请到「客户端管理」的设备详情中订阅对象组；未订阅的对象组不会出现在盒子上，编辑对象组内容后，已订阅的设备下次同步会自动更新。"
+      />
+
       <Space size="middle" style={{ marginBottom: 16 }} wrap>
         <Tag
           color={statusFilter === "all" ? "processing" : "default"}

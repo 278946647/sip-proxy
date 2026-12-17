@@ -122,6 +122,9 @@ func (s *Service) ApplyDataplane(groups []Group, policies []Policy, env Env) err
 			return err
 		}
 	}
+	// NOTE: orphan usr_* set pruning happens AFTER the overlay is applied
+	// below (see pruneStaleUserSets call post nft -f). Pruning earlier would
+	// fail because stale kernel rules still reference the doomed sets.
 	if err := saveDomainMapFileLocked(s.domainMapPath(), domMap); err != nil {
 		domainMapFileMu.Unlock()
 		return err
@@ -180,6 +183,10 @@ func (s *Service) ApplyDataplane(groups []Group, policies []Policy, env Env) err
 		}
 		return fmt.Errorf("nft apply 失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
+	// Prune orphan usr_* sets now that the new overlay is in place: stale
+	// rules that referenced them have been replaced, so the kernel will let
+	// us delete the sets (B-5: apply 后孤立 nft 集残留).
+	_ = pruneStaleUserSets(needed)
 	note := dataplaneOK()
 	if domainWarn > 0 {
 		note = fmt.Sprintf("%s；警告：%d 个域名经 unbound 未解析到 A 记录（usr_dom 可能不完整）", note, domainWarn)
@@ -320,6 +327,42 @@ func nftChainExists(name string) bool {
 
 func nftSetExists(name string) bool {
 	return exec.Command("nft", "list", "set", "inet", "gfc", name).Run() == nil
+}
+
+// pruneStaleUserSets deletes usr_* nft sets not referenced by any active
+// policy. Needed set names are kept; every other usr_* set in table inet gfc
+// is removed so the kernel matches the saved config after deletions (B-5).
+func pruneStaleUserSets(needed []Group) error {
+	keep := map[string]bool{}
+	for _, g := range needed {
+		if n := setNameFor(g); n != "" {
+			keep[n] = true
+		}
+	}
+	// nftables v1.1.1 rejects "list sets inet gfc" with a syntax error, so we
+	// enumerate via "list table inet gfc", whose body contains lines like:
+	//   set usr_dst_grp_xxx {
+	out, err := exec.Command("nft", "list", "table", "inet", "gfc").CombinedOutput()
+	if err != nil {
+		// Table missing or nft unavailable — nothing to prune.
+		return nil
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "set ") {
+			continue
+		}
+		fields := strings.Fields(strings.TrimPrefix(line, "set "))
+		if len(fields) == 0 {
+			continue
+		}
+		name := fields[0]
+		if name == "" || !strings.HasPrefix(name, "usr_") || keep[name] {
+			continue
+		}
+		_ = exec.Command("nft", "delete", "set", "inet", "gfc", name).Run()
+	}
+	return nil
 }
 
 func addSetElementsTimeout(set string, ips []string, timeout time.Duration) error {

@@ -120,6 +120,21 @@ GFC 是**企业级跨境边缘网关 + 管控平台**，不是消费级「VPN Ap
 
 ---
 
+### 3.4 v2.2.4 冒烟修复专项回归（commit 1429c98，客户端）
+
+> 本次仅改 `gfc-client`，平台与转发节点不回归代码；但**设备身份**与**路由/清场联动**需跨端联验。完整可执行用例见 `docs/releases/notes/v2.2.4.md` 第 5 节与下方「平台—客户端联动测试清单」。
+
+| ID | 修复点 | 回归要点 | 期望 |
+|----|--------|----------|------|
+| RG-P1 | device_key 用 eth0 MAC | 盒子反复刷码/重启后平台不新增重复设备；`device_key` 跨重启稳定 | 复用同一设备记录，无漂移 |
+| RG-P2 | device→kind=dev 兜底 | 保存 `device=awg0`（不带 kind）路由 | `ip route` 显示 `dev awg0`，非 `dev eth0` |
+| RG-P3 | 设备存在性校验 | 保存 `device=nonexist0` 路由 | 返回错误（非 200），不入库 |
+| RG-P4 | 增量 reload 不瞬断 | 保存静态路由期间 `ping 8.8.8.8` 不断；`/etc/init.d/network` 无 restart | 业务不瞬断，路由生效 |
+| RG-P5 | 激活提速 | 刷码→出口生效计时 | ~12–15s（原 ~38–43s） |
+| RG-P7 | 清场不抢跑 | 退库/401 清场窗口内观察 agent 日志 | 无 `routing retry ... start ok` 与 decommission 交叠 |
+
+---
+
 ## 4. 分流与上网路径测试（核心）
 
 ### 4.1 客户端 `split`（默认生产）

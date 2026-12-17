@@ -15,20 +15,26 @@ import (
 // FWPolicy 是统一（Forti 风格）防火墙策略：一条策略同时表达匹配、动作与 NAT。
 // 编译后落到 nft 的 forward（filter）与 postrouting（snat）两条链，UI 只呈现一条。
 type FWPolicy struct {
-	ID        string   `json:"id"`
-	Enabled   bool     `json:"enabled"`
-	Name      string   `json:"name"`
-	Rank      int      `json:"rank"`
-	SrcZones  []string `json:"src_zones,omitempty"`
-	DstZones  []string `json:"dst_zones,omitempty"`
-	SrcCIDRs  []string `json:"src_cidrs,omitempty"`
-	DstCIDRs  []string `json:"dst_cidrs,omitempty"`
-	Services  []string `json:"services,omitempty"`
-	Action    string   `json:"action"` // accept | deny
-	NAT       string   `json:"nat,omitempty"` // none | masquerade | snat
-	SNATAddr  string   `json:"snat_addr,omitempty"`
-	Log       bool     `json:"log"`
-	Comment   string   `json:"comment,omitempty"`
+	ID       string   `json:"id"`
+	Enabled  bool     `json:"enabled"`
+	Name     string   `json:"name"`
+	Rank     int      `json:"rank"`
+	SrcZones []string `json:"src_zones,omitempty"`
+	DstZones []string `json:"dst_zones,omitempty"`
+	SrcCIDRs []string `json:"src_cidrs,omitempty"`
+	DstCIDRs []string `json:"dst_cidrs,omitempty"`
+	// SrcObjects / DstObjects reference policy-routing address objects by ID.
+	// At render time they are expanded to CIDRs and inlined alongside
+	// SrcCIDRs/DstCIDRs (B-3: 防火墙策略引用对象). fqdn/country objects are
+	// skipped with a warning because nft filter rules cannot inline them.
+	SrcObjects []string `json:"src_objects,omitempty"`
+	DstObjects []string `json:"dst_objects,omitempty"`
+	Services   []string `json:"services,omitempty"`
+	Action     string   `json:"action"`        // accept | deny
+	NAT        string   `json:"nat,omitempty"` // none | masquerade | snat
+	SNATAddr   string   `json:"snat_addr,omitempty"`
+	Log        bool     `json:"log"`
+	Comment    string   `json:"comment,omitempty"`
 }
 
 type FWDoc struct {
@@ -134,8 +140,8 @@ func (m *Manager) RenderFirewall(zones []Zone) (string, bool, int) {
 		}
 		natCount++
 		expr := ""
-		if len(p.SrcCIDRs) > 0 {
-			expr = "ip saddr { " + strings.Join(p.SrcCIDRs, ", ") + " } "
+		if src := m.expandCIDRs(p.SrcCIDRs, p.SrcObjects); len(src) > 0 {
+			expr = "ip saddr { " + strings.Join(src, ", ") + " } "
 		}
 		if wan != "" {
 			expr += fmt.Sprintf("oifname %q ", wan)
@@ -155,6 +161,32 @@ func (m *Manager) RenderFirewall(zones []Zone) (string, bool, int) {
 		b.WriteString("  }\n}\n")
 	}
 	return b.String(), natCount > 0, enabled
+}
+
+// expandCIDRs merges raw CIDRs with the CIDRs materialized from referenced
+// policy-routing object IDs, de-duplicating the result. Used by both the
+// filter-chain matcher and the SNAT matcher so object edits are reflected
+// after a firewall re-apply (B-3).
+func (m *Manager) expandCIDRs(raw []string, objIDs []string) []string {
+	out := make([]string, 0, len(raw)+len(objIDs))
+	out = append(out, raw...)
+	if m.objResolver != nil && len(objIDs) > 0 {
+		exp, _ := m.objResolver(objIDs)
+		for _, id := range objIDs {
+			out = append(out, exp[id]...)
+		}
+	}
+	seen := map[string]bool{}
+	uniq := out[:0]
+	for _, c := range out {
+		c = strings.TrimSpace(c)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		uniq = append(uniq, c)
+	}
+	return uniq
 }
 
 func (m *Manager) renderFilterRules(p FWPolicy, zoneDev map[string]string) []string {
@@ -205,11 +237,11 @@ func (m *Manager) renderFilterRules(p FWPolicy, zoneDev map[string]string) []str
 	if z := oifExpr(p.DstZones); z != "" {
 		base = append(base, strings.TrimSpace(z))
 	}
-	if len(p.SrcCIDRs) > 0 {
-		base = append(base, "ip saddr { "+strings.Join(p.SrcCIDRs, ", ")+" }")
+	if src := m.expandCIDRs(p.SrcCIDRs, p.SrcObjects); len(src) > 0 {
+		base = append(base, "ip saddr { "+strings.Join(src, ", ")+" }")
 	}
-	if len(p.DstCIDRs) > 0 {
-		base = append(base, "ip daddr { "+strings.Join(p.DstCIDRs, ", ")+" }")
+	if dst := m.expandCIDRs(p.DstCIDRs, p.DstObjects); len(dst) > 0 {
+		base = append(base, "ip daddr { "+strings.Join(dst, ", ")+" }")
 	}
 
 	tcpPorts, udpPorts := parseServices(p.Services)
