@@ -215,6 +215,7 @@ export function ClientDevicesPage() {
   const [tombLoading, setTombLoading] = useState(false);
   const [tombSearch, setTombSearch] = useState("");
   const [tombOnlyReclaimed, setTombOnlyReclaimed] = useState<"unclaimed" | "reclaimed" | "all">("unclaimed");
+  const [tombOnlineFilter, setTombOnlineFilter] = useState<"all" | "online" | "offline">("all");
   const [tombSelected, setTombSelected] = useState<number[]>([]);
   const [tombPolicy, setTombPolicy] = useState<TombPolicy | null>(null);
   const perms = permissionsFromUser(getUser());
@@ -255,8 +256,23 @@ export function ClientDevicesPage() {
 
   const loadTombPolicy = async () => {
     try {
-      const res = await apiGet<TombPolicy>("/admin/settings/tombstone-policy");
-      setTombPolicy(res);
+      const res = await apiGet<Record<string, unknown>>("/admin/settings/tombstone-policy");
+      // 后端返回蛇形 force_offline_purge（FastAPI 默认按字段名序列化），
+      // 前端 apiGet 不做 camelize，这里统一映射为驼峰 forceOfflinePurge，
+      // 避免字段不匹配导致 forceOfflinePurge 为 undefined、渲染时读 .enabled 崩溃白屏。
+      const raw = (res.forceOfflinePurge ?? res.force_offline_purge) as
+        | { enabled?: unknown; afterDays?: unknown; after_days?: unknown }
+        | undefined;
+      if (raw && typeof raw === "object") {
+        setTombPolicy({
+          forceOfflinePurge: {
+            enabled: Boolean(raw.enabled),
+            afterDays: Number(raw.afterDays ?? raw.after_days ?? 90) || 90,
+          },
+        });
+      } else {
+        setTombPolicy(null);
+      }
     } catch {
       // 策略加载失败不阻塞列表，按默认（禁止离线删除）处理
     }
@@ -273,22 +289,22 @@ export function ClientDevicesPage() {
   const tombCanDelete = (row: TombstoneRow) => {
     if (row.reclaimedAt) return true;
     if (row.online) return true;
-    if (!tombPolicy?.forceOfflinePurge.enabled) return false;
-    return retiredDays(row.retiredAt) >= tombPolicy.forceOfflinePurge.afterDays;
+    if (!tombPolicy?.forceOfflinePurge?.enabled) return false;
+    return retiredDays(row.retiredAt) >= tombPolicy?.forceOfflinePurge?.afterDays;
   };
 
   // 该行是否走 force 离线删除（离线且满足超时）
   const tombNeedsForce = (row: TombstoneRow) =>
     !row.reclaimedAt &&
     !row.online &&
-    Boolean(tombPolicy?.forceOfflinePurge.enabled) &&
-    retiredDays(row.retiredAt) >= (tombPolicy?.forceOfflinePurge.afterDays ?? 0);
+    Boolean(tombPolicy?.forceOfflinePurge?.enabled) &&
+    retiredDays(row.retiredAt) >= (tombPolicy?.forceOfflinePurge?.afterDays ?? 0);
 
   const tombDeleteDisabledReason = (row: TombstoneRow) => {
     if (row.reclaimedAt || row.online) return null;
-    if (!tombPolicy?.forceOfflinePurge.enabled) return "设备离线，需待设备上线并确认在控后再删除";
-    const remain = tombPolicy.forceOfflinePurge.afterDays - retiredDays(row.retiredAt);
-    if (remain > 0) return `设备离线，退库未满 ${tombPolicy.forceOfflinePurge.afterDays} 天（还差 ${remain} 天）`;
+    if (!tombPolicy?.forceOfflinePurge?.enabled) return "设备离线，需待设备上线并确认在控后再删除";
+    const remain = tombPolicy?.forceOfflinePurge?.afterDays - retiredDays(row.retiredAt);
+    if (remain > 0) return `设备离线，退库未满 ${tombPolicy?.forceOfflinePurge?.afterDays} 天（还差 ${remain} 天）`;
     return null;
   };
 
@@ -367,7 +383,7 @@ export function ClientDevicesPage() {
           </Typography.Text>
           {force ? (
             <Typography.Text type="warning">
-              包含离线超过 {tombPolicy?.forceOfflinePurge.afterDays} 天的设备，将以 force 方式删除。
+              包含离线超过 {tombPolicy?.forceOfflinePurge?.afterDays} 天的设备，将以 force 方式删除。
               请确认设备已确认失联/损毁——删除后无法再通过平台看到该设备上线。
             </Typography.Text>
           ) : null}
@@ -422,6 +438,12 @@ export function ClientDevicesPage() {
     () => new Map<number, DeviceGroup>(groups.map((g) => [g.id, g])),
     [groups]
   );
+
+  // 已退库设备按在线/离线分组（纯前端过滤，online 字段已由后端返回）
+  const filteredTombs = useMemo(() => {
+    if (tombOnlineFilter === "all") return tombs;
+    return tombs.filter((t) => (tombOnlineFilter === "online" ? t.online : !t.online));
+  }, [tombs, tombOnlineFilter]);
 
   useEffect(() => {
     if (groupFilter != null && groups.length && !groups.some((g) => g.id === groupFilter)) {
@@ -754,6 +776,27 @@ export function ClientDevicesPage() {
               </Button>
             ))}
           </Space.Compact>
+          <Space.Compact>
+            {([
+              { key: "all", label: "全部" },
+              { key: "online", label: "在线" },
+              { key: "offline", label: "离线" },
+            ] as const).map((opt) => {
+              const cnt =
+                opt.key === "all"
+                  ? tombs.length
+                  : tombs.filter((t) => (opt.key === "online" ? t.online : !t.online)).length;
+              return (
+                <Button
+                  key={opt.key}
+                  type={tombOnlineFilter === opt.key ? "primary" : "default"}
+                  onClick={() => setTombOnlineFilter(opt.key)}
+                >
+                  {opt.label} ({cnt})
+                </Button>
+              );
+            })}
+          </Space.Compact>
           {perms.canDeleteStructural ? (
             <Tooltip
               title={
@@ -785,7 +828,7 @@ export function ClientDevicesPage() {
         <Table
           rowKey="id"
           loading={tombLoading}
-          dataSource={tombs}
+          dataSource={filteredTombs}
           pagination={{ pageSize: 20, showSizeChanger: false }}
           rowSelection={
             perms.canDeleteStructural
