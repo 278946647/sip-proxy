@@ -95,6 +95,44 @@ function loadVisibleColumns(): string[] {
   }
 }
 
+// ===== 已退库弹窗表格列设置（独立于主表，单独持久化） =====
+const TOMB_COLUMN_STORAGE_KEY = "gfc_tombstones_visible_columns";
+
+const TOMB_COLUMN_OPTIONS = [
+  { key: "formerName", label: "原名称" },
+  { key: "deviceKey", label: "Device Key" },
+  { key: "lanMac", label: "MAC" },
+  { key: "retiredAt", label: "退库时间" },
+  { key: "retiredBy", label: "操作人" },
+  { key: "reclaimedStatus", label: "认领状态" },
+  { key: "onlineStatus", label: "在线状态" },
+  { key: "actions", label: "操作" },
+] as const;
+
+// 默认只展示关键列，避免表格过宽需要频繁横向滚动
+const TOMB_DEFAULT_VISIBLE_COLUMNS = [
+  "formerName",
+  "deviceKey",
+  "retiredAt",
+  "reclaimedStatus",
+  "onlineStatus",
+  "actions",
+];
+
+function loadTombVisibleColumns(): string[] {
+  try {
+    const raw = localStorage.getItem(TOMB_COLUMN_STORAGE_KEY);
+    if (!raw) return TOMB_DEFAULT_VISIBLE_COLUMNS;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return TOMB_DEFAULT_VISIBLE_COLUMNS;
+    return parsed.filter(
+      (k): k is string => typeof k === "string" && TOMB_COLUMN_OPTIONS.some((c) => c.key === k)
+    );
+  } catch {
+    return TOMB_DEFAULT_VISIBLE_COLUMNS;
+  }
+}
+
 const SERVICE_REASON_LABEL: Record<string, string> = {
   line_disabled: "线路已禁用",
   line_deleted: "线路已删除",
@@ -217,6 +255,7 @@ export function ClientDevicesPage() {
   const [tombOnlyReclaimed, setTombOnlyReclaimed] = useState<"unclaimed" | "reclaimed" | "all">("unclaimed");
   const [tombOnlineFilter, setTombOnlineFilter] = useState<"all" | "online" | "offline">("all");
   const [tombSelected, setTombSelected] = useState<number[]>([]);
+  const [tombVisibleColumns, setTombVisibleColumns] = useState<string[]>(loadTombVisibleColumns);
   const [tombPolicy, setTombPolicy] = useState<TombPolicy | null>(null);
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
@@ -229,6 +268,11 @@ export function ClientDevicesPage() {
   const updateVisibleColumns = (keys: string[]) => {
     setVisibleColumns(keys);
     localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(keys));
+  };
+
+  const updateTombVisibleColumns = (keys: string[]) => {
+    setTombVisibleColumns(keys);
+    localStorage.setItem(TOMB_COLUMN_STORAGE_KEY, JSON.stringify(keys));
   };
 
   const load = useCallback(async () => {
@@ -653,6 +697,70 @@ export function ClientDevicesPage() {
 
   const columns = allColumns.filter((c) => visibleColumns.includes(String(c.key)));
 
+  // 已退库弹窗表格列（带 key，用于按勾选显隐）
+  const tombColumns: ColumnsType<TombstoneRow> = [
+    { key: "formerName", title: "原名称", dataIndex: "formerName", render: (v: string | null) => v || "—" },
+    { key: "deviceKey", title: "Device Key", dataIndex: "deviceKey", render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+    { key: "lanMac", title: "MAC", dataIndex: "lanMac", render: (v: string | null) => v || "—" },
+    { key: "retiredAt", title: "退库时间", dataIndex: "retiredAt", render: (v: string) => formatApiTime(v) },
+    { key: "retiredBy", title: "操作人", dataIndex: "retiredBy", render: (v: string | null) => v || "—" },
+    {
+      key: "reclaimedStatus",
+      title: "认领状态",
+      render: (_, row) =>
+        row.reclaimedAt ? (
+          <Tag color="green">已认领</Tag>
+        ) : (
+          <Tag color="orange">未认领</Tag>
+        ),
+    },
+    {
+      key: "onlineStatus",
+      title: "在线状态",
+      render: (_, row) => {
+        if (row.reclaimedAt) return <Typography.Text type="secondary">—</Typography.Text>;
+        return (
+          <Space direction="vertical" size={0}>
+            {row.online ? <Tag color="green">在线</Tag> : <Tag color="default">离线</Tag>}
+            {row.lastSeenAt ? (
+              <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                {formatApiTimeFromNow(row.lastSeenAt)}
+              </Typography.Text>
+            ) : null}
+          </Space>
+        );
+      },
+    },
+    {
+      key: "actions",
+      title: "操作",
+      render: (_, row) => {
+        const canDel = tombCanDelete(row);
+        const reason = tombDeleteDisabledReason(row);
+        const delBtn = (
+          <Button type="link" danger disabled={!canDel} onClick={() => purgeTombs([row.id])}>
+            删除
+          </Button>
+        );
+        return (
+          <Space>
+            {writable && !row.reclaimedAt ? (
+              <Button type="link" onClick={() => void reclaim(row.deviceKey)}>
+                重新认领
+              </Button>
+            ) : null}
+            {perms.canDeleteStructural
+              ? reason
+                ? <Tooltip title={reason}>{delBtn}</Tooltip>
+                : delBtn
+              : null}
+          </Space>
+        );
+      },
+    },
+  ];
+  const visibleTombColumns = tombColumns.filter((c) => tombVisibleColumns.includes(String(c.key)));
+
   return (
     <div>
       <div className="gfc-content-header" style={{ display: "flex", justifyContent: "space-between" }}>
@@ -797,6 +905,12 @@ export function ClientDevicesPage() {
               );
             })}
           </Space.Compact>
+          <ColumnSettings
+            columns={TOMB_COLUMN_OPTIONS.map((c) => ({ key: c.key, label: c.label }))}
+            value={tombVisibleColumns}
+            onChange={updateTombVisibleColumns}
+            onReset={() => updateTombVisibleColumns([...TOMB_DEFAULT_VISIBLE_COLUMNS])}
+          />
           {perms.canDeleteStructural ? (
             <Tooltip
               title={
@@ -840,64 +954,7 @@ export function ClientDevicesPage() {
               : undefined
           }
           locale={{ emptyText: "暂无已退库设备" }}
-          columns={[
-            { title: "原名称", dataIndex: "formerName", render: (v: string | null) => v || "—" },
-            { title: "Device Key", dataIndex: "deviceKey", render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
-            { title: "MAC", dataIndex: "lanMac", render: (v: string | null) => v || "—" },
-            { title: "退库时间", dataIndex: "retiredAt", render: (v: string) => formatApiTime(v) },
-            { title: "操作人", dataIndex: "retiredBy", render: (v: string | null) => v || "—" },
-            {
-              title: "认领状态",
-              render: (_, row) =>
-                row.reclaimedAt ? (
-                  <Tag color="green">已认领</Tag>
-                ) : (
-                  <Tag color="orange">未认领</Tag>
-                ),
-            },
-            {
-              title: "在线状态",
-              render: (_, row) => {
-                if (row.reclaimedAt) return <Typography.Text type="secondary">—</Typography.Text>;
-                return (
-                  <Space direction="vertical" size={0}>
-                    {row.online ? <Tag color="green">在线</Tag> : <Tag color="default">离线</Tag>}
-                    {row.lastSeenAt ? (
-                      <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                        {formatApiTimeFromNow(row.lastSeenAt)}
-                      </Typography.Text>
-                    ) : null}
-                  </Space>
-                );
-              },
-            },
-            {
-              title: "操作",
-              render: (_, row) => {
-                const canDel = tombCanDelete(row);
-                const reason = tombDeleteDisabledReason(row);
-                const delBtn = (
-                  <Button type="link" danger disabled={!canDel} onClick={() => purgeTombs([row.id])}>
-                    删除
-                  </Button>
-                );
-                return (
-                  <Space>
-                    {writable && !row.reclaimedAt ? (
-                      <Button type="link" onClick={() => void reclaim(row.deviceKey)}>
-                        重新认领
-                      </Button>
-                    ) : null}
-                    {perms.canDeleteStructural
-                      ? reason
-                        ? <Tooltip title={reason}>{delBtn}</Tooltip>
-                        : delBtn
-                      : null}
-                  </Space>
-                );
-              },
-            },
-          ]}
+          columns={visibleTombColumns}
         />
       </Modal>
     </div>
