@@ -8,15 +8,53 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.4",
+    "current": "2.2.5",
     "major": 2,
-    "ota_baseline": "1.1.0",
-    "ota_baseline_notes": "Boxes without Runtime OTA must bootstrap via install.sh / OEM image, then use platform OTA. Cross-major 1.x→2.0.0 is firmware/manual (not Runtime OTA Patch)."
+    "ota_baseline": "2.2.0",
+    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.5；当前业务正式启用基线为 2.2.5。"
   },
   "releases": [
     {
-      "version": "2.2.4",
+      "version": "2.2.5",
       "status": "current",
+      "git_tag": "v2.2.5",
+      "released": "2026-12-17",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.2.5-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.5",
+        "版本矩阵默认隐藏 archived，开关可展开人工审核；归档版本不作为 OTA 目标",
+        "软恢复/硬退库后 awg0 down、table 2022 无默认路由、sing-box 仅 direct",
+        "静态私网域名经 :53 返回 RFC1918 地址（dnsmasq rebind_protection 已关）",
+        "node-agent metrics.egress 上报，出口被阻断节点 egress_ok=false 且激活返回 409",
+        "git rev-parse v2.2.5"
+      ],
+      "notes": "业务正式启用基线版本。在 2.2.4 全量修复基础上，版本矩阵支持人工审核归档旧版本（≤2.2.0 默认隐藏、可展开恢复，归档版本不再作为 OTA 目标）；汇集退库/解绑清场、首启端口角色自愈、静态路由下口与保存、节点出口探针 degraded 拦截、设备身份稳定、DNS 静态私网解析、unbound 重载防抖、防火墙策略引用地址对象、策略路由自动重应用与孤立 nft 集清理、操作日志 operator 序列化、配置备份 schema 2 明文与导入预览等全部修复。"
+    },
+    {
+      "version": "2.2.4",
+      "status": "supported",
       "git_tag": "v2.2.4",
       "released": "2026-12-16",
       "components": {
@@ -127,7 +165,7 @@
     },
     {
       "version": "2.1.0",
-      "status": "supported",
+      "status": "archived",
       "git_tag": "v2.1.0",
       "released": "2026-08-31",
       "components": {
@@ -162,7 +200,7 @@
     },
     {
       "version": "2.0.1",
-      "status": "supported",
+      "status": "archived",
       "git_tag": "v2.0.1",
       "released": "2026-08-28",
       "components": {
@@ -199,7 +237,7 @@
     },
     {
       "version": "2.0.0",
-      "status": "supported",
+      "status": "archived",
       "git_tag": "v2.0.0",
       "released": "2026-08-25",
       "components": {

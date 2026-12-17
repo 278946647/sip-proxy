@@ -29,6 +29,31 @@ Patch | Minor | Major | Dataplane-Arch
 
 ---
 
+## [2.2.5] - 2026-12-17
+
+### 级别
+Patch
+
+### 组件钉扎
+- control_plane_api: 0.1.0
+- node_agent: 0.4.2
+- gfc_client: 2.2.5-r1
+
+### 变更
+- 版本矩阵支持人工审核：归档（archived）版本默认在主列表隐藏，新增「显示归档」开关可展开审核/恢复；归档版本不再作为 OTA 目标（build_plan 拦截 + schemas 放行 archived 状态 PATCH）。
+- 业务正式启用基线版本：汇集自 v2.2.4 以来的全部修复（退库/解绑清场、首启端口角色自愈、静态路由下口与保存、节点出口探针 degraded 拦截、设备身份稳定、DNS 静态私网解析、unbound 重载防抖、防火墙策略引用地址对象、策略路由自动重应用与孤立 nft 集清理、操作日志 operator 序列化、配置备份 schema 2 明文与导入预览）。
+- 矩阵种子将 ≤2.2.0 的历史版本标为 archived，全新部署不再占用主列表。
+
+### 升级
+- 同 Major 直升：是（2.2.x → 2.2.5）
+- 跨 Major 路径：仍需 v1.1.9 桥接 + 固件/人工
+- OTA 基线：2.2.0（低于此版本需 install.sh / OEM 镜像引导或整机重刷后再 OTA）
+
+### 验收探针
+- /gfc-client/app/VERSION == 2.2.5
+- 版本矩阵默认隐藏 archived，开关可展开；归档版本不作为 OTA 目标
+- git rev-parse v2.2.5
+
 ## [2.2.4] - 2026-12-16
 
 ### 级别
