@@ -269,6 +269,11 @@ class ClientDeviceTombstone(Base):
     reclaimed_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 设备被硬退库后仍上电时，由 /clients/ping 上报的最后存活时间。
+    # 用于已退库列表展示在线/离线状态，并约束离线时禁止删除（防误删在客户现场的设备）。
+    last_seen_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class ClientDeviceGroup(Base):

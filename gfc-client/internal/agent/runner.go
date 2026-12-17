@@ -187,7 +187,9 @@ func (r *Runner) tick() {
 	var client *controlplane.Client
 	if !hasToken {
 		if !hasLineCode {
-			r.writeIdle("请刷入线路码")
+			// 无 token 无线路码（硬退库后被清码 / 全新未刷码）：走 ping 生命线，
+			// 让平台感知设备在线；已认领则恢复管理通道。
+			r.pingAndMaybeRecover(servers, "请刷入线路码")
 			return
 		}
 		var err error
@@ -201,7 +203,8 @@ func (r *Runner) tick() {
 		st, err := client.Activate(code, r.cfg.DeviceName, mac, deviceID, r.cfg.ProxyMode, upgrade.LocalVersion())
 		if err != nil {
 			fmt.Printf("activate error: %v\n", err)
-			r.writeIdle("激活失败: "+err.Error())
+			// 激活被拒（如硬退库 403）时仍走 ping 生命线保活，避免设备从平台彻底失联。
+			r.pingAndMaybeRecover(servers, "激活失败: "+err.Error())
 			return
 		}
 		state = st
@@ -617,6 +620,56 @@ func (r *Runner) writeIdle(msg string) {
 	m["agent_state"] = "waiting_line_code"
 	m["agent_message"] = msg
 	_ = metrics.WriteStatus(r.cfg.Paths.StatusFile, m, map[string]any{})
+}
+
+// pingAndMaybeRecover 是盒子无 token 时的生命线（硬退库后 / 认领前）。
+// 向平台发免鉴权保活探针 /clients/ping：
+//   - retired：平台有未认领墓碑，仅刷新在线状态，提示等待认领（平台已退库列表可见在线）；
+//   - claimed：管理员已认领，平台下发新 token，写入 state 后下一轮 tick 恢复管理通道
+//     （心跳 / 拉配置 / reverse SSH），但因无线路仍拉取 line_unbound 配置，数据面保持 idle；
+//   - unknown / 网络错误：写 fallback 提示，下一轮 tick 重试。
+func (r *Runner) pingAndMaybeRecover(servers []string, fallback string) {
+	client, err := controlplane.New(servers, "")
+	if err != nil {
+		r.writeIdle(fallback)
+		return
+	}
+	mac := metrics.MACAddress()
+	deviceID := metrics.DeviceIDFromMAC(mac)
+	res, err := client.Ping(mac, deviceID, upgrade.LocalVersion())
+	if err != nil {
+		// 网络不可达：保留原提示，下一轮 tick 重试，不刷屏。
+		r.writeIdle(fallback)
+		return
+	}
+	switch res.Status {
+	case "claimed":
+		if res.ClientToken != "" {
+			// ClientState 仅承载凭据：token/device_key/device_id。ControlPlaneURL/State
+			// 属于 store.Device（见下），不要写进 ClientState 字面量，否则编译不过。
+			st := &controlplane.ClientState{
+				DeviceID:    res.DeviceID,
+				DeviceKey:   res.DeviceKey,
+				ClientToken: res.ClientToken,
+			}
+			if err := r.saveState(st); err != nil {
+				fmt.Printf("ping recover: save state: %v\n", err)
+			}
+			_ = r.store.SaveDevice(store.Device{
+				DeviceKey: res.DeviceKey, DeviceName: r.cfg.DeviceName, LanMAC: mac,
+				DeviceID: deviceID, ClientToken: res.ClientToken,
+				ControlPlaneURL: client.ActiveServer(), ProxyMode: r.cfg.ProxyMode, State: "active",
+			})
+			fmt.Printf("ping: device reclaimed, token issued (device_id=%d); restoring management channel\n", res.DeviceID)
+			r.writeIdle("已认领，正在恢复管理通道…")
+			return
+		}
+		r.writeIdle("已认领，等待平台下发凭据…")
+	case "retired":
+		r.writeIdle("设备已退库，等待管理员认领")
+	default:
+		r.writeIdle(fallback)
+	}
 }
 
 func (r *Runner) resolveServers(payload map[string]any) []string {

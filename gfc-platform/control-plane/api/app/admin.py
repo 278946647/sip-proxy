@@ -103,7 +103,7 @@ from .policies import (
     filter_line_update,
     filter_node_update,
 )
-from .permissions import user_out
+from .permissions import assert_role_action, user_out
 from .security import hash_password
 from .timeutil import ensure_utc, parse_json_field, seconds_ago, utc_now
 from .metrics_util import sanitize_last_metrics
@@ -111,6 +111,7 @@ from .node_online import node_is_online
 from .node_ports import apply_ingress_ports, node_ingress_ports, validate_ingress_ports
 from .node_config import build_node_payload
 from .node_health_settings import load_health_thresholds, save_health_thresholds
+from .tombstone_settings import force_offline_allowed, load_policy, save_policy
 from .node_traffic import build_node_traffic_overview, ensure_billing_defaults
 from .schemas import (
     AlertHandleIn,
@@ -144,6 +145,8 @@ from .schemas import (
     ClientDeviceTombstoneOut,
     ClientDeviceTombstonePurgeIn,
     ClientDeviceUpdateIn,
+    TombstonePolicyIn,
+    TombstonePolicyOut,
     ClientDeviceUpgradeIn,
     PaginatedLines,
     PaginatedClientDevices,
@@ -1951,6 +1954,51 @@ async def update_platform_urls(
     return resolved
 
 
+@router.get("/settings/tombstone-policy", response_model=TombstonePolicyOut)
+async def get_tombstone_policy(
+    session: AsyncSession = Depends(get_session),
+) -> TombstonePolicyOut:
+    policy = await load_policy(session, use_cache=False)
+    fop = policy.get("force_offline_purge") or {}
+    return TombstonePolicyOut(
+        force_offline_purge={
+            "enabled": bool(fop.get("enabled")),
+            "after_days": int(fop.get("after_days") or 90),
+        }
+    )
+
+
+@router.put(
+    "/settings/tombstone-policy",
+    response_model=TombstonePolicyOut,
+    dependencies=[Depends(require_action("write_critical"))],
+)
+async def update_tombstone_policy(
+    body: TombstonePolicyIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> TombstonePolicyOut:
+    resolved = await save_policy(
+        session,
+        {
+            "force_offline_purge": {
+                "enabled": body.force_offline_purge.enabled,
+                "after_days": body.force_offline_purge.after_days,
+            }
+        },
+    )
+    await _log_op(
+        session,
+        operator.username,
+        "update_tombstone_policy",
+        "tombstone_policy",
+        json.dumps(resolved, ensure_ascii=False),
+    )
+    await session.commit()
+    fop = resolved["force_offline_purge"]
+    return TombstonePolicyOut(force_offline_purge=fop)
+
+
 @router.get("/settings/platform-urls/defaults")
 async def get_platform_urls_defaults(
     session: AsyncSession = Depends(get_session),
@@ -2666,6 +2714,12 @@ def _client_device_online(device: ClientDevice) -> bool:
     return seconds_ago(device.last_seen_at) <= settings.client_offline_threshold_seconds
 
 
+def _tombstone_online(tomb: ClientDeviceTombstone) -> bool:
+    if not tomb.last_seen_at:
+        return False
+    return seconds_ago(tomb.last_seen_at) <= settings.client_offline_threshold_seconds
+
+
 def _derive_client_device_states(
     device: ClientDevice,
 ) -> tuple[str, str, str | None, bool | None]:
@@ -2801,6 +2855,7 @@ def _client_device_list_item(
         code_cleared=device.code_cleared_at is not None,
         last_upgrade=last_upgrade,
         online=_client_device_online(device),
+        binding_revoked_at=device.binding_revoked_at,
         management_state=management_state,
         service_state=service_state,
         service_reason=service_reason,
@@ -2919,6 +2974,8 @@ async def list_client_device_tombstones(
             retired_at=r.retired_at,
             retired_by=r.retired_by,
             reclaimed_at=r.reclaimed_at,
+            last_seen_at=r.last_seen_at,
+            online=_tombstone_online(r),
         )
         for r in rows
     ]
@@ -2933,9 +2990,20 @@ async def purge_client_device_tombstones(
     session: AsyncSession = Depends(get_session),
     operator: PlatformUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """删除已退库墓碑。删除即解除 device_key 黑名单：设备再次上线会被当作新设备。"""
+    """删除已退库墓碑。删除即解除 device_key 黑名单：设备再次上线会被当作新设备。
+
+    安全约束（防误删在客户现场、运维无法物理接触的设备）：
+      - 在线设备（last_seen_at 新鲜）：可直接删除；
+      - 离线设备：默认禁止；仅当系统设置开启「离线强制删除」、退库时间超过阈值，
+        且请求带 force=true（需 write_critical 权限）时才放行；
+      - 已认领墓碑（reclaimed_at 非空）只是历史记录，设备已回到在用列表，删除无副作用，不受约束。
+    """
     if not body.confirm:
         raise HTTPException(400, "destructive action requires confirm=true")
+    # 带 force 删除离线设备需要更高权限。
+    if body.force:
+        assert_role_action(operator.role, "write_critical")
+
     ids = [int(i) for i in body.ids]
     rows = (
         await session.execute(
@@ -2944,6 +3012,36 @@ async def purge_client_device_tombstones(
     ).scalars().all()
     if not rows:
         raise HTTPException(404, "tombstone not found")
+
+    policy = await load_policy(session)
+    force_enabled, force_days = force_offline_allowed(policy)
+    now = utc_now()
+    blocked: list[str] = []
+    for row in rows:
+        if row.reclaimed_at is not None:
+            continue  # 已认领历史记录，删除无副作用
+        if _tombstone_online(row):
+            continue  # 在线，允许删除
+        # 离线：默认禁止。
+        retired_dt = ensure_utc(row.retired_at)
+        retired_days = (now - retired_dt).days if retired_dt else 0
+        timeout_ok = force_enabled and retired_days >= force_days
+        if not (body.force and timeout_ok):
+            if not force_enabled:
+                blocked.append(f"{row.device_key}（离线，系统未开启离线删除）")
+            else:
+                blocked.append(
+                    f"{row.device_key}（离线，退库 {retired_days} 天，未满 {force_days} 天）"
+                )
+    if blocked:
+        suffix = "" if len(blocked) <= 5 else f" 等 {len(blocked)} 条"
+        raise HTTPException(
+            409,
+            "存在离线退库设备，禁止删除：需待设备上线并确认在控后再删除；"
+            "或在系统设置开启「离线强制删除」并满足超时后带 force 删除。"
+            " 被拦：" + "；".join(blocked[:5]) + suffix,
+        )
+
     keys = ", ".join(r.device_key for r in rows[:5])
     for row in rows:
         await session.delete(row)
@@ -2952,7 +3050,7 @@ async def purge_client_device_tombstones(
         operator.username,
         "purge_client_device_tombstones",
         keys,
-        f"count={len(rows)} ids={ids}",
+        f"count={len(rows)} ids={ids} force={body.force}",
     )
     await session.commit()
     return {

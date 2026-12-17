@@ -112,6 +112,33 @@ func (c *Client) Activate(lineCode, deviceName, lanMAC, deviceID, proxyMode, age
 	return &resp, nil
 }
 
+// PingResult 是盒子无 token 时免鉴权保活探针 /clients/ping 的响应。
+// status: retired=命中未认领墓碑(仅保活) / claimed=已认领(下发 token 恢复管理) / unknown=平台无记录
+type PingResult struct {
+	Status      string `json:"status"`
+	DeviceKey   string `json:"device_key"`
+	LastSeenAt  string `json:"last_seen_at,omitempty"`
+	DeviceID    int    `json:"device_id,omitempty"`
+	ClientToken string `json:"client_token,omitempty"`
+	ServerTime  string `json:"server_time,omitempty"`
+	Message     string `json:"message,omitempty"`
+}
+
+// Ping 是盒子无 token 时的生命线：免鉴权上报 device_key，让平台感知设备在线；
+// 若管理员已认领则平台下发新 token，盒子写入 state 后即恢复管理通道。
+func (c *Client) Ping(lanMAC, deviceID, agentVersion string) (*PingResult, error) {
+	body := map[string]any{
+		"lan_mac":       lanMAC,
+		"device_id":     deviceID,
+		"agent_version": agentVersion,
+	}
+	var resp PingResult
+	if err := c.requestJSON("POST", "/clients/ping", body, false, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 type HeartbeatResult struct {
 	ReverseSSH          map[string]any `json:"reverse_ssh"`
 	WebSSHAuthorizedKey string         `json:"webssh_authorized_key"`

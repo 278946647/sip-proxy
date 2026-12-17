@@ -9,7 +9,7 @@ import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -39,6 +39,8 @@ from .schemas import (
     ClientActivateIn,
     ClientActivateResponse,
     ClientConfigAckIn,
+    ClientPingIn,
+    ClientPingOut,
     ClientEgressStatus,
     ClientHeartbeatRequest,
     ClientHeartbeatResponse,
@@ -307,6 +309,100 @@ async def activate_client(
         client_token=raw_token,
         line_id=device.line_id or line.id,
         tid=line.tid,
+    )
+
+
+@router.post("/ping", response_model=ClientPingOut)
+async def client_ping(
+    body: ClientPingIn,
+    session: AsyncSession = Depends(get_session),
+) -> ClientPingOut:
+    """免鉴权保活探针——盒子无 token 时（退库后/认领前）的生命线。
+
+    三态返回：
+      - retired: 命中未认领墓碑，仅刷新 tombstone.last_seen_at（已退库列表可见在线）；
+      - claimed: 命中在用 client_device（含管理员刚认领的 revoked 设备），吊销旧 token
+                 并签发新 token 下发，盒子写入 state 后即可恢复心跳/拉配置/reverse SSH；
+      - unknown: 平台无此 device_key 记录，忽略（全新未刷码设备）。
+
+    安全：ping 不携带任何业务能力；只有管理员先 reclaim 创建了 client_device 记录，
+    才会下发 token，且 token 仅能用于管理通道（revoked 设备拉不到业务线路配置）。
+    """
+    if body.device_key and body.device_key.strip():
+        device_key = body.device_key.strip().upper()
+    else:
+        device_key = _device_key_from_mac(body.lan_mac, body.device_id)
+    now = utc_now()
+
+    # 1) 未认领墓碑：纯保活，不下发凭据。
+    tomb = await _active_tombstone(session, device_key)
+    if tomb:
+        tomb.last_seen_at = now
+        if body.lan_mac:
+            tomb.lan_mac = body.lan_mac
+        session.add(tomb)
+        await session.commit()
+        return ClientPingOut(
+            status="retired",
+            device_key=device_key,
+            last_seen_at=now,
+            server_time=now,
+        )
+
+    # 2) 在用设备（含已认领）：下发 token 恢复管理通道。
+    device = (
+        await session.execute(
+            select(ClientDevice).where(
+                ClientDevice.device_key == device_key,
+                ClientDevice.is_active.is_(True),
+            )
+        )
+    ).scalars().first()
+    if device:
+        if body.lan_mac:
+            device.lan_mac = body.lan_mac
+        if body.agent_version:
+            device.agent_version = body.agent_version
+        device.last_seen_at = now
+        await ensure_device_reverse_ports(session, device)
+
+        # 吊销该设备现有有效 token，签发新 token（认领后盒子已丢 token，需重新下发）。
+        raw_token = new_token("client")
+        secrets_cfg = load_token_secrets()
+        await session.execute(
+            update(ClientToken).where(
+                ClientToken.device_id == device.id,
+                ClientToken.revoked_at.is_(None),
+            ).values(revoked_at=now)
+        )
+        session.add(
+            ClientToken(
+                device_id=device.id,
+                token_hash=hash_token(raw_token, secrets_cfg.salt),
+                expires_at=now + dt.timedelta(days=365),
+            )
+        )
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            raise HTTPException(409, "token issuance conflict") from None
+        return ClientPingOut(
+            status="claimed",
+            device_key=device_key,
+            last_seen_at=now,
+            device_id=device.id,
+            client_token=raw_token,
+            server_time=now,
+            message="device reclaimed; token issued, restore management channel",
+        )
+
+    # 3) 平台无记录。
+    return ClientPingOut(
+        status="unknown",
+        device_key=device_key,
+        last_seen_at=None,
+        server_time=now,
     )
 
 

@@ -6,6 +6,7 @@ import {
   MailOutlined,
   RightOutlined,
   SafetyOutlined,
+  WarningOutlined,
 } from "@ant-design/icons";
 import { Card, Col, Row, Space, Tag, Typography } from "antd";
 import { useEffect, useState } from "react";
@@ -84,6 +85,15 @@ const ITEMS: HubItem[] = [
     path: "/settings/platform-urls",
     icon: <GlobalOutlined style={{ fontSize: 22 }} />,
     status: () => <Tag color="blue">需在公网 NAT 变更时维护</Tag>,
+  },
+  {
+    key: "tombstone",
+    title: "已退库设备策略",
+    desc: "已退库设备的删除约束：默认仅在线设备可删除，防止误删仍在客户现场、运维无法接触的设备；可配置离线超时强制删除。",
+    path: "/settings/tombstone",
+    icon: <WarningOutlined style={{ fontSize: 22 }} />,
+    adminOnly: true,
+    status: () => <Tag color="green">防误删保护</Tag>,
   },
   {
     key: "node-health",

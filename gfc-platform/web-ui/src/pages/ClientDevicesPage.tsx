@@ -9,6 +9,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from "antd";
@@ -44,6 +45,12 @@ type TombstoneRow = {
   retiredAt: string;
   retiredBy: string | null;
   reclaimedAt: string | null;
+  lastSeenAt: string | null;
+  online: boolean;
+};
+
+type TombPolicy = {
+  forceOfflinePurge: { enabled: boolean; afterDays: number };
 };
 
 const COLUMN_STORAGE_KEY = "gfc_client_devices_visible_columns";
@@ -209,6 +216,7 @@ export function ClientDevicesPage() {
   const [tombSearch, setTombSearch] = useState("");
   const [tombOnlyReclaimed, setTombOnlyReclaimed] = useState<"unclaimed" | "reclaimed" | "all">("unclaimed");
   const [tombSelected, setTombSelected] = useState<number[]>([]);
+  const [tombPolicy, setTombPolicy] = useState<TombPolicy | null>(null);
   const perms = permissionsFromUser(getUser());
   const writable = canWrite(getUser());
 
@@ -245,8 +253,48 @@ export function ClientDevicesPage() {
     }
   }, [search]);
 
+  const loadTombPolicy = async () => {
+    try {
+      const res = await apiGet<TombPolicy>("/admin/settings/tombstone-policy");
+      setTombPolicy(res);
+    } catch {
+      // 策略加载失败不阻塞列表，按默认（禁止离线删除）处理
+    }
+  };
+
+  // 退库至今的天数（离线强制删除超时判断用）
+  const retiredDays = (retiredAt: string) => {
+    const t = Date.parse(retiredAt);
+    if (!Number.isFinite(t)) return 0;
+    return Math.floor((Date.now() - t) / 86400000);
+  };
+
+  // 该行是否允许删除：在线 / 已认领历史 / 离线但满足策略超时
+  const tombCanDelete = (row: TombstoneRow) => {
+    if (row.reclaimedAt) return true;
+    if (row.online) return true;
+    if (!tombPolicy?.forceOfflinePurge.enabled) return false;
+    return retiredDays(row.retiredAt) >= tombPolicy.forceOfflinePurge.afterDays;
+  };
+
+  // 该行是否走 force 离线删除（离线且满足超时）
+  const tombNeedsForce = (row: TombstoneRow) =>
+    !row.reclaimedAt &&
+    !row.online &&
+    Boolean(tombPolicy?.forceOfflinePurge.enabled) &&
+    retiredDays(row.retiredAt) >= (tombPolicy?.forceOfflinePurge.afterDays ?? 0);
+
+  const tombDeleteDisabledReason = (row: TombstoneRow) => {
+    if (row.reclaimedAt || row.online) return null;
+    if (!tombPolicy?.forceOfflinePurge.enabled) return "设备离线，需待设备上线并确认在控后再删除";
+    const remain = tombPolicy.forceOfflinePurge.afterDays - retiredDays(row.retiredAt);
+    if (remain > 0) return `设备离线，退库未满 ${tombPolicy.forceOfflinePurge.afterDays} 天（还差 ${remain} 天）`;
+    return null;
+  };
+
   const loadTombs = async (opts?: { onlyReclaimed?: "unclaimed" | "reclaimed" | "all"; search?: string }) => {
     setTombLoading(true);
+    void loadTombPolicy();
     try {
       const mode = opts?.onlyReclaimed ?? tombOnlyReclaimed;
       const kw = (opts?.search ?? tombSearch).trim();
@@ -268,6 +316,8 @@ export function ClientDevicesPage() {
             retiredAt: r.retired_at as string,
             retiredBy: (r.retired_by as string | null) ?? null,
             reclaimedAt: (r.reclaimed_at as string | null) ?? null,
+            lastSeenAt: (r.last_seen_at as string | null) ?? null,
+            online: Boolean(r.online),
           }))
       );
       setTombSelected([]);
@@ -280,9 +330,34 @@ export function ClientDevicesPage() {
 
   const purgeTombs = (ids: number[]) => {
     if (!ids.length) return;
-    const target = ids.length === 1 ? (tombs.find((t) => t.id === ids[0])?.deviceKey ?? "") : `${ids.length} 条记录`;
+    const rows = tombs.filter((t) => ids.includes(t.id));
+    const blocked = rows.filter((r) => !tombCanDelete(r));
+    if (blocked.length) {
+      const reasons = blocked
+        .slice(0, 3)
+        .map((r) => `${r.deviceKey}：${tombDeleteDisabledReason(r) ?? "不可删除"}`);
+      Modal.warning({
+        title: "无法删除",
+        content: (
+          <Space direction="vertical">
+            <Typography.Text>以下退库设备当前不可删除：</Typography.Text>
+            {reasons.map((r, i) => (
+              <Typography.Text key={i} type="danger">
+                {r}
+              </Typography.Text>
+            ))}
+            <Typography.Text type="secondary">
+              需待设备上线并确认在控后删除，或在「系统设置」开启离线强制删除并满足超时。
+            </Typography.Text>
+          </Space>
+        ),
+      });
+      return;
+    }
+    const force = rows.some((r) => tombNeedsForce(r));
+    const target = ids.length === 1 ? (rows[0]?.deviceKey ?? "") : `${ids.length} 条记录`;
     Modal.confirm({
-      title: "删除退库记录",
+      title: force ? "强制删除离线退库设备" : "删除退库记录",
       okText: "确认删除",
       okButtonProps: { danger: true },
       content: (
@@ -290,6 +365,12 @@ export function ClientDevicesPage() {
           <Typography.Text>
             将删除 <Typography.Text strong>{target}</Typography.Text> 的退库墓碑。
           </Typography.Text>
+          {force ? (
+            <Typography.Text type="warning">
+              包含离线超过 {tombPolicy?.forceOfflinePurge.afterDays} 天的设备，将以 force 方式删除。
+              请确认设备已确认失联/损毁——删除后无法再通过平台看到该设备上线。
+            </Typography.Text>
+          ) : null}
           <Typography.Text type="danger">
             删除后 device_key 黑名单立即解除：该设备再次上线会被当成新设备入库，需要重新分配线路。
           </Typography.Text>
@@ -299,7 +380,7 @@ export function ClientDevicesPage() {
         try {
           const res = await apiPost<{ deleted: number; message?: string }>(
             "/admin/client-devices/tombstones/delete",
-            { ids, confirm: true }
+            { ids, confirm: true, force }
           );
           message.success(res.message || `已删除 ${res.deleted} 条`);
           await loadTombs();
@@ -674,14 +755,31 @@ export function ClientDevicesPage() {
             ))}
           </Space.Compact>
           {perms.canDeleteStructural ? (
-            <Button
-              danger
-              disabled={!tombSelected.length}
-              icon={<DeleteOutlined />}
-              onClick={() => purgeTombs(tombSelected)}
+            <Tooltip
+              title={
+                tombSelected.some((id) => {
+                  const r = tombs.find((t) => t.id === id);
+                  return !!r && !tombCanDelete(r);
+                })
+                  ? "所选包含离线且未达删除条件的设备"
+                  : undefined
+              }
             >
-              删除所选 {tombSelected.length ? `(${tombSelected.length})` : ""}
-            </Button>
+              <Button
+                danger
+                disabled={
+                  !tombSelected.length ||
+                  tombSelected.some((id) => {
+                    const r = tombs.find((t) => t.id === id);
+                    return !!r && !tombCanDelete(r);
+                  })
+                }
+                icon={<DeleteOutlined />}
+                onClick={() => purgeTombs(tombSelected)}
+              >
+                删除所选 {tombSelected.length ? `(${tombSelected.length})` : ""}
+              </Button>
+            </Tooltip>
           ) : null}
         </Space>
         <Table
@@ -714,21 +812,46 @@ export function ClientDevicesPage() {
                 ),
             },
             {
+              title: "在线状态",
+              render: (_, row) => {
+                if (row.reclaimedAt) return <Typography.Text type="secondary">—</Typography.Text>;
+                return (
+                  <Space direction="vertical" size={0}>
+                    {row.online ? <Tag color="green">在线</Tag> : <Tag color="default">离线</Tag>}
+                    {row.lastSeenAt ? (
+                      <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                        {formatApiTimeFromNow(row.lastSeenAt)}
+                      </Typography.Text>
+                    ) : null}
+                  </Space>
+                );
+              },
+            },
+            {
               title: "操作",
-              render: (_, row) => (
-                <Space>
-                  {writable && !row.reclaimedAt ? (
-                    <Button type="link" onClick={() => void reclaim(row.deviceKey)}>
-                      重新认领
-                    </Button>
-                  ) : null}
-                  {perms.canDeleteStructural ? (
-                    <Button type="link" danger onClick={() => purgeTombs([row.id])}>
-                      删除
-                    </Button>
-                  ) : null}
-                </Space>
-              ),
+              render: (_, row) => {
+                const canDel = tombCanDelete(row);
+                const reason = tombDeleteDisabledReason(row);
+                const delBtn = (
+                  <Button type="link" danger disabled={!canDel} onClick={() => purgeTombs([row.id])}>
+                    删除
+                  </Button>
+                );
+                return (
+                  <Space>
+                    {writable && !row.reclaimedAt ? (
+                      <Button type="link" onClick={() => void reclaim(row.deviceKey)}>
+                        重新认领
+                      </Button>
+                    ) : null}
+                    {perms.canDeleteStructural
+                      ? reason
+                        ? <Tooltip title={reason}>{delBtn}</Tooltip>
+                        : delBtn
+                      : null}
+                  </Space>
+                );
+              },
             },
           ]}
         />

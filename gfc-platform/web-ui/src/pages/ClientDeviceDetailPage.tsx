@@ -515,36 +515,6 @@ export function ClientDeviceDetailPage() {
     confirmClientLineUnbind(device.name, currentLineLabel, () => applyLineChange(null));
   };
 
-  const deleteBoundLine = () => {
-    if (!device || !device.lineId || !id) return;
-    const lineId = device.lineId;
-    const lineLabel = device.lineTid || `#${lineId}`;
-    Modal.confirm({
-      title: `删除线路 ${lineLabel}？`,
-      width: 520,
-      content:
-        "将先解除与当前设备的绑定，再删除该线路记录与线路码。\n\n" +
-        "设备会回到「托管·待分配」，需重新分配线路后才能恢复代理。此操作不可恢复。",
-      okText: "确认删除",
-      okButtonProps: { danger: true },
-      cancelText: "取消",
-      onOk: async () => {
-        try {
-          await apiPatch(
-            `/admin/client-devices/${id}?operator=${localStorage.getItem("gfc_user") || "admin"}`,
-            { line_id: null }
-          );
-          await apiDelete(`/admin/lines/${lineId}`);
-          message.success("线路已删除，设备已回到待分配状态");
-          await load();
-        } catch (e) {
-          message.error(String(e));
-          throw e;
-        }
-      },
-    });
-  };
-
   const saveRoutingScheme = () => {
     if (!device || !id) return;
     if (routingDraft === device.routingScheme) return;
@@ -627,6 +597,9 @@ export function ClientDeviceDetailPage() {
           <Dropdown
             menu={{
               items: [
+                ...(device.lineId && perms.actions.includes("write_critical")
+                  ? [{ key: "unbind", danger: true, label: "解除线路绑定" }]
+                  : []),
                 ...(writable ? [{ key: "reset", danger: true, label: "软恢复出厂" }] : []),
                 ...(perms.canDeleteStructural || isOperatorDeletableClient(device)
                   ? [
@@ -643,7 +616,9 @@ export function ClientDeviceDetailPage() {
                   : []),
               ],
               onClick: ({ key }) => {
-                if (key === "reset") {
+                if (key === "unbind") {
+                  confirmUnbind();
+                } else if (key === "reset") {
                   confirmSoftFactoryReset(
                     device.name,
                     device.lineTid || device.name,
@@ -740,10 +715,17 @@ export function ClientDeviceDetailPage() {
                   ) : null}
                 </Descriptions.Item>
               </Descriptions>
+            ) : device.bindingRevokedAt ? (
+              <Alert
+                type="warning"
+                showIcon
+                message="待分配线路"
+                description="线路绑定已解除，设备处于直连管控模式，隧道与分流已停止。分配线路后即可恢复代理。"
+              />
             ) : (
               <Typography.Text type="secondary">当前未绑定线路，设备处于直连管控模式。</Typography.Text>
             )}
-            <Space style={{ marginTop: 12 }}>
+            <Space style={{ marginTop: 12 }} wrap>
               {device.lineId ? (
                 <Link to={`/lines/${device.lineId}`}>
                   <Button type="link" style={{ padding: 0 }}>
@@ -752,20 +734,12 @@ export function ClientDeviceDetailPage() {
                 </Link>
               ) : null}
               {perms.actions.includes("write_critical") ? (
-                <>
-                  <Button size="small" onClick={openLineChangeModal}>
-                    更换线路
-                  </Button>
-                  {device.lineId ? (
-                    <Button size="small" danger onClick={confirmUnbind}>
-                      解绑线路
-                    </Button>
-                  ) : null}
-                </>
-              ) : null}
-              {device.lineId && perms.canDeleteStructural ? (
-                <Button size="small" danger type="link" style={{ padding: 0 }} onClick={deleteBoundLine}>
-                  删除线路
+                <Button
+                  size="small"
+                  type={device.lineId ? "default" : "primary"}
+                  onClick={openLineChangeModal}
+                >
+                  {device.lineId ? "更换线路" : "分配线路"}
                 </Button>
               ) : null}
             </Space>
@@ -1402,7 +1376,7 @@ export function ClientDeviceDetailPage() {
         <Col xs={24}>
           <Card title="远程接入与设备信息">
             <Descriptions column={{ xs: 1, sm: 2 }} size="small">
-              <Descriptions.Item label="LAN MAC">
+              <Descriptions.Item label="MAC">
                 <Typography.Text code copyable={!!device.lanMac}>
                   {device.lanMac || "-"}
                 </Typography.Text>

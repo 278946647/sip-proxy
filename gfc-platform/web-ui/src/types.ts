@@ -100,6 +100,8 @@ export type ClientDeviceListItem = {
   codeCleared: boolean;
   lastUpgrade: Record<string, unknown> | null;
   online: boolean;
+  /** 线路绑定被撤销（解绑/软恢复/认领）且尚未重新分配线路时非空 */
+  bindingRevokedAt: string | null;
   managementState: "online" | "offline";
   serviceState: "active" | "suspended" | "unbound" | "degraded" | "unknown";
   serviceReason: string | null;
@@ -488,6 +490,7 @@ export function mapClientDevice(raw: Record<string, unknown>): ClientDeviceListI
     codeCleared: Boolean(raw.code_cleared),
     lastUpgrade: (raw.last_upgrade as Record<string, unknown> | null) ?? null,
     online: raw.online as boolean,
+    bindingRevokedAt: (raw.binding_revoked_at as string | null) ?? null,
     managementState: (raw.management_state as ClientDeviceListItem["managementState"]) || (raw.online ? "online" : "offline"),
     serviceState: (raw.service_state as ClientDeviceListItem["serviceState"]) || "unknown",
     serviceReason: (raw.service_reason as string | null) ?? null,

@@ -616,6 +616,27 @@ class ClientActivateResponse(BaseModel):
     tid: str
 
 
+class ClientPingIn(BaseModel):
+    """盒子无 token 时的免鉴权保活探针（退库/认领恢复管理通道的生命线）。"""
+
+    device_key: str | None = Field(default=None, max_length=64)
+    lan_mac: str | None = Field(default=None, max_length=32)
+    device_id: str | None = Field(default=None, max_length=64)
+    agent_version: str | None = Field(default=None, max_length=32)
+
+
+class ClientPingOut(BaseModel):
+    # retired: 命中未认领墓碑，仅保活；claimed: 已被管理员认领，下发 token 恢复管理；unknown: 平台无记录
+    status: str
+    device_key: str
+    last_seen_at: dt.datetime | None = None
+    # 仅 status=claimed 时返回：盒子写入 state 后即可走心跳/拉配置/reverse SSH。
+    device_id: int | None = None
+    client_token: str | None = None
+    server_time: dt.datetime | None = None
+    message: str | None = None
+
+
 class ClientEgressStatus(BaseModel):
     """盒子心跳上报的分流出口运行态（ADR-0004 §4.4，camelCase 与 Go 侧一致）。"""
 
@@ -737,6 +758,8 @@ class ClientDeviceListItem(BaseModel):
     code_cleared: bool = False
     last_upgrade: dict[str, Any] | None = None
     online: bool
+    # 线路绑定被撤销（解绑/软恢复/认领）且尚未重新分配线路时非空；前端据此展示"待分配线路"。
+    binding_revoked_at: dt.datetime | None = None
     management_state: str = "offline"
     service_state: str = "unknown"
     service_reason: str | None = None
@@ -800,6 +823,9 @@ class ClientDeviceTombstoneOut(BaseModel):
     retired_at: dt.datetime
     retired_by: str | None
     reclaimed_at: dt.datetime | None = None
+    # 退库后设备仍上电时由 /clients/ping 上报；online 由后端按阈值派生。
+    last_seen_at: dt.datetime | None = None
+    online: bool = False
 
 
 class ClientDeviceReclaimIn(BaseModel):
@@ -854,6 +880,22 @@ class ClientDeviceTombstonePurgeIn(BaseModel):
     ids: list[int] = Field(min_length=1)
     # 删除墓碑 = 解除 device_key 黑名单，设备再上线会被当作新设备入库。
     confirm: bool = False
+    # 离线设备默认禁止删除；仅当系统设置开启离线强制删除且退库超时时，force=true 才放行。
+    force: bool = False
+
+
+class TombstoneForceOfflinePurgeIn(BaseModel):
+    enabled: bool = False
+    # 退库超过该天数仍未上线的离线设备，允许 force 删除；范围 1~3650，默认 90。
+    after_days: int = Field(default=90, ge=1, le=3650)
+
+
+class TombstonePolicyIn(BaseModel):
+    force_offline_purge: TombstoneForceOfflinePurgeIn
+
+
+class TombstonePolicyOut(BaseModel):
+    force_offline_purge: TombstoneForceOfflinePurgeIn
 
 
 class ClientDeviceGroupIn(BaseModel):

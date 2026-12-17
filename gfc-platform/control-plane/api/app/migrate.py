@@ -286,6 +286,15 @@ def _migrate_sync(sync_conn: Connection) -> None:
             )
         )
 
+    # 已退库设备保活：tombstone 记录最后上线时间，用于在线/离线展示与离线删除约束。
+    if _table_exists(sync_conn, "client_device_tombstones"):
+        existing = _cols(sync_conn, "client_device_tombstones")
+        for col, sql in {
+            "last_seen_at": "ALTER TABLE client_device_tombstones ADD COLUMN last_seen_at DATETIME",
+        }.items():
+            if col not in existing:
+                sync_conn.execute(text(sql))
+
     if not _table_exists(sync_conn, "client_devices"):
         sync_conn.execute(
             text(
@@ -438,6 +447,7 @@ def _migrate_sync(sync_conn: Connection) -> None:
                     retired_at DATETIME,
                     retired_by VARCHAR(64),
                     reclaimed_at DATETIME,
+                    last_seen_at DATETIME,
                     UNIQUE (device_key)
                 )
                 """
