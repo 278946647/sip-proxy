@@ -319,9 +319,12 @@ purge_dnsmasq_dns_hijack() {
 	nft delete table inet dnsmasq 2>/dev/null || true
 }
 
-# AAAA 按上游能力动态过滤：没有可用 IPv6 上游时下发 AAAA 只会让客户端
-# 拿到不可达地址并卡在首包超时；有 IPv6 上游（默认路由或 WAN 上全球地址）
-# 则放行。只在取值变化时提交 UCI 并重启 dnsmasq，避免每次 start 都抖动 DNS。
+# AAAA 过滤策略：代理数据面（nft gfc 表 / sing-box TPROXY）当前仅处理 IPv4，
+# 不接 IPv6。若放行 AAAA，客户端拿到 IPv6 后会优先走原生 WAN 出口，绕过代理
+# 并被上游黑洞。因此默认恒过滤 AAAA；仅当显式开启 IPv6 代理开关
+# （GFC_IPV6_PROXY=1，将来数据面支持 IPv6 出站后由调用方导出）且 WAN 确有
+# IPv6 上游时才放行。只在取值变化时提交 UCI 并重启 dnsmasq，避免每次 start
+# 都抖动 DNS。
 apply_aaaa_policy() {
 	command -v uci >/dev/null 2>&1 || return 0
 	uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1 || return 0
@@ -331,14 +334,15 @@ apply_aaaa_policy() {
 	elif ip -6 addr show dev "$WAN_IFACE" 2>/dev/null | grep -q 'inet6 2[0-9a-f]'; then
 		v6up=1
 	fi
-	[ "$v6up" = "1" ] && want=0
+	local ipv6_proxy="${GFC_IPV6_PROXY:-0}"
+	[ "$ipv6_proxy" = "1" ] && [ "$v6up" = "1" ] && want=0
 	cur="$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || true)"
 	[ -n "$cur" ] || cur=0
 	[ "$cur" = "$want" ] && return 0
 	uci set dhcp.@dnsmasq[0].filter_aaaa="$want" || return 0
 	uci commit dhcp 2>/dev/null || true
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-	echo "aaaa filter: filter_aaaa=$want (ipv6_upstream=$v6up)"
+	echo "aaaa filter: filter_aaaa=$want (ipv6_upstream=$v6up ipv6_proxy=$ipv6_proxy)"
 }
 
 stop_proxy_only() {
