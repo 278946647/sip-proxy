@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/278946647/sip-proxy/gfc-client/internal/api"
 	"github.com/278946647/sip-proxy/gfc-client/internal/activation"
 	"github.com/278946647/sip-proxy/gfc-client/internal/config"
 	"github.com/278946647/sip-proxy/gfc-client/internal/controlplane"
@@ -845,6 +846,28 @@ func (r *Runner) applyDeviceCommand(cmd *controlplane.DeviceCommand) map[string]
 			"status":     status,
 			"action":     cmd.Action,
 			"message":    msg,
+		}
+	case "switch_egress":
+		// ADR-0005 D2：平台下发的出口协议切换，复用 HTTP 切换同款逻辑（ADR-0002）。
+		target := strings.TrimSpace(cmd.Target)
+		desired, switched, err := api.SwitchEgress(r.cfg, target, "platform")
+		if err != nil {
+			fmt.Printf("switch_egress to %q failed: %v\n", target, err)
+			return map[string]any{
+				"request_id": cmd.RequestID,
+				"status":     "failed",
+				"action":     cmd.Action,
+				"message":    err.Error(),
+				"desired":    desired,
+			}
+		}
+		fmt.Printf("switch_egress to %q ok (switched=%v, desired=%s)\n", target, switched, desired)
+		return map[string]any{
+			"request_id": cmd.RequestID,
+			"status":     "ok",
+			"action":     cmd.Action,
+			"desired":    desired,
+			"switched":   switched,
 		}
 	default:
 		fmt.Printf("unknown device command: %s\n", cmd.Action)

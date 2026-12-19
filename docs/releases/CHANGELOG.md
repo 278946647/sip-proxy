@@ -29,6 +29,36 @@ Patch | Minor | Major | Dataplane-Arch
 
 ---
 
+## [2.2.6] - 2026-12-19
+
+### 级别
+Patch
+
+### 组件钉扎
+- control_plane_api: 0.1.0
+- node_agent: 0.4.2
+- gfc_client: 2.2.6-r1
+
+### 变更
+- 传输协议双向同步修复（ADR-0005 迭代2）：盒子 apply 成功后持久化 egress.desired；平台忽略盒子空 actual 并在 auto-verify 后留 15s settle 窗口避免误回退；盒子本地 reality→awg 可拉起 awg0；reality bundle 始终携带 awg 块（F3 使能）。
+- 新建线路默认传输协议改为 Reality / VLESS（schema / admin / 盒子兜底 / UI 四处一致）。
+- 线路详情页切换历史改为折叠面板 + 分页，详情页不再随切换次数无限拉长。
+- DNS：AAAA 过滤默认恒开（代理数据面仅处理 IPv4），仅 GFC_IPV6_PROXY=1 且 WAN IPv6 在线时放行；修复 WAN 有 IPv6 时客户端走原生 IPv6 绕代理被黑洞。
+
+### 升级
+- 同 Major 直升：是
+- 跨 Major 路径：1.x 经 v1.1.9 桥接
+- OTA 基线：2.2.0
+
+### 验收探针
+- /gfc-client/app/VERSION == 2.2.6
+- 新建线路 transport 默认 reality
+- reality→awg 切换后 desired=awg，盒子重启不回退 vless
+- WAN 有 IPv6 默认路由时 uci get dhcp.@dnsmasq[0].filter_aaaa == 1
+- git rev-parse v2.2.6
+
+---
+
 ## [2.2.5] - 2026-12-17
 
 ### 级别

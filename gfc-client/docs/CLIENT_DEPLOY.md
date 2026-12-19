@@ -1,5 +1,7 @@
 # GFC Client 部署手册
 
+> ⚠️ **本文档部分内容已过时（2026-12 审计）**：文中 `gfc-mosdns` / 固定 UID 65353 / MosDNS 重载等描述为历史设计。现行 LAN DNS 为 **unbound**（OpenWrt 经 dnsmasq 转发至 127.0.0.1:5353），数据面权威规范以 `docs/UNBOUND_ARCHITECTURE.md`、`docs/NFT_ARCHITECTURE.md`、`docs/SINGBOX_ARCHITECTURE.md` 为准；冲突时禁止用本文覆盖。部署前请核对现行脚本。
+
 Ubuntu 22.04 软路由 / ARM 盒子。本目录 `gfc-client/` 与 `gfc-platform/` **完全隔离**；离线 tar **不包含**控制面代码。
 
 ---

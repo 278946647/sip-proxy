@@ -80,6 +80,15 @@ type Server struct {
 	wanPubAt  time.Time
 }
 
+// SwitchEgress 供非 HTTP 调用方（agent runner 执行平台 switch_egress 指令，ADR-0005 D2）
+// 复用出站切换逻辑。仅依赖 cfg（路径/接口/表号），构造一个仅含 cfg 的轻量 Server 以复用
+// connectivity_egress.go 中的私有切换方法。返回最终 desired、是否发生切换、错误。
+func SwitchEgress(cfg *config.Config, target, actor string) (desired string, switched bool, err error) {
+	s := &Server{cfg: cfg}
+	desired, switched, err, _ = s.switchEgressCore(target, actor)
+	return desired, switched, err
+}
+
 func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	engine := dataplane.New(cfg)
 	_ = st.DefaultPolicyGroups()

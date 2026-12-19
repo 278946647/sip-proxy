@@ -305,6 +305,12 @@ def build_client_payload(
     else:
         # reality/GRE 线路：不设置 minFirmwareVersion（盒子侧可通过 transport 字段判断）
         payload["transport"] = transport if transport in ("reality", "gre") else "reality"
+        # ADR-0005 D11：线路若已有 active awg peer（曾切过 awg），reality bundle 也
+        # 携带 awg 块，供盒子本地 reality→awg 切换直接拉起 awg0，无需等平台版本 bump。
+        # transport=reality 时盒子 gfc-routing 跳过 awg 分支（load_transport != awg
+        # 即 return），该块被忽略，对 reality 数据面无副作用。
+        if awg_peer:
+            payload["awg"] = _build_awg_client_block(line, node, awg_peer)
 
     # 所有 payload 统一显式携带 schema + format version，供盒子 reconcile 比对。
     payload.setdefault("configSchemaVersion", CLIENT_CONFIG_SCHEMA_VERSION)

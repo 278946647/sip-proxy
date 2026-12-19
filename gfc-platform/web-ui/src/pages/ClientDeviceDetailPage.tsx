@@ -46,6 +46,7 @@ import {
   type DeviceRoutingScheme,
   type LineListItem,
 } from "../types";
+import { isBoxInitiated, transportLabel } from "../utils/transport";
 
 const SERVICE_REASON_LABEL: Record<string, string> = {
   line_disabled: "线路已禁用",
@@ -747,51 +748,107 @@ export function ClientDeviceDetailPage() {
         </Col>
 
         <Col xs={24} lg={12}>
-          <Card title="出口状态" style={{ height: "100%" }}>
-            {device.lineTransport !== "awg" ? (
-              <Typography.Text type="secondary">
-                {device.lineTransport === "reality"
-                  ? "当前线路为 Reality/VLESS 直连出口，没有期望/实际出口切换。"
-                  : "未绑定 AWG 线路，无出口状态。"}
-              </Typography.Text>
-            ) : !device.egress ? (
-              <Typography.Text type="secondary">
-                设备 Agent 未上报出口状态（需 agent 2.1.1 及以上）。
-              </Typography.Text>
+          <Card
+            title="出口状态"
+            style={{ height: "100%" }}
+            extra={
+              device.lineId ? (
+                <Link to={`/lines/${device.lineId}`}>
+                  <Button type="link" size="small" style={{ padding: 0 }}>
+                    切换协议 →
+                  </Button>
+                </Link>
+              ) : null
+            }
+          >
+            {!device.lineId ? (
+              <Typography.Text type="secondary">未绑定线路，无出口状态。</Typography.Text>
             ) : (
               <Descriptions column={1} size="small">
-                <Descriptions.Item label="期望出口">
-                  <Tag color="geekblue">{egressTargetLabel(device.egress.desired)}</Tag>
-                  {device.egress.desiredIface ? (
-                    <Typography.Text type="secondary">{device.egress.desiredIface}</Typography.Text>
+                <Descriptions.Item label="当前协议">
+                  <Tag color={device.lineTransport === "awg" ? "geekblue" : "purple"}>
+                    {transportLabel(device.lineTransport)}
+                  </Tag>
+                  {device.transportUpdatedBy ? (
+                    isBoxInitiated(device) ? (
+                      <Tag color="purple">盒子同步</Tag>
+                    ) : (
+                      <Tag>{device.transportUpdatedBy}</Tag>
+                    )
+                  ) : null}
+                  {device.transportUpdatedAt ? (
+                    <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                      {formatApiTimeFromNow(device.transportUpdatedAt)}
+                    </Typography.Text>
                   ) : null}
                 </Descriptions.Item>
-                <Descriptions.Item label="实际出口">
-                  {device.egress.actualIface || device.egress.actual ? (
-                    <>
-                      <Tag color="blue">{egressTargetLabel(device.egress.actual)}</Tag>
-                      <Typography.Text type="secondary">
-                        {device.egress.actualIface || device.egress.actual}
-                      </Typography.Text>
-                    </>
-                  ) : (
-                    <Tag color="orange">未取到策略路由默认路由</Tag>
-                  )}
-                </Descriptions.Item>
-                <Descriptions.Item label="一致性">
-                  {device.egress.drift ? (
-                    <Space size={8}>
-                      <Tag color="orange">漂移</Tag>
-                      <Typography.Text type="secondary">
-                        {device.egressDriftSince
-                          ? `已持续 ${formatDriftDuration(device.egressDriftSince)}`
-                          : "等待累计持续时长"}
-                      </Typography.Text>
-                    </Space>
-                  ) : (
-                    <Tag color="green">一致</Tag>
-                  )}
-                </Descriptions.Item>
+                {!device.egress ? (
+                  <Descriptions.Item label="出口运行态">
+                    <Typography.Text type="secondary">
+                      设备 Agent 未上报出口状态（需 agent 2.2.x 及以上，Reality/AWG 均上报）。
+                    </Typography.Text>
+                  </Descriptions.Item>
+                ) : (
+                  <>
+                    <Descriptions.Item label="期望出口">
+                      <Tag color="geekblue">{egressTargetLabel(device.egress.desired)}</Tag>
+                      {device.egress.desiredIface ? (
+                        <Typography.Text type="secondary">{device.egress.desiredIface}</Typography.Text>
+                      ) : null}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="实际出口">
+                      {device.egress.actualIface || device.egress.actual ? (
+                        <>
+                          <Tag color="blue">{egressTargetLabel(device.egress.actual)}</Tag>
+                          <Typography.Text type="secondary">
+                            {device.egress.actualIface || device.egress.actual}
+                          </Typography.Text>
+                        </>
+                      ) : (
+                        <Tag color="orange">未取到策略路由默认路由</Tag>
+                      )}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="一致性">
+                      {device.egress.drift ? (
+                        <Space size={8}>
+                          <Tag color="orange">漂移</Tag>
+                          <Typography.Text type="secondary">
+                            {device.egressDriftSince
+                              ? `已持续 ${formatDriftDuration(device.egressDriftSince)}`
+                              : "等待累计持续时长"}
+                          </Typography.Text>
+                        </Space>
+                      ) : (
+                        <Tag color="green">一致</Tag>
+                      )}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="隧道接口">
+                      {device.egress.tunUp === true ? (
+                        <Tag color="green">UP</Tag>
+                      ) : device.egress.tunUp === false ? (
+                        <Tag color="red">DOWN</Tag>
+                      ) : (
+                        <Tag>未上报</Tag>
+                      )}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="sing-box">
+                      {device.egress.singboxOk === true ? (
+                        <Tag color="green">连通正常</Tag>
+                      ) : device.egress.singboxOk === false ? (
+                        <Tag color="red">异常</Tag>
+                      ) : (
+                        <Tag>未上报</Tag>
+                      )}
+                    </Descriptions.Item>
+                    {device.egress.updatedAt ? (
+                      <Descriptions.Item label="上报时间">
+                        <Typography.Text type="secondary">
+                          {formatApiTimeFromNow(device.egress.updatedAt)}
+                        </Typography.Text>
+                      </Descriptions.Item>
+                    ) : null}
+                  </>
+                )}
               </Descriptions>
             )}
           </Card>

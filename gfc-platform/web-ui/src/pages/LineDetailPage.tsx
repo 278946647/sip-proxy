@@ -10,6 +10,7 @@ import {
   Select,
   Space,
   Switch,
+  Table,
   Tag,
   Typography,
   message,
@@ -20,12 +21,14 @@ import { TrafficStatsPanel } from "../components/TrafficStatsPanel";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { formatApiTime, nowDisplay } from "../utils/datetime";
-import { apiDelete, apiGet, apiPatch } from "../api/client";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../api/client";
 import { confirmLineEnableChange } from "../utils/lineEnableConfirm";
 import { confirmDeleteLine } from "../utils/dangerousConfirm";
-import { mapLineDetail, type FlowStat, type LineDetail } from "../types";
+import { mapLineDetail, mapSwitchHistory, type FlowStat, type LineDetail, type SwitchHistoryRow } from "../types";
 import { getUser } from "../api/auth";
 import { canWrite, permissionsFromUser } from "../utils/permissions";
+import { TransportSwitchModal } from "../components/TransportSwitchModal";
+import { isBoxInitiated, transportAgreement, transportLabel } from "../utils/transport";
 
 const LABEL_PRESETS = ["直播", "电商", "VIP", "测试", "临时"];
 
@@ -68,6 +71,10 @@ export function LineDetailPage() {
   const [dnsMode, setDnsMode] = useState<"doh" | "plain">("doh");
   const [dnsFallback, setDnsFallback] = useState(true);
   const [dnsSaving, setDnsSaving] = useState(false);
+  const [switchHistory, setSwitchHistory] = useState<SwitchHistoryRow[]>([]);
+  const [switchModalOpen, setSwitchModalOpen] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyNote, setVerifyNote] = useState("");
   const perms = permissionsFromUser(getUser());
 
   const load = async () => {
@@ -94,6 +101,12 @@ export function LineDetailPage() {
       }
     } else {
       setFlowStats([]);
+    }
+    try {
+      const hist = await apiGet<Record<string, unknown>[]>(`/admin/lines/${id}/switch-history`);
+      setSwitchHistory(hist.map(mapSwitchHistory));
+    } catch {
+      setSwitchHistory([]);
     }
   };
 
@@ -231,6 +244,25 @@ export function LineDetailPage() {
       message.error(String(e));
     } finally {
       setRenameSaving(false);
+    }
+  };
+
+  const verifySwitch = async (switchId: number, verified: boolean) => {
+    if (!id) return;
+    setVerifying(true);
+    try {
+      const note = verifyNote.trim();
+      await apiPost(`/admin/lines/${id}/switch-transport/${switchId}/verify`, {
+        verified,
+        note: note || null,
+      });
+      setVerifyNote("");
+      message.success(verified ? "已标记隧道验证通过" : "已标记切换失败（请人工排查，不会自动回滚）");
+      await load();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -382,6 +414,181 @@ export function LineDetailPage() {
           <Descriptions.Item label="当前配置版本">{line.currentConfigVersion || "-"}</Descriptions.Item>
           <Descriptions.Item label="创建时间">{formatApiTime(line.createdAt)}</Descriptions.Item>
         </Descriptions>
+      </Card>
+
+      <Card
+        title="传输协议与隧道切换"
+        size="small"
+        style={{ marginBottom: 16 }}
+        extra={
+          canWrite(getUser()) && line.lineType === "client" ? (
+            <Space>
+              {isBoxInitiated(line) ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  盒子已自动同步，可回退到平台选择
+                </Typography.Text>
+              ) : null}
+              <Button type="primary" size="small" onClick={() => setSwitchModalOpen(true)}>
+                切换协议
+              </Button>
+            </Space>
+          ) : null
+        }
+      >
+        <Descriptions column={{ xs: 1, sm: 2, md: 3 }} size="small" bordered>
+          <Descriptions.Item label="平台选择">
+            <Tag color={line.transport === "awg" ? "geekblue" : "default"}>
+              {transportLabel(line.transport)}
+            </Tag>
+          </Descriptions.Item>
+          <Descriptions.Item label="盒子上报">
+            {line.deviceEgressActual ? (
+              <Space size={4}>
+                <Tag>{line.deviceEgressActual}</Tag>
+                {transportAgreement(line.transport, line.deviceEgressActual) === true ? (
+                  <Tag color="green">一致</Tag>
+                ) : transportAgreement(line.transport, line.deviceEgressActual) === false ? (
+                  <Tag color="red">不一致</Tag>
+                ) : null}
+              </Space>
+            ) : (
+              <Typography.Text type="secondary">未上报</Typography.Text>
+            )}
+          </Descriptions.Item>
+          <Descriptions.Item label="最近变更来源">
+            <Space size={4}>
+              {isBoxInitiated(line) ? <Tag color="purple">盒子发起</Tag> : <Tag>平台</Tag>}
+              <Typography.Text type="secondary">
+                {line.transportUpdatedBy || "-"}
+                {line.transportUpdatedAt ? ` · ${formatApiTime(line.transportUpdatedAt)}` : ""}
+              </Typography.Text>
+            </Space>
+          </Descriptions.Item>
+        </Descriptions>
+
+        <Typography.Title level={5} style={{ marginTop: 16 }}>
+          验证与历史
+        </Typography.Title>
+        {(() => {
+          const latestApplied = [...switchHistory]
+            .sort((a, b) => (b.id ?? 0) - (a.id ?? 0))
+            .find((h) => h.result === "applied");
+          return (
+            <Space direction="vertical" size={8} style={{ width: "100%" }}>
+              {latestApplied ? (
+                <Space wrap>
+                  <Typography.Text type="secondary">
+                    最近切换 #{latestApplied.id}（{latestApplied.fromTransport}→
+                    {latestApplied.toTransport}）已下发，确认隧道连通后标记验证结果：
+                  </Typography.Text>
+                  <Input
+                    size="small"
+                    style={{ width: 240 }}
+                    placeholder="验证备注（可选）"
+                    value={verifyNote}
+                    onChange={(e) => setVerifyNote(e.target.value)}
+                    maxLength={200}
+                  />
+                  <Button
+                    type="primary"
+                    size="small"
+                    loading={verifying}
+                    onClick={() => void verifySwitch(latestApplied.id, true)}
+                  >
+                    验证隧道正常
+                  </Button>
+                  <Button
+                    size="small"
+                    danger
+                    loading={verifying}
+                    onClick={() => void verifySwitch(latestApplied.id, false)}
+                  >
+                    标记失败
+                  </Button>
+                </Space>
+              ) : (
+                <Typography.Text type="secondary">暂无待验证的切换。</Typography.Text>
+              )}
+              <Collapse
+                ghost
+                size="small"
+                style={{ marginTop: 4 }}
+                items={[
+                  {
+                    key: "history",
+                    label: `切换历史（共 ${switchHistory.length} 条）`,
+                    children: (
+                      <Table
+                        size="small"
+                        rowKey="id"
+                        dataSource={switchHistory}
+                        pagination={{
+                          pageSize: 10,
+                          showSizeChanger: true,
+                          pageSizeOptions: [10, 20, 50],
+                          showTotal: (t: number) => `共 ${t} 条`,
+                        }}
+                        scroll={{ x: 760 }}
+                        columns={[
+                          { title: "#", dataIndex: "id", width: 60 },
+                          {
+                            title: "方向",
+                            width: 120,
+                            render: (_: unknown, r: SwitchHistoryRow) =>
+                              `${r.fromTransport} → ${r.toTransport}`,
+                          },
+                          {
+                            title: "来源",
+                            width: 120,
+                            render: (_: unknown, r: SwitchHistoryRow) =>
+                              (r.operatorId || "").trim().toLowerCase() === "system" ? (
+                                <Tag color="purple">盒子自动同步</Tag>
+                              ) : (
+                                <Tag>{r.operatorId || "-"}</Tag>
+                              ),
+                          },
+                          { title: "原因", dataIndex: "reasonCategory", width: 110 },
+                          {
+                            title: "结果",
+                            dataIndex: "result",
+                            width: 90,
+                            render: (v: string) => (
+                              <Tag
+                                color={
+                                  v === "verified"
+                                    ? "green"
+                                    : v === "failed"
+                                      ? "red"
+                                      : v === "applied"
+                                        ? "blue"
+                                        : "default"
+                                }
+                              >
+                                {v}
+                              </Tag>
+                            ),
+                          },
+                          {
+                            title: "下发 / 验证时间",
+                            width: 190,
+                            render: (_: unknown, r: SwitchHistoryRow) =>
+                              `${formatApiTime(r.appliedAt) || "-"} / ${formatApiTime(r.verifiedAt) || "-"}`,
+                          },
+                          {
+                            title: "说明",
+                            dataIndex: "reasonText",
+                            ellipsis: true,
+                            render: (v: string | null) => v || "-",
+                          },
+                        ]}
+                      />
+                    ),
+                  },
+                ]}
+              />
+            </Space>
+          );
+        })()}
       </Card>
 
       {line.lineType === "client" && (
@@ -543,6 +750,18 @@ export function LineDetailPage() {
             ),
           },
         ]}
+      />
+
+      <TransportSwitchModal
+        open={switchModalOpen}
+        lineId={line.id}
+        currentTransport={line.transport}
+        tid={line.tid}
+        onCancel={() => setSwitchModalOpen(false)}
+        onSwitched={() => {
+          setSwitchModalOpen(false);
+          void load();
+        }}
       />
 
       <Modal

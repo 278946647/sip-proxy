@@ -211,6 +211,27 @@ sudo bash deploy/control/upgrade-control.sh
 
 脚本会：`git fetch` → 切到 `origin/main` → 无缓存 build api/web → 安全替换容器 → 检查 `/healthz`。
 
+#### 6.1.1 发版后刷新版本矩阵 DB（必做）
+
+`upgrade-control.sh` **不**刷新版本矩阵；镜像内的种子 `api/app/data/version_matrix.json`
+也只在 DB 为空时首次导入。发版后（bump 版本 / 旧版归档）必须手工把权威矩阵导入 DB，
+否则界面 current 仍是旧版、旧版本不会标 archived：
+
+```bash
+cd /opt/sip-proxy   # 仓库根，docs/releases/VERSION_MATRIX.json 在此
+TOKEN=$(curl -s -X POST http://127.0.0.1:8181/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<管理员密码>"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+curl -s -X POST http://127.0.0.1:8181/admin/upgrade/releases/import \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary @docs/releases/VERSION_MATRIX.json
+# 期望：{"ok":true,"imported":N}
+```
+
+校验：`curl -s http://127.0.0.1:8181/admin/upgrade/releases -H "Authorization: Bearer $TOKEN"`，
+确认新版本 status=`current`、上一版 `supported`、老旧版本 `archived`。
+`source=manual` 的行（人工覆盖过）保留其运营状态。
+
 ### 6.2 仅升级 Web 前端
 
 ```bash

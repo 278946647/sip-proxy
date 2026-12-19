@@ -11,11 +11,11 @@ import (
 	_ "time/tzdata"
 )
 
-// Version 由构建时注入（gfc-client/Makefile 通过
+// Version 由构建时注入（gfc-client/Makefile / pack-runtime.sh 通过
 // -ldflags "-X .../internal/config.Version=$(GFC_VERSION)"），权威值在仓库根的
 // gfc-client/VERSION 文件。这里的默认值只用于 go run / 单元测试等未注入的场景，
-// 改版本请改 VERSION 文件，不要改这里。
-var Version = "2.2.5"
+// 发版时随 VERSION 同步更新作为兜底，避免非注入构建路径错报旧版本。
+var Version = "2.2.6"
 
 const (
 	// Canonical layout (ADR-0001 D6): all GFC-owned files live under /gfc-client.

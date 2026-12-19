@@ -8,15 +8,54 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.5",
+    "current": "2.2.6",
     "major": 2,
     "ota_baseline": "2.2.0",
-    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.5；当前业务正式启用基线为 2.2.5。"
+    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.6；当前业务正式启用基线为 2.2.6。"
   },
   "releases": [
     {
-      "version": "2.2.5",
+      "version": "2.2.6",
       "status": "current",
+      "git_tag": "v2.2.6",
+      "released": "2026-12-19",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.2.6-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.6",
+        "新建线路传输协议默认 Reality / VLESS（schema/admin/盒子兜底/UI 一致）",
+        "平台 reality→awg 切换后盒子 desired 持久化为 awg，重启不回退 vless",
+        "平台同步忽略盒子空 actual，auto-verify 后 15s settle 窗口不回写",
+        "盒子本地 reality→awg 可拉起 awg0（reality bundle 携带 awg 块）",
+        "WAN 有 IPv6 默认路由时 dnsmasq filter_aaaa 仍为 1（除非 GFC_IPV6_PROXY=1）",
+        "git rev-parse v2.2.6"
+      ],
+      "notes": "Patch：传输协议双向同步修复（ADR-0005 迭代2）——盒子 apply 成功后持久化 egress.desired，平台忽略空 actual 并在 auto-verify 后留 settle 窗口避免误回退，盒子本地切换可拉起 awg0 且 reality bundle 始终携带 awg 块；新建线路默认传输改为 Reality / VLESS；线路详情页切换历史折叠+分页；DNS AAAA 过滤默认恒开（数据面仅 IPv4，避免客户端走原生 IPv6 绕代理被黑洞），仅 GFC_IPV6_PROXY=1 且 WAN IPv6 在线时放行。"
+    },
+    {
+      "version": "2.2.5",
+      "status": "supported",
       "git_tag": "v2.2.5",
       "released": "2026-12-17",
       "components": {

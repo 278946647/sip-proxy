@@ -54,4 +54,7 @@ Thumbs.db
 *.swp
 *~
 
+# AI assistant scratch (temp scripts / drafts / build staging)
+.tmp/
+
 docker-compose.override.yml

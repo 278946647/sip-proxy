@@ -157,6 +157,7 @@ type DeviceCommand struct {
 	Filename     string `json:"filename"`
 	DownloadPath string `json:"download_path"`
 	DownloadURL  string `json:"download_url"`
+	Target       string `json:"target"` // switch_egress: 目标协议（awg / vless）
 }
 
 // EgressStatus reports one platform-managed secondary egress (ADR-0004 §4.4).

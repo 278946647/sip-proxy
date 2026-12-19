@@ -21,6 +21,7 @@ import (
 	"github.com/278946647/sip-proxy/gfc-client/internal/render/unbound"
 	"github.com/278946647/sip-proxy/gfc-client/internal/render/singbox"
 	"github.com/278946647/sip-proxy/gfc-client/internal/rules"
+	"github.com/278946647/sip-proxy/gfc-client/internal/stats"
 	"github.com/278946647/sip-proxy/gfc-client/internal/traffic"
 )
 
@@ -234,6 +235,15 @@ func (o *Orchestrator) applyPayload(p map[string]any, version string, restart, s
 	if wasDirect {
 		if line := unbound.FlushCache(o.cfg.Paths.UnboundConfig); line != "" {
 			msgs = append(msgs, line)
+		}
+	}
+	// ADR-0005 D9：apply 成功后把本次 applied transport 持久化到 egress.json
+	// desired，使 desired 与 applied config 一致。收口 Risk 1：①apply 期间
+	// actual 瞬态为空时平台回退 desired 不再误判；②盒子重启自愈不回退旧协议。
+	// 写失败不阻塞 apply（降级到 msgs 日志）。
+	if t := stats.NormalizeEgressTarget(fmt.Sprint(p["transport"])); t != "" {
+		if err := stats.WriteEgressDesired(o.cfg, t, "bundle-apply"); err != nil {
+			msgs = append(msgs, "egress desired persist: "+err.Error())
 		}
 	}
 	return true, joinMsgs(msgs)

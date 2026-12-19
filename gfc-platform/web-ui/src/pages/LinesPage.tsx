@@ -31,6 +31,12 @@ import { getUser } from "../api/auth";
 import { canWrite } from "../utils/permissions";
 import { SocksProfileSelect } from "../components/SocksProfileSelect";
 import { ColumnSettings } from "../components/ColumnSettings";
+import { TransportSwitchModal } from "../components/TransportSwitchModal";
+import {
+  isBoxInitiated,
+  transportAgreement,
+  transportShortLabel,
+} from "../utils/transport";
 
 const LABEL_PRESETS = ["直播", "电商", "VIP", "测试", "临时"];
 
@@ -90,6 +96,7 @@ export function LinesPage() {
   const [loading, setLoading] = useState(false);
   const [visibleColumns, setVisibleColumns] = useState<string[]>(loadVisibleColumns);
   const [modalOpen, setModalOpen] = useState(false);
+  const [switchLine, setSwitchLine] = useState<LineListItem | null>(null);
   const [form] = Form.useForm();
   const transportValue = Form.useWatch("transport", form);
   const lineTypeValue = Form.useWatch("lineType", form);
@@ -149,7 +156,7 @@ export function LinesPage() {
       const created = await apiPost<Record<string, unknown>>("/admin/lines", {
         name: v.name,
         line_type: v.lineType || "client",
-        transport: v.transport || "awg",
+        transport: v.transport || "reality",
         source_cidrs: v.sourceCidrs
           ? (v.sourceCidrs as string).split(",").map((s) => s.trim()).filter(Boolean)
           : [],
@@ -326,18 +333,35 @@ export function LinesPage() {
             key: "transport",
             title: "传输",
             dataIndex: "transport",
-            render: (t: string, r: LineListItem) => (
-              <Space size={4}>
-                <Tag color={t === "awg" ? "geekblue" : "default"}>
-                  {t === "awg" ? "AWG" : "Reality"}
-                </Tag>
-                {t === "awg" && r.awgInnerIp ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {r.awgInnerIp}
-                  </Typography.Text>
-                ) : null}
-              </Space>
-            ),
+            render: (t: string, r: LineListItem) => {
+              const agreement = transportAgreement(t, r.deviceEgressActual);
+              const boxInitiated = isBoxInitiated(r);
+              return (
+                <Space direction="vertical" size={2}>
+                  <Space size={4}>
+                    <Tag color={t === "awg" ? "geekblue" : "default"}>
+                      {transportShortLabel(t)}
+                    </Tag>
+                    {boxInitiated && <Tag color="purple">盒子发起</Tag>}
+                  </Space>
+                  {r.deviceEgressActual ? (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      盒子: {r.deviceEgressActual}
+                      {agreement === true
+                        ? " ✓"
+                        : agreement === false
+                          ? " ✗ 不一致"
+                          : ""}
+                    </Typography.Text>
+                  ) : null}
+                  {t === "awg" && r.awgInnerIp ? (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {r.awgInnerIp}
+                    </Typography.Text>
+                  ) : null}
+                </Space>
+              );
+            },
           },
           {
             key: "tunnelState",
@@ -410,14 +434,26 @@ export function LinesPage() {
           {
             key: "operation",
             title: "操作",
-            width: 64,
+            width: 100,
             render: (_: unknown, r: LineListItem) => (
-              <Button
-                type="link"
-                icon={<EyeOutlined />}
-                title="查看线路详情"
-                onClick={() => nav(`/lines/${r.id}`)}
-              />
+              <Space size={0}>
+                {writable && r.lineType === "client" ? (
+                  <Button
+                    type="link"
+                    size="small"
+                    onClick={() => setSwitchLine(r)}
+                    title={isBoxInitiated(r) ? "回退到平台选择" : "切换传输协议"}
+                  >
+                    切换
+                  </Button>
+                ) : null}
+                <Button
+                  type="link"
+                  icon={<EyeOutlined />}
+                  title="查看线路详情"
+                  onClick={() => nav(`/lines/${r.id}`)}
+                />
+              </Space>
             ),
           },
         ].filter(
@@ -439,7 +475,7 @@ export function LinesPage() {
         <Form
           form={form}
           layout="vertical"
-          initialValues={{ bandwidthMbps: 5, country: "", lineType: "client", transport: "awg" }}
+          initialValues={{ bandwidthMbps: 5, country: "", lineType: "client", transport: "reality" }}
         >
           <Form.Item name="lineType" label="线路类型" rules={[{ required: true }]}>
             <Select
@@ -467,7 +503,7 @@ export function LinesPage() {
             name="transport"
             label="传输方式"
             rules={[{ required: true }]}
-            extra="默认走 AWG 隧道（抗 UDP 封锁）；Reality/VLESS 仅作回退。创建时会为线路分配一个隧道内层 /32。"
+            extra="默认走 Reality / VLESS；AWG 隧道用于抗 UDP 封锁场景。创建 AWG 时会为线路分配一个隧道内层 /32。"
           >
             <Select
               disabled={lineTypeValue === "forward"}
@@ -475,8 +511,8 @@ export function LinesPage() {
                 if (v === "awg") form.setFieldValue("lineType", "client");
               }}
               options={[
-                { label: "AWG 隧道（默认）", value: "awg" },
-                { label: "Reality / VLESS（回退）", value: "reality" },
+                { label: "Reality / VLESS（默认）", value: "reality" },
+                { label: "AWG 隧道（抗 UDP 封锁）", value: "awg" },
               ]}
             />
           </Form.Item>
@@ -552,6 +588,18 @@ export function LinesPage() {
           </Form.Item>
         </Form>
       </Modal>
+
+      <TransportSwitchModal
+        open={!!switchLine}
+        lineId={switchLine?.id ?? null}
+        currentTransport={switchLine?.transport ?? "reality"}
+        tid={switchLine?.tid ?? ""}
+        onCancel={() => setSwitchLine(null)}
+        onSwitched={() => {
+          setSwitchLine(null);
+          void load();
+        }}
+      />
     </div>
   );
 }

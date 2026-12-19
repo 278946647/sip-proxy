@@ -226,34 +226,6 @@ sudo bash deploy/check-egress.sh
 
 ---
 
-## 测试机紧急修复（当前故障）
-
-```bash
-cd /opt/sip-proxy/gfc-client
-git pull   # 或 scp 同步后
-
-# 1. 停 sing-box，清 auto_route 污染
-sudo systemctl stop gfc-sing-box gfc-routing 2>/dev/null || true
-sudo bash deploy/singbox-nft-cleanup.sh
-sudo ip -4 rule del table 2022 2>/dev/null || true
-sudo ip -4 route flush table 2022
-
-# 2. 重装 unit + 重渲染配置
-sudo bash deploy/install-gfc-units.sh
-sudo bash deploy/build.sh
-sudo bash deploy/apply-network.sh
-sudo gfc-bootstrap || sudo bash deploy/repair-dataplane.sh
-
-# 3. 验证
-sudo bash deploy/verify-install.sh
-sudo bash deploy/check-egress.sh
-dig @127.0.0.1 baidu.com +short
-```
-
-**根因**：旧 `sing-box.json` 仍含 `auto_route/auto_redirect`，与 table 2022 冲突；OUTPUT mangle 曾把 sing-box 自身流量打标回环导致 CPU 打满。**修复**：sing-box 以固定 uid `65354` 运行，nft `meta skuid 65354 return` 豁免打标。
-
----
-
 ## 测试机升级（未 push 前本地）
 
 ```bash

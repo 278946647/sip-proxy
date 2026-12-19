@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import re
 import secrets
 from typing import Any
@@ -34,6 +35,7 @@ from .models import (
     FlowStat,
     Line,
     RuntimeArtifact,
+    TransportSwitchLog,
 )
 from .schemas import (
     ClientActivateIn,
@@ -553,6 +555,138 @@ async def _apply_egress_reports(
             )
 
 
+def _box_egress_to_platform_transport(box_value: str) -> str | None:
+    """盒子主出口取值（awg/vless）→ 平台 Line.transport 取值（awg/reality）。ADR-0005 D5。"""
+    v = str(box_value or "").strip().lower()
+    if v in ("vless", "reality", "singbox", "tun"):
+        return "reality"
+    if v in ("awg", "awg0", "amneziawg", "wireguard"):
+        return "awg"
+    return None
+
+
+async def _sync_line_transport_from_device(
+    session: AsyncSession, device: ClientDevice, metrics: dict
+) -> None:
+    """盒子→平台自动同步（ADR-0005 D3/D4）。
+
+    盒子心跳上报的主出口协议若与 line.transport 不一致，且设备无平台在途
+    switch_egress 指令，则把 line.transport 对齐为盒子值，并记一条
+    operator_id=system 的 TransportSwitchLog。不反向下发指令，避免回环。
+    """
+    if not device.line_id:
+        return
+    egress = (metrics or {}).get("egress")
+    if not isinstance(egress, dict):
+        return
+    # ADR-0005 D10①：apply 期间 gfc-routing 重启会让 metrics.egress.actual
+    # 瞬态为空（table 2022 默认路由消失）。此时不回退到 desired（可能是 stale
+    # 值），直接忽略本次心跳，避免误判回退。actual 为 unknown（自定义出口）
+    # 也无法确定，同样不同步。
+    actual = egress.get("actual")
+    if actual is None or str(actual).strip() in ("", "unknown"):
+        return
+    target = _box_egress_to_platform_transport(
+        actual or egress.get("desired")
+    )
+    if target is None:
+        return
+    # 平台在途切换指令期间不覆盖平台意图（防回环）
+    if device.pending_device_command_json:
+        try:
+            if (
+                str(json.loads(device.pending_device_command_json).get("action") or "")
+                == "switch_egress"
+            ):
+                return
+        except (json.JSONDecodeError, ValueError):
+            pass
+    # 平台在途切换（ADR-0005 D4 防回环）：最近一条为平台发起（operator != system）、
+    # 已 applied 未 verified，且盒子尚未上报对齐 → 不回写，给盒子 config apply 留窗口。
+    # 盒子实际切换由 config bundle apply 异步完成（switch_egress 仅为快速路径），期间
+    # metrics.egress.actual 可能仍是旧值，必须防止被误回写导致 bundle 翻回。
+    SWITCH_INFLIGHT_TTL = 120
+    latest = (
+        await session.execute(
+            select(TransportSwitchLog)
+            .where(TransportSwitchLog.line_id == device.line_id)
+            .order_by(TransportSwitchLog.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if (
+        latest is not None
+        and latest.operator_id != "system"
+        and latest.result == "applied"
+        and latest.verified_at is None
+        and latest.applied_at is not None
+    ):
+        intended = latest.to_transport or "reality"
+        age = (utc_now() - ensure_utc(latest.applied_at)).total_seconds()
+        if target != intended:
+            if age < SWITCH_INFLIGHT_TTL:
+                return
+            prev = latest.note or ""
+            latest.result = "failed"
+            latest.note = (
+                prev + "；超时未观测到盒子对齐，已放行同步"
+                if prev
+                else "超时未观测到盒子对齐，已放行同步"
+            )
+            session.add(latest)
+        else:
+            latest.verified_at = utc_now()
+            if not latest.note:
+                latest.note = "盒子心跳上报已对齐，自动确认"
+            session.add(latest)
+    # ADR-0005 D10②：平台发起的切换已 verified 后，仍保留一个 settle 窗口。
+    # 期间盒子上报与目标不一致（多为 apply 末期路由重启瞬态）不覆盖平台意图，
+    # 避免刚 verified 就被下一个心跳的瞬态值回退。settle 过期后才恢复正常同步。
+    SWITCH_SETTLE_TTL = int(os.getenv("SWITCH_SETTLE_TTL", "15"))
+    if (
+        latest is not None
+        and latest.operator_id != "system"
+        and latest.verified_at is not None
+        and latest.to_transport is not None
+    ):
+        intended = latest.to_transport
+        settle_age = (utc_now() - ensure_utc(latest.verified_at)).total_seconds()
+        if settle_age < SWITCH_SETTLE_TTL and target != intended:
+            return
+    line = await session.get(Line, device.line_id)
+    if line is None or (line.transport or "reality") == target:
+        return
+    before = line.transport or "reality"
+    before_override = line.transport_override
+    now = utc_now()
+    line.transport = target
+    line.transport_override = target
+    line.transport_updated_at = now
+    line.transport_updated_by = "system"
+    before_state = {"transport": before, "transport_override": before_override}
+    after_state = {
+        "transport": target,
+        "transport_override": target,
+        "transport_updated_at": now.isoformat(),
+        "transport_updated_by": "system",
+        "source": "box_auto_sync",
+    }
+    log = TransportSwitchLog(
+        line_id=line.id,
+        operator_id="system",
+        from_transport=before,
+        to_transport=target,
+        reason_category="other",
+        reason_text=f"box_auto_sync: device reported egress actual/desired={target}",
+        before_state_json=json.dumps(before_state, ensure_ascii=False),
+        after_state_json=json.dumps(after_state, ensure_ascii=False),
+        result="applied",
+        applied_at=now,
+    )
+    session.add(line)
+    session.add(log)
+
+
 @router.post("/heartbeat", response_model=ClientHeartbeatResponse)
 async def client_heartbeat(
     body: ClientHeartbeatRequest,
@@ -603,6 +737,7 @@ async def client_heartbeat(
     if not session_active(device):
         device.reverse_ssh_tunnel_reported_at = None
 
+    just_acked_switch_egress = False
     # Acknowledge pending device command (e.g. soft factory reset).
     if body.device_command_ack and isinstance(body.device_command_ack, dict):
         ack_id = str(body.device_command_ack.get("request_id") or body.device_command_ack.get("requestId") or "")
@@ -613,6 +748,8 @@ async def client_heartbeat(
             except json.JSONDecodeError:
                 pending = None
         if pending and ack_id and ack_id == str(pending.get("requestId") or pending.get("request_id") or ""):
+            if str(pending.get("action") or "") == "switch_egress":
+                just_acked_switch_egress = True
             device.pending_device_command_json = None
             ack_status = str(body.device_command_ack.get("status") or "ok")
             ack_message = str(body.device_command_ack.get("message") or "")
@@ -652,6 +789,11 @@ async def client_heartbeat(
         await _record_tunnel_flow(session, device, body.metrics)
         # CPU/内存/连接数超阈告警（连续 N 次心跳，回落即清零）
         await check_device_resource_alerts(session, device, body.metrics)
+        # ADR-0005 D3：盒子本地切换后自动把 line.transport 同步为盒子实际协议。
+        # 防回环：本心跳若刚 ack 了平台 switch_egress，ack 已清空 pending，盒子可能
+        # 尚未完成切换/上报新 actual，本次跳过对齐，避免把平台意图误回写为盒子旧值。
+        if not just_acked_switch_egress:
+            await _sync_line_transport_from_device(session, device, body.metrics)
     if body.egresses:
         await _apply_egress_reports(session, device, body.egresses)
     session.add(device)
@@ -690,6 +832,7 @@ async def client_heartbeat(
                     filename=pending.get("filename"),
                     download_path=pending.get("downloadPath"),
                     download_url=pending.get("downloadUrl"),
+                    target=pending.get("target"),
                 )
         except json.JSONDecodeError:
             pass
@@ -842,20 +985,23 @@ async def client_config(
         version = client_payload_version(payload)
         return ConfigBundleOut(version=version, payload=payload)
 
-    awg_peer = None
-    if (getattr(line, "transport", None) or "reality").strip().lower() == "awg":
+    # ADR-0005 D11：始终查询线路的 active awg peer。transport=awg 时 peer 必须存在
+    # （否则 409）；reality 线路若曾切过 awg、peer 仍在，也把 awg 块随 bundle 下发，
+    # 供盒子本地 reality→awg 切换直接拉起 awg0，无需等平台版本 bump。
+    transport = (getattr(line, "transport", None) or "reality").strip().lower()
+    awg_peer = (
+        await session.execute(
+            select(AwgPeer)
+            .where(AwgPeer.line_id == line.id, AwgPeer.status == "active")
+            .limit(1)
+        )
+    ).scalars().first()
+    if transport == "awg":
         if not _device_supports_transport(device, line):
             raise HTTPException(
                 409,
                 "unsupported_transport: 设备固件低于 minFirmwareVersion，请先升级固件",
             )
-        awg_peer = (
-            await session.execute(
-                select(AwgPeer)
-                .where(AwgPeer.line_id == line.id, AwgPeer.status == "active")
-                .limit(1)
-            )
-        ).scalars().first()
         if not awg_peer:
             raise HTTPException(409, "awg peer missing for transport=awg line")
 

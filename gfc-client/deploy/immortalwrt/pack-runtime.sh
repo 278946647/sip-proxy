@@ -13,6 +13,9 @@ GOARCH="${GOARCH:-amd64}"
 GOARM="${GOARM:-}"
 CGO_ENABLED="${CGO_ENABLED:-0}"
 LABEL="${LABEL:-$GOARCH${GOARM:+v$GOARM}}"
+# 版本号单一来源：$ROOT/VERSION。注入 Go 二进制的 config.Version，
+# 与顶层 Makefile build-openwrt 的 -X 保持一致，避免"包是 A 版本、上报是 B 版本"。
+LDFLAGS="-s -w -X github.com/278946647/sip-proxy/gfc-client/internal/config.Version=${VERSION}"
 
 if [[ ! -f "$ROOT/go.mod" ]]; then
   echo "ERROR: go.mod not found at $ROOT" >&2
@@ -26,16 +29,29 @@ build_go() {
   local pkg=$1 out=$2
   if [[ -n "$GOARM" ]]; then
     GOOS="$GOOS" GOARCH="$GOARCH" GOARM="$GOARM" CGO_ENABLED="$CGO_ENABLED" \
-      go build -trimpath -ldflags "-s -w" -o "$out" "$pkg"
+      go build -trimpath -ldflags "$LDFLAGS" -o "$out" "$pkg"
   else
     GOOS="$GOOS" GOARCH="$GOARCH" CGO_ENABLED="$CGO_ENABLED" \
-      go build -trimpath -ldflags "-s -w" -o "$out" "$pkg"
+      go build -trimpath -ldflags "$LDFLAGS" -o "$out" "$pkg"
   fi
 }
 
 build_go ./cmd/gfc-api "$ROOT/bin/gfc-api"
 build_go ./cmd/gfc-agent "$ROOT/bin/gfc-agent"
 build_go ./cmd/gfc-bootstrap "$ROOT/bin/gfc-bootstrap"
+
+# 归一化 staging 里所有文本文件的行尾为 LF。
+# 在 Windows 主机上 git autocrlf=true 会把工作区脚本转成 CRLF，原样打进 tarball 后，
+# 设备上 procd 执行 init 脚本里的 `. /etc/rc.common` 会变成找 `/etc/rc.common\r` 而失败，
+# 导致 gfc-unbound / gfc-sing-box / gfc-routing 起不来、DNS 中断。构建主机是 Linux 或
+# git-bash，均带 GNU sed，`sed -i 's/\r$//'` 保留文件权限位（含可执行位）。
+normalize_lf() {
+  find "$STAGE" -type f ! -path "$STAGE/bin/*" \
+    ! \( -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' -o -name '*.gif' \
+         -o -name '*.ico' -o -name '*.woff' -o -name '*.woff2' -o -name '*.ttf' \
+         -o -name '*.eot' -o -name '*.gz' -o -name '*.tgz' -o -name '*.zip' -o -name '*.br' \) \
+    -exec sed -i 's/\r$//' {} + 2>/dev/null || true
+}
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -174,5 +190,6 @@ separately to /usr/bin/sing-box before active dataplane tests.
 Unbound is installed via opkg during install.sh when available.
 EOF
 
+normalize_lf
 tar -czf "$OUT/${PKG}.tar.gz" -C "$WORK" "$PKG"
 echo "==> $OUT/${PKG}.tar.gz"

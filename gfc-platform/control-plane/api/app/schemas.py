@@ -190,7 +190,7 @@ class LineCreateIn(BaseModel):
     remark: str | None = None
     socks_remark: str | None = None
     created_by: str = "admin"
-    transport: str = Field(default="awg", pattern="^(reality|awg)$")
+    transport: str = Field(default="reality", pattern="^(reality|awg)$")
     awg_inner_ip: str | None = Field(default=None, pattern=r"^([0-9]{1,3}\.){3}[0-9]{1,3}(/32)?$")
     min_firmware_version: str | None = None
     dns_intl_primary: str = Field(default="1.1.1.1", max_length=64)
@@ -243,6 +243,9 @@ class LineListItem(BaseModel):
     awg_inner_ip: str | None = None
     awg_params_version: int | None = None
     health_status: str = "unknown"
+    transport_updated_by: str | None = None
+    transport_updated_at: dt.datetime | None = None
+    device_egress_actual: str | None = None  # 盒子心跳上报的主出口 actual（awg/vless），未绑定/未上报为 None
 
 
 class LineDetailOut(LineListItem):
@@ -261,8 +264,6 @@ class LineDetailOut(LineListItem):
     socks_udp_over_tcp: bool = True
     awg_public_key: str | None = None
     min_firmware_version: str | None = None
-    transport_updated_at: dt.datetime | None = None
-    transport_updated_by: str | None = None
     dns_intl_primary: str = "1.1.1.1"
     dns_intl_secondary: str = ""
     dns_intl_mode: str = "doh"
@@ -299,6 +300,7 @@ class TransportVerifyIn(BaseModel):
 class ReapplyAwgIn(BaseModel):
     reason_text: str = Field(min_length=1, max_length=2000)
     confirm_impact: bool
+    expected_from_transport: str = Field(pattern="^(reality|awg)$")
 
 
 class LineHealthOut(BaseModel):
@@ -710,6 +712,7 @@ class DeviceCommandOut(BaseModel):
     filename: str | None = None
     download_path: str | None = None
     download_url: str | None = None
+    target: str | None = None  # switch_egress 目标协议（awg/vless），ADR-0005 D2
 
 
 class ClientHeartbeatResponse(BaseModel):
@@ -792,6 +795,9 @@ class ClientDeviceDetailOut(ClientDeviceListItem):
     tunnel_handshake_age_sec: int | None = None
     # 出口漂移起始时间（期望出口与实际策略路由不一致时记录）
     egress_drift_since: dt.datetime | None = None
+    # 当前线路传输协议最近一次变更来源（system=盒子自动同步，其余为平台操作员）+ 时间（ADR-0005）
+    transport_updated_by: str | None = None
+    transport_updated_at: dt.datetime | None = None
     ssh_connect_url: str | None = None
     web_remote_url: str | None = None
     flash_remote_url: str | None = None

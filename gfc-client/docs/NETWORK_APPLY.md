@@ -228,7 +228,7 @@ gfc-bootstrap --rollback-network
 ## 11. 相关文档
 
 - [`deploy/immortalwrt/README.md`](../deploy/immortalwrt/README.md) — 设备部署与 apply 命令
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — Client 总架构（隧道恢复 P2-4）
+- [`ARCHITECTURE.legacy.md`](ARCHITECTURE.legacy.md) — Client 总架构（已归档·Phase 1 历史设计，含 MosDNS；现行以 UNBOUND/NFT/SINGBOX_ARCHITECTURE.md 为准）
 - [`../../gfc-platform/docs/REMOTE_ACCESS.md`](../../gfc-platform/docs/REMOTE_ACCESS.md) — 远程运维与 apply-network 说明
 
 ---

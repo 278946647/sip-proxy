@@ -349,22 +349,13 @@ func (s *Server) verifyEgress(target string) error {
 	return nil
 }
 
-func (s *Server) getConnectivityEgress(c *gin.Context) {
-	s.ok(c, s.buildEgressStatus())
-}
-
-func (s *Server) postConnectivityEgressSwitch(c *gin.Context) {
-	var req struct {
-		Target string `json:"target"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		s.fail(c, http.StatusBadRequest, "请求体格式错误，需 {\"target\":\"awg\"|\"vless\"}")
-		return
-	}
-	target := normalizeEgressTarget(req.Target)
+// switchEgressCore 执行出站切换的完整流程（ADR-0002），HTTP handler 与平台
+// switch_egress 指令（ADR-0005 D2）共用同一套逻辑，保证两条入口行为一致。
+// 返回：最终 desired、是否发生切换、错误、建议 HTTP 状态码（0 表示成功）。
+func (s *Server) switchEgressCore(target, actor string) (desired string, switched bool, err error, status int) {
+	target = normalizeEgressTarget(target)
 	if target == "" {
-		s.fail(c, http.StatusBadRequest, "target 必须为 awg 或 vless")
-		return
+		return "", false, fmt.Errorf("target 必须为 awg 或 vless"), http.StatusBadRequest
 	}
 
 	egressMu.Lock()
@@ -379,31 +370,56 @@ func (s *Server) postConnectivityEgressSwitch(c *gin.Context) {
 
 	// 幂等：期望与实际均已是目标
 	if cfg.Desired == target && havePrev && s.targetForIface(prevIface) == target {
-		s.ok(c, gin.H{"status": s.buildEgressStatus(), "switched": false})
-		return
-	}
-
-	if err := s.preflightEgress(target); err != nil {
-		s.appendEgressEvent(egressEvent{
-			At: time.Now().UTC().Format(time.RFC3339), From: prevTarget, To: target,
-			OK: false, Actor: "local-ui", Detail: "preflight: " + err.Error(),
-		})
-		s.fail(c, http.StatusBadRequest, err.Error())
-		return
+		return target, false, nil, 0
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	if err := s.setEgressRoute(target); err != nil {
+	if e := s.preflightEgress(target); e != nil {
+		// ADR-0005 D11：本地（local-ui）切 reality→awg 时，reality 模式会拆除
+		// awg0，preflight 必败。仅当本 Server 持有 engine（本地 UI 入口）才退化为
+		// 本地拉起：用当前 bundle 强制 transport=awg 触发一次 apply，由数据面拉起
+		// awg0 + 切路由，F1 同时持久化 desired=awg。平台 switch_egress 指令走的
+		// 是无 engine 的轻量 Server（server.SwitchEgress），由版本 bump 的 bundle
+		// apply 负责拉起 awg0，不在此重复 apply。apply 成功后重新 preflight，通过
+		// 则继续走原 setEgressRoute/verify 路径；失败则退化为明确提示。
+		broughtUp := false
+		if target == egressTargetAwg && s.engine != nil && strings.Contains(e.Error(), "未启用") {
+			if ok, aMsg := s.bringUpAwgLocal(); ok {
+				if e2 := s.preflightEgress(target); e2 == nil {
+					broughtUp = true
+				} else {
+					s.appendEgressEvent(egressEvent{
+						At: now, From: prevTarget, To: target, OK: false, Actor: actor,
+						Detail: "awg0 本地拉起后仍不可用: " + e2.Error(),
+					})
+					return cfg.Desired, false, fmt.Errorf("%s；本地拉起未生效，请从平台切换或确认出口配置", e2.Error()), http.StatusBadGateway
+				}
+			} else {
+				s.appendEgressEvent(egressEvent{
+					At: now, From: prevTarget, To: target, OK: false, Actor: actor,
+					Detail: "preflight: " + e.Error() + "；本地拉起失败: " + aMsg,
+				})
+				return cfg.Desired, false, fmt.Errorf("%s；本地拉起失败: %s，请从平台切换", e.Error(), aMsg), http.StatusBadGateway
+			}
+		}
+		if !broughtUp {
+			s.appendEgressEvent(egressEvent{
+				At: now, From: prevTarget, To: target, OK: false, Actor: actor,
+				Detail: "preflight: " + e.Error(),
+			})
+			return cfg.Desired, false, e, http.StatusBadRequest
+		}
+	}
+
+	if e := s.setEgressRoute(target); e != nil {
 		s.appendEgressEvent(egressEvent{
-			At: now, From: prevTarget, To: target, OK: false, Actor: "local-ui",
-			Detail: err.Error(),
+			At: now, From: prevTarget, To: target, OK: false, Actor: actor, Detail: e.Error(),
 		})
-		s.fail(c, http.StatusInternalServerError, err.Error())
-		return
+		return cfg.Desired, false, e, http.StatusInternalServerError
 	}
 
 	// 10s 内校验；失败则在本次请求内一次性回滚（ADR-0002 Q1）
-	if err := s.verifyEgress(target); err != nil {
+	if e := s.verifyEgress(target); e != nil {
 		rbDetail := ""
 		if havePrev {
 			if rbErr := s.setEgressRoute(prevTarget); rbErr != nil {
@@ -413,29 +429,66 @@ func (s *Server) postConnectivityEgressSwitch(c *gin.Context) {
 			}
 		}
 		s.appendEgressEvent(egressEvent{
-			At: now, From: prevTarget, To: target, OK: false, Actor: "local-ui",
-			Detail: err.Error() + rbDetail,
+			At: now, From: prevTarget, To: target, OK: false, Actor: actor,
+			Detail: e.Error() + rbDetail,
 		})
-		s.fail(c, http.StatusBadGateway, err.Error()+rbDetail)
-		return
+		return cfg.Desired, false, fmt.Errorf("%s%s", e.Error(), rbDetail), http.StatusBadGateway
 	}
 
 	cfg.Desired = target
 	cfg.UpdatedAt = now
-	cfg.UpdatedBy = "local-ui"
-	if err := s.writeEgressConfig(cfg); err != nil {
+	cfg.UpdatedBy = actor
+	if e := s.writeEgressConfig(cfg); e != nil {
 		s.appendEgressEvent(egressEvent{
-			At: now, From: prevTarget, To: target, OK: true, Actor: "local-ui",
-			Detail: "路由已切换，但持久化失败: " + err.Error(),
+			At: now, From: prevTarget, To: target, OK: true, Actor: actor,
+			Detail: "路由已切换，但持久化失败: " + e.Error(),
 		})
-		s.fail(c, http.StatusInternalServerError, "路由已切换，但持久化失败: "+err.Error())
-		return
+		return target, true, e, http.StatusInternalServerError
 	}
 
 	detail := fmt.Sprintf("table %d default dev %s", s.egressTable(), s.ifaceForTarget(target))
 	s.appendEgressEvent(egressEvent{
-		At: now, From: prevTarget, To: target, OK: true, Actor: "local-ui", Detail: detail,
+		At: now, From: prevTarget, To: target, OK: true, Actor: actor, Detail: detail,
 	})
+	return target, true, nil, 0
+}
 
-	s.ok(c, gin.H{"status": s.buildEgressStatus(), "switched": true})
+// bringUpAwgLocal 用当前 bundle 强制 transport=awg 触发一次本地 apply，由数据面
+// 拉起 awg0 并切换 table 默认路由到 awg0；orchestrator.applyPayload 内的 F1
+// 会同时持久化 desired=awg（ADR-0005 D11）。仅在本地 UI 入口（engine 非空）调用。
+func (s *Server) bringUpAwgLocal() (bool, string) {
+	p := s.engine.LoadBundle()
+	if p == nil {
+		return false, "无可用配置 bundle"
+	}
+	// 浅拷贝：仅覆盖 transport，避免改动原 bundle 其余字段（下个 tick 仍以平台为准）。
+	cp := make(map[string]any, len(p))
+	for k, v := range p {
+		cp[k] = v
+	}
+	cp["transport"] = "awg"
+	return s.engine.ApplyPayload(cp, "local-switch-awg", true)
+}
+
+func (s *Server) getConnectivityEgress(c *gin.Context) {
+	s.ok(c, s.buildEgressStatus())
+}
+
+func (s *Server) postConnectivityEgressSwitch(c *gin.Context) {
+	var req struct {
+		Target string `json:"target"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		s.fail(c, http.StatusBadRequest, "请求体格式错误，需 {\"target\":\"awg\"|\"vless\"}")
+		return
+	}
+	_, switched, err, status := s.switchEgressCore(req.Target, "local-ui")
+	if err != nil {
+		if status == 0 {
+			status = http.StatusInternalServerError
+		}
+		s.fail(c, status, err.Error())
+		return
+	}
+	s.ok(c, gin.H{"status": s.buildEgressStatus(), "switched": switched})
 }

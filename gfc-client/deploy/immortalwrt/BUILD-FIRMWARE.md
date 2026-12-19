@@ -64,10 +64,14 @@ git pull
 # 若曾用 root 编过：
 # sudo chown -R gfcbuild:gfcbuild /opt/gfc/sip-proxy /opt/gfc/immortalwrt
 
-export PATH=/usr/local/go/bin:$PATH
+export PATH=/usr/bin/go/bin:$PATH            # 192.168.0.185 的 go 在 /usr/bin/go/bin（非 /usr/local/go）
 export IMT_SRC=/opt/gfc/immortalwrt
 export GFC_REPO=/opt/gfc/sip-proxy/gfc-client
 export GOFLAGS=-buildvcs=false
+# 固件编译会构建 Web UI（gfc-client/web），需 Node 20+。非 root 构建 ensure_node 默认装到
+# /usr/local/node（不可写）会 Permission denied；node 装到用户可写目录后用 NODE_PREFIX 指向。
+export NODE_PREFIX=/home/gfcbuild/node20
+export PATH="$NODE_PREFIX/bin:$PATH"
 
 # 必须从 sip-proxy 同步后的 gfc-client 打 OEM（GFC_REPO 指向 gfc-client）
 bash "$GFC_REPO/deploy/immortalwrt/scripts/rebuild-gfc-image.sh"

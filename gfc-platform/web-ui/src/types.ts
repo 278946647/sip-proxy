@@ -49,6 +49,9 @@ export type LineListItem = {
   awgInnerIp: string | null;
   awgParamsVersion: number | null;
   healthStatus: string;
+  deviceEgressActual: string | null;
+  transportUpdatedBy: string | null;
+  transportUpdatedAt: string | null;
 };
 
 export type PaginatedLines = {
@@ -134,6 +137,9 @@ export type ClientDeviceDetail = ClientDeviceListItem & {
   tunnelHandshakeAgeSec: number | null;
   /** 期望出口与实际策略路由不一致的起始时间 */
   egressDriftSince: string | null;
+  /** 当前线路传输协议最近一次变更来源：system=盒子自动同步，其余为平台操作员 */
+  transportUpdatedBy: string | null;
+  transportUpdatedAt: string | null;
   egress: DeviceEgress | null;
   sshConnectUrl: string | null;
   webRemoteUrl: string | null;
@@ -198,6 +204,11 @@ export type DeviceEgress = {
   actual: string | null;
   actualIface: string | null;
   drift: boolean;
+  /** 当前出口接口 TunStatus up（reality 下为 gfctun） */
+  tunUp: boolean | null;
+  /** sing-box 连通性样本 ok（缺失降级为进程存活） */
+  singboxOk: boolean | null;
+  updatedAt: string | null;
 };
 
 export function normalizeDeviceEgress(raw: unknown): DeviceEgress | null {
@@ -209,6 +220,9 @@ export function normalizeDeviceEgress(raw: unknown): DeviceEgress | null {
     actual: (x.actual as string | undefined) ?? null,
     actualIface: (x.actual_iface as string | undefined) ?? null,
     drift: Boolean(x.drift),
+    tunUp: typeof x.tun_up === "boolean" ? x.tun_up : null,
+    singboxOk: typeof x.singbox_ok === "boolean" ? x.singbox_ok : null,
+    updatedAt: (x.updated_at as string | undefined) ?? null,
   };
 }
 
@@ -442,6 +456,9 @@ export function mapLineItem(raw: Record<string, unknown>): LineListItem {
     awgInnerIp: (raw.awg_inner_ip as string | null) ?? null,
     awgParamsVersion: (raw.awg_params_version as number | null) ?? null,
     healthStatus: (raw.health_status as string) || "unknown",
+    deviceEgressActual: (raw.device_egress_actual as string | null) ?? null,
+    transportUpdatedBy: (raw.transport_updated_by as string | null) ?? null,
+    transportUpdatedAt: (raw.transport_updated_at as string | null) ?? null,
   };
 }
 
@@ -468,6 +485,46 @@ export function mapLineDetail(raw: Record<string, unknown>): LineDetail {
     dnsIntlFallback: raw.dns_intl_fallback !== false,
     dnsUpdatedAt: (raw.dns_updated_at as string | null) ?? null,
     dnsUpdatedBy: (raw.dns_updated_by as string | null) ?? null,
+  };
+}
+
+export type TransportSwitchOut = {
+  switchId: number;
+  lineId: number;
+  fromTransport: string;
+  toTransport: string;
+  result: string;
+  beforeState: Record<string, unknown>;
+  afterState: Record<string, unknown>;
+};
+
+export type SwitchHistoryRow = {
+  id: number;
+  operatorId: string | null;
+  fromTransport: string;
+  toTransport: string;
+  reasonCategory: string;
+  reasonText: string | null;
+  result: string;
+  requestedAt: string | null;
+  appliedAt: string | null;
+  verifiedAt: string | null;
+  note: string | null;
+};
+
+export function mapSwitchHistory(raw: Record<string, unknown>): SwitchHistoryRow {
+  return {
+    id: raw.id as number,
+    operatorId: (raw.operator_id as string | null) ?? null,
+    fromTransport: (raw.from_transport as string) || "",
+    toTransport: (raw.to_transport as string) || "",
+    reasonCategory: (raw.reason_category as string) || "",
+    reasonText: (raw.reason_text as string | null) ?? null,
+    result: (raw.result as string) || "",
+    requestedAt: (raw.requested_at as string | null) ?? null,
+    appliedAt: (raw.applied_at as string | null) ?? null,
+    verifiedAt: (raw.verified_at as string | null) ?? null,
+    note: (raw.note as string | null) ?? null,
   };
 }
 
@@ -523,6 +580,8 @@ export function mapClientDeviceDetail(raw: Record<string, unknown>): ClientDevic
     tunnelDetail: (raw.tunnel_detail as string | null) ?? null,
     tunnelHandshakeAgeSec: (raw.tunnel_handshake_age_sec as number | null) ?? null,
     egressDriftSince: (raw.egress_drift_since as string | null) ?? null,
+    transportUpdatedBy: (raw.transport_updated_by as string | null) ?? null,
+    transportUpdatedAt: (raw.transport_updated_at as string | null) ?? null,
     egress: normalizeDeviceEgress(rawMetrics?.egress),
     sshConnectUrl: (raw.ssh_connect_url as string | null) ?? null,
     webRemoteUrl: (raw.web_remote_url as string | null) ?? null,

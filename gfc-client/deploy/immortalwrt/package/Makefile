@@ -4,7 +4,7 @@ PKG_NAME:=gfc-client
 # 版本号唯一来源：gfc-client/VERSION（$(CURDIR) = .../gfc-client/deploy/immortalwrt/package）。
 # 与 Go 二进制注入的 config.Version、镜像/OTA 包名保持同一来源，避免多处手改不同步。
 PKG_VERSION:=$(shell cat $(CURDIR)/../../../VERSION 2>/dev/null | tr -d '\r\n')
-PKG_RELEASE:=2
+PKG_RELEASE:=1
 
 ifeq ($(strip $(PKG_VERSION)),)
 $(error gfc-client: PKG_VERSION 为空，缺少 $(CURDIR)/../../../VERSION)

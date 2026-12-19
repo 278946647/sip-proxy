@@ -460,6 +460,17 @@ def normalize_line_labels(labels: list[str] | None) -> str | None:
 
 def _line_to_list_item(line: Line) -> LineListItem:
     device = line.client_device
+    # ADR-0005 / AC-11：把盒子心跳上报的主出口 actual 透出给前端，用于展示
+    # 平台选择与盒子实际是否一致（盒子值为 awg/vless，前端再映射到 reality）。
+    box_egress_actual: str | None = None
+    if device is not None and device.last_metrics_json:
+        parsed = parse_json_field(device.last_metrics_json)
+        if isinstance(parsed, dict):
+            egress = parsed.get("egress")
+            if isinstance(egress, dict):
+                v = egress.get("actual")
+                if isinstance(v, str) and v.strip():
+                    box_egress_actual = v.strip()
     return LineListItem(
         id=line.id,
         tid=line.tid or f"TID-legacy-{line.id}",
@@ -482,6 +493,9 @@ def _line_to_list_item(line: Line) -> LineListItem:
         awg_inner_ip=getattr(line, "awg_inner_ip", None),
         awg_params_version=getattr(line, "awg_params_version", None),
         health_status=_line_health_status(line, line.node if line.node else None),
+        transport_updated_by=getattr(line, "transport_updated_by", None),
+        transport_updated_at=getattr(line, "transport_updated_at", None),
+        device_egress_actual=box_egress_actual,
     )
 
 
@@ -1014,8 +1028,8 @@ async def get_line(line_id: int, session: AsyncSession = Depends(get_session)) -
         socks_udp_over_tcp=line.socks_udp_over_tcp,
         awg_public_key=peer.public_key if peer else None,
         min_firmware_version=getattr(line, "min_firmware_version", None),
-        transport_updated_at=getattr(line, "transport_updated_at", None),
-        transport_updated_by=getattr(line, "transport_updated_by", None),
+        # transport_updated_at / transport_updated_by / device_egress_actual 已由 base.model_dump()
+        # （_line_to_list_item 构造）带入，此处勿重复传，否则 Python 报 duplicate keyword argument。
         dns_intl_primary=getattr(line, "dns_intl_primary", None) or "1.1.1.1",
         dns_intl_secondary=getattr(line, "dns_intl_secondary", None) or "",
         dns_intl_mode=getattr(line, "dns_intl_mode", None) or "doh",
@@ -1049,7 +1063,7 @@ async def create_line(
     if line_type == "forward" and (node.connect_mode or "ethernet") != "openvpn":
         raise HTTPException(400, "骨干源 IP 线路只能绑定 OpenVPN 接入的节点")
 
-    transport = (body.transport or "awg").strip().lower()
+    transport = (body.transport or "reality").strip().lower()
     if transport not in ("reality", "awg"):
         raise HTTPException(400, "transport 只接受 reality / awg")
     # AWG 仅适用于客户端线路；转发线路(VyOS 源 IP) 仍走 reality。
@@ -1212,6 +1226,40 @@ async def update_line(
     return await get_line(line_id, session)
 
 
+async def _dispatch_egress_switch(
+    session: AsyncSession,
+    line_id: int,
+    target: str,
+    *,
+    invalidate_config: bool,
+) -> ClientDevice | None:
+    """向线路绑定设备下发 switch_egress 指令（ADR-0005 D2）。
+
+    target 为盒子侧归一化枚举（awg / vless），由心跳响应 device_command 携带；
+    盒子 ack 后 pending_device_command_json 被清除（clients.py 按 requestId 匹配）。
+    invalidate_config=True 时置空 current_config_version，触发盒子重拉配置包：
+    reality 需刷新 transport 字段使 unbound 切 TCP/53；awg 需拿新 peer 参数。
+    线路未绑定设备时返回 None（不报错）。
+    """
+    device = (
+        await session.execute(
+            select(ClientDevice).where(ClientDevice.line_id == line_id)
+        )
+    ).scalar_one_or_none()
+    if device is None:
+        return None
+    cmd = {
+        "action": "switch_egress",
+        "requestId": str(uuid.uuid4()),
+        "target": target,
+    }
+    device.pending_device_command_json = json.dumps(cmd, ensure_ascii=False)
+    if invalidate_config:
+        device.current_config_version = None
+    session.add(device)
+    return device
+
+
 @router.post(
     "/lines/{line_id}/switch-transport",
     response_model=TransportSwitchOut,
@@ -1270,6 +1318,10 @@ async def switch_transport(
         "switch_transport",
         line.tid,
         f"{current}->reality reason={body.reason_category}",
+    )
+    # ADR-0005 D2/D8：下发 switch_egress 给盒子执行；reality 也需刷新 bundle（unbound 切 TCP/53）。
+    await _dispatch_egress_switch(
+        session, line.id, target="vless", invalidate_config=True
     )
     await session.commit()
     return TransportSwitchOut(
@@ -1342,6 +1394,8 @@ async def reapply_awg(
     if not body.confirm_impact:
         raise HTTPException(400, "confirm_impact 必须为 true")
     current = getattr(line, "transport", None) or "reality"
+    if current != body.expected_from_transport:
+        raise HTTPException(409, f"transport 已变化: current={current}")
     if current == "awg":
         raise HTTPException(400, "当前已是 awg")
     peer = await _awg_peer_for_line(session, line.id)
@@ -1412,6 +1466,10 @@ async def reapply_awg(
     await _log_op(
         session, operator.username, "reapply_awg", line.tid, "reality->awg"
     )
+    # ADR-0005 D2/D8：下发 switch_egress；awg 新建 peer 需刷新 bundle 拿新参数。
+    await _dispatch_egress_switch(
+        session, line.id, target="awg", invalidate_config=True
+    )
     await session.commit()
     return TransportSwitchOut(
         switch_id=log.id,
@@ -1480,6 +1538,7 @@ async def switch_history(
     return [
         {
             "id": row.id,
+            "operator_id": row.operator_id,
             "from_transport": row.from_transport,
             "to_transport": row.to_transport,
             "reason_category": row.reason_category,
@@ -3519,6 +3578,8 @@ async def get_client_device(
         tunnel_detail=tunnel.detail,
         tunnel_handshake_age_sec=tunnel.handshake_age_sec,
         egress_drift_since=device.egress_drift_since,
+        transport_updated_by=line.transport_updated_by if line else None,
+        transport_updated_at=line.transport_updated_at if line else None,
         ssh_connect_url=ssh_url,
         web_remote_url=web_url,
         flash_remote_url=flash_url,
