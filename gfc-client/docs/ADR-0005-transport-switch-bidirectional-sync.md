@@ -1,6 +1,6 @@
 # ADR-0005 传输协议切换的平台-盒子双向状态同步与 vless 监控补全
 
-- **状态**: 已接受（accepted，2026-12-19，生产 e2e 通过）；迭代 2 进行中（2026-12-19，收口 §8 Risk 1 + 修复 reality→awg 切换被自动回退，见 §9）
+- **状态**: 已接受（accepted，2026-12-19，生产 e2e 通过）；迭代 2 已收口并随 **v2.2.6** 发布（2026-12-19，收口 §8 Risk 1 + 修复 reality→awg 切换被自动回退，见 §9；双向重启回归与切换往返验证见 §9.5）
 - **日期**: 2026-12-19
 - **关联文档**: [ADR-0002 国际出站主备切换](file:///c:/Users/哈哈/sip-proxy/gfc-client/docs/ADR-0002-egress-manual-failover.md)、[ADR-0004 设备多出口](file:///c:/Users/哈哈/sip-proxy/gfc-client/docs/ADR-0004-device-multi-egress.md)、[PROJECT_CONSTRAINTS.md](file:///c:/Users/哈哈/sip-proxy/docs/PROJECT_CONSTRAINTS.md)
 - **提出背景**: 现场把盒子协议从 awg 切到 vless 后隧道已通，但控制平台仍告警「隧道不通」。根因是平台 `line.transport` 未随盒子切换而变 + 平台 vless 监控分支读不到盒子上报的字段。用户要求：以平台为主（带二次确认）、盒子为辅，两边切换互相同步状态。
