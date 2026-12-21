@@ -163,11 +163,16 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 		}
 	}
 	// 内置应用 seed（v2.2.7 收敛后仅 5 个必备分类）：新盒子开箱即在「应用库」
-	// 与客户看板可见；只补缺不覆盖，失败不影响启动。
-	if n, err := policyrouting.SeedBuiltinApps(prStore, cfg); err != nil {
+	// 与客户看板可见；已存在的内置应用会刷新到最新定义，缺失的补建。失败不影响启动。
+	if created, refreshed, err := policyrouting.SeedBuiltinApps(prStore, cfg); err != nil {
 		log.Printf("policyrouting: seed builtin apps failed: %v", err)
-	} else if n > 0 {
-		log.Printf("policyrouting: seeded %d builtin apps", n)
+	} else {
+		if created > 0 {
+			log.Printf("policyrouting: seeded %d builtin apps", created)
+		}
+		if refreshed > 0 {
+			log.Printf("policyrouting: refreshed %d builtin apps to latest definition", refreshed)
+		}
 	}
 	// 收敛内置应用：清理已弃用的旧内置（海外流量/微软服务/TikTok/海外域名 +
 	// Netflix/YouTube 等 24 个应用库内置），仅保留当前内置清单；

@@ -107,14 +107,14 @@ func TestPruneObsoleteBuiltinApps(t *testing.T) {
 	}
 }
 
-// SeedBuiltinApps 只补缺不覆盖：已存在同名/同 ID 不被复原，且新内置会被补入。
+// SeedBuiltinApps 补缺不覆盖用户自建：已存在同名/同 ID 的非内置应用不被复原，且新内置会被补入。
 func TestSeedBuiltinAppsOnlyFillsMissing(t *testing.T) {
 	st := newTestStore(t)
 	// 预置一个用户改名后的同名应用，确认 seed 不会覆盖它。
 	mustSaveApps(t, st, []App{
 		{ID: "user_netflix", Name: "Netflix", Source: "manual", Domains: []string{"netflix.com"}},
 	})
-	n, err := SeedBuiltinApps(st, &config.Config{Paths: config.Paths{Etc: filepath.Join(t.TempDir(), "etc")}})
+	n, _, err := SeedBuiltinApps(st, &config.Config{Paths: config.Paths{Etc: filepath.Join(t.TempDir(), "etc")}})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -131,5 +131,87 @@ func TestSeedBuiltinAppsOnlyFillsMissing(t *testing.T) {
 	}
 	if _, ok := ids["app_cust_domestic"]; ok {
 		t.Errorf("domestic should be skipped without CN list, got ids=%v", ids)
+	}
+}
+
+func findApp(apps []App, id string) *App {
+	for i := range apps {
+		if apps[i].ID == id {
+			return &apps[i]
+		}
+	}
+	return nil
+}
+
+// SeedBuiltinApps 刷新已存在的内置应用到最新定义（用户要求的"重新检索"升级即生效），
+// 且绝不触碰 manual / platform 应用。
+func TestSeedBuiltinAppsRefreshesExisting(t *testing.T) {
+	st := newTestStore(t)
+	mustSaveApps(t, st, []App{
+		// 已存在的内置 apple，域名陈旧 → 应被刷新为最新 17 个域名
+		{ID: "app_cust_apple", Name: "苹果服务", Category: "旧分类", Source: SourceBuiltin,
+			Domains: []string{"stale-old-apple.example.com"}},
+		// platform 应用 → 绝不触碰
+		{ID: "platform_app_1", Name: "Microsoft 365", Source: "platform",
+			Domains: []string{"microsoft365.com"}},
+		// manual 应用 → 绝不触碰
+		{ID: "app_mine", Name: "我自建的", Source: "manual", Domains: []string{"mine.example"}},
+	})
+	created, refreshed, err := SeedBuiltinApps(st, &config.Config{Paths: config.Paths{Etc: filepath.Join(t.TempDir(), "etc")}})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	got, _ := st.LoadApps()
+
+	apple := findApp(got, "app_cust_apple")
+	if apple == nil {
+		t.Fatalf("app_cust_apple missing after refresh")
+	}
+	if apple.Category != "客户看板" {
+		t.Errorf("apple category = %q, want 客户看板", apple.Category)
+	}
+	if len(apple.Domains) != 18 {
+		t.Errorf("apple domains len = %d, want 18 (refreshed); got %v", len(apple.Domains), apple.Domains)
+	}
+	for _, want := range []string{"appstore.com", "mask.icloud.com", "icloud-content.com"} {
+		found := false
+		for _, d := range apple.Domains {
+			if d == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("apple domains missing refreshed domain %q; got %v", want, apple.Domains)
+		}
+	}
+	// 不应残留旧域名
+	for _, d := range apple.Domains {
+		if d == "stale-old-apple.example.com" {
+			t.Errorf("apple still has stale domain after refresh")
+		}
+	}
+	// openai 不存在 → 应补建（created 至少 1：openai；windows_update/onedrive_sharepoint 也补建）
+	if created < 1 {
+		t.Errorf("created = %d, want >= 1 (openai should be seeded)", created)
+	}
+	openai := findApp(got, "app_cust_openai")
+	if openai == nil || len(openai.Domains) == 0 {
+		t.Errorf("app_cust_openai should be seeded with refreshed domains")
+	}
+	// apple 被刷新 → refreshed 至少 1
+	if refreshed < 1 {
+		t.Errorf("refreshed = %d, want >= 1 (apple should be refreshed)", refreshed)
+	}
+	// platform / manual 原封不动
+	for _, id := range []string{"platform_app_1", "app_mine"} {
+		a := findApp(got, id)
+		if a == nil {
+			t.Errorf("%s must not be removed", id)
+		}
+	}
+	plat := findApp(got, "platform_app_1")
+	if plat != nil && (len(plat.Domains) != 1 || plat.Domains[0] != "microsoft365.com") {
+		t.Errorf("platform_app_1 was modified: %v", plat.Domains)
 	}
 }

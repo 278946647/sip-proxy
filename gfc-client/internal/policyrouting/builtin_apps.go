@@ -12,7 +12,9 @@ import (
 // 不再在固件里内置大而全、难以维护的域名清单。
 //
 // 规则：
-//   - 只补缺，不覆盖。已存在同 ID 或同名应用时跳过（用户改名/删除后不会被强行复原）。
+//   - 启动时收敛：缺失的内置应用补建；已存在的内置应用（Source=builtin 且 ID 命中本清单）
+//     刷新域名/分类到最新定义，保证单一数据源随版本自动维护（用户要求的"重新检索"升级即生效）。
+//   - manual / platform 来源的同 ID 或同名应用不触碰，避免覆盖用户自建 / 平台订阅。
 //   - 纯域名走 dnsmasq nftset 后缀匹配，填裸域名即可覆盖子域。
 //   - Source=builtin；与 platform（平台订阅）/ manual（自建）区分。
 //   - 现网老盒子升级后，PruneObsoleteBuiltinApps 会清理不在本清单的旧内置应用
@@ -80,34 +82,57 @@ func BuiltinAppIDs() map[string]struct{} {
 	return m
 }
 
-// SeedBuiltinApps 幂等地把内置应用补进 apps.json，返回新增条数。
-// 直接写 store，不走 Service，避免每条触发一次数据面 apply。
-// 已存在同 ID 或同名应用（含用户手工创建、平台订阅）时跳过该条。
-func SeedBuiltinApps(st *Store, cfg *config.Config) (int, error) {
+// SeedBuiltinApps 幂等地把内置应用收敛进 apps.json，返回 (created, refreshed, error)：
+//   - 缺失的内置应用 → 补建（计入 created）；
+//   - 已存在的内置应用（Source=builtin 且 ID 命中内置清单）→ 刷新域名/分类/子网到最新定义
+//     （计入 refreshed），保证单一数据源随版本自动维护——用户要求的"重新检索"在升级后即生效，
+//     后续版本更新内置域名也无需人工逐台维护；
+//   - manual / platform 来源的同 ID 或同名应用 → 不触碰，避免覆盖用户自建 / 平台订阅。
+// 直接写 store，不走 Service，避免每条触发一次数据面 apply。失败不影响启动。
+func SeedBuiltinApps(st *Store, cfg *config.Config) (created, refreshed int, err error) {
 	if st == nil {
-		return 0, nil
+		return 0, 0, nil
 	}
 	apps, err := st.LoadApps()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	byID := make(map[string]struct{}, len(apps))
-	byName := make(map[string]struct{}, len(apps))
-	for _, a := range apps {
-		byID[a.ID] = struct{}{}
-		if n := strings.ToLower(strings.TrimSpace(a.Name)); n != "" {
+	merged := make([]App, len(apps))
+	copy(merged, apps)
+	idxByID := make(map[string]int, len(merged))
+	byName := make(map[string]struct{}, len(merged))
+	for i := range merged {
+		idxByID[merged[i].ID] = i
+		if n := strings.ToLower(strings.TrimSpace(merged[i].Name)); n != "" {
 			byName[n] = struct{}{}
 		}
 	}
 
-	merged := append([]App{}, apps...)
-	created := 0
+	changed := false
 	for _, def := range builtinAppDefs {
 		id := BuiltinAppID(def.Key)
-		if _, ok := byID[id]; ok {
+		nameKey := strings.ToLower(def.Name)
+		if i, ok := idxByID[id]; ok {
+			// 已存在同 ID：仅当它是内置应用时收敛到最新定义；
+			// 同 ID 但非内置（异常情况）不触碰。
+			if merged[i].Source != SourceBuiltin {
+				continue
+			}
+			merged[i].Domains = append([]string{}, def.Domains...)
+			merged[i].Category = def.Category
+			if def.UseCNList && cfg != nil {
+				if cidrs, cerr := LoadCountryCIDRs(cfg, "cn"); cerr == nil {
+					merged[i].Subnets = cidrs
+				}
+				// CN 列表加载失败时保留已有子网，不清空（打开客户看板时会重试）。
+			} else {
+				merged[i].Subnets = nil
+			}
+			refreshed++
+			changed = true
 			continue
 		}
-		nameKey := strings.ToLower(def.Name)
+		// 不存在同 ID：若同名应用已存在（用户自建 / 平台订阅同名），跳过避免冲突。
 		if _, ok := byName[nameKey]; ok {
 			continue
 		}
@@ -124,26 +149,27 @@ func SeedBuiltinApps(st *Store, cfg *config.Config) (int, error) {
 			}
 		}
 		if len(app.Domains) == 0 && len(app.Subnets) == 0 {
-			// 国内流量依赖 CN 列表：若加载失败则暂不持久化（打开客户看板时会重试），
-			// 避免 NormalizeAndValidateApps 因空应用报错导致整批 seed 失败。
+			// 国内流量依赖 CN 列表：若加载失败则暂不持久化，避免 NormalizeAndValidateApps
+			// 因空应用报错导致整批 seed 失败。
 			continue
 		}
 		merged = append(merged, app)
-		byID[id] = struct{}{}
+		idxByID[id] = len(merged) - 1
 		byName[nameKey] = struct{}{}
 		created++
+		changed = true
 	}
-	if created == 0 {
-		return 0, nil
+	if !changed {
+		return created, refreshed, nil
 	}
 	norm, err := NormalizeAndValidateApps(merged)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if err := st.SaveApps(norm); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return created, nil
+	return created, refreshed, nil
 }
 
 // PruneObsoleteBuiltinApps 删除 Source=builtin 但不在 keep 集合里的旧内置应用。
