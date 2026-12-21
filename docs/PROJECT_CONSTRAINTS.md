@@ -109,7 +109,7 @@
 - [业务逻辑] 节点出口探针须含境外 HTTPS 204 + 国内 HTTP 204，连续 2 次失败才标记 degraded 避免误判；degraded 节点须激活拦截；metrics.egress 上报依赖 node-agent ≥0.4.2
 - [业务逻辑] 版本矩阵 archived 字段区分状态，后端 build_plan 须拦截归档版本作为 OTA 目标；≤2.2.0 默认隐藏可展开人工审核
 - [底层实现] device_key 由客户端上报 lan_mac 去冒号转大写派生，平台不自行生成；存量基于虚拟/桥 MAC 的设备升级前须在平台 DB 预迁移到 eth0 MAC，避免身份漂移
-- [底层实现] 反向 SSH 堡垒地址解析优先级：系统设置「客户端盒子主地址」> 环境变量 GFC_PUBLIC_IP 兜底；盒子不监听公网端口，主动外连 + 平台回环端口池 6001~7999；GFC_SSH_PORT 须与平台 sshd 端口一致
+- [底层实现] 反向 SSH 堡垒地址解析优先级：系统设置「客户端盒子主地址」> 环境变量 GFC_PUBLIC_IP 兜底；盒子不监听公网端口，主动外连 + 平台回环端口池 6001~7999；GFC_SSH_PORT 须与平台 sshd 端口一致；所有下发给盒子的绝对 URL（OTA 下载地址、反向 SSH 堡垒地址、line code 内嵌平台地址等）必须取自 DB `platform_public_urls` 的 client 角色地址（与盒子心跳同源），禁止直接读 `GFC_PUBLIC_URL`/`GFC_PUBLIC_IP` 环境变量；`.env` 的 `GFC_PUBLIC_*` 仅作 DB 为空时兜底，不得持有失效/不可达 IP
 - [底层实现] 转发节点 tproxy 12345 端口防护须按入口接口黑名单（lo/wan）封堵，不得依赖目标 IP 白名单或隧道接口名（iifname 判断会误杀 awg1/awg2/tun0）；自环流量走 lo、外部攻击走 wan，黑名单封堵这两个接口兼容所有隧道场景
 - [底层实现] bypass_ip 可靠来源为 awg show dump 的 peer 端点，不得用自报 IP；公网 IP 探测须绑定默认出接口，可能返回代理 IP 的接口降级为兜底
 - [底层实现] 版本号单一权威来源：盒子取 gfc-client/VERSION（const 须改 var 才能 ldflags -X 注入），平台取 VERSION_MATRIX.json；禁止多处分散定义
@@ -198,7 +198,7 @@
 - GRE 隧道复用现有 /api/v1/policy-routing/tunnels CRUD 接口，WAL、策略引用、mark/table/pref 分配逻辑天然复用
 - 控制平台新增 ObjectGroup 模型与对应 API，支持 ip/domain/app/geosite/geoip 类型对象组管理，版本号自动递增，盒子可通过 /clients/me/object-groups 接口拉取自身被分配的启用对象组订阅
 - 平台组同步后需触发数据面重新 apply，数据面未生效时需每10秒重试，适配启动时序中网络表未就绪的场景
-- 内置应用库 seed 采用幂等逻辑，gfc-api 启动时仅补缺，同 ID 或同名的客户看板分类、用户手工条目、平台下发条目一律跳过，用户改名或删除后不会被强行复原
+- [对象] 内置应用启动迁移顺序固定：先 `PruneObsoleteBuiltinApps` 清理 `Source==builtin` 且不在保留集的旧内置应用，再执行 seed/refresh；清理时被任意策略 `MatchAppID` 引用的内置应用必须跳过并记日志（安全锁），绝不触碰 manual/platform 来源应用，整体幂等；内置应用库 seed 采用幂等逻辑，gfc-api 启动时仅补缺，同 ID 或同名的客户看板分类、用户手工条目、平台下发条目一律跳过，用户改名或删除后不会被强行复原；保留集内置应用每次启动刷新到最新定义（域名/分类/子网）
 - 旧版导入逻辑需跳过 Platform=true 的地址/组/应用，避免与平台组同名导致 apply 报「组名称重复」错误
 - 工作区幻影修改（仅换行符差异、内容哈希一致）可通过 git add 刷新索引清理，无需额外改动
 - 阶段A到E全部开发完成并经过盒子端验证，工作区已清理干净，无未提交的有效改动
@@ -254,6 +254,8 @@
 - [部署] 转发节点禁用 install.sh，升级用 repair 脚本；install.sh 仅适用于全新安装，不得用于已部署节点
 - [部署] 构建机须用 Node.js 20.x，构建前清理 build/ 与 web/dist；控制平台打包前必须清空 web/dist 避免旧资源残留
 - [部署] upgrade-control.sh 须切换到 main 分支（若在 feat 分支），清理 node_modules / go build cache / web/dist 重编译；已加 rsync --delete 确保旧资源删除；构建产物体积须与基线比较
+- [部署] Runtime OTA 包默认仅构建 amd64；arm64 仅在存在对应 arm 固件底包且有明确硬件需求时，显式指定 `GOARCH=arm64` 构建，且不默认上传至生产制品库；规范构建脚本 `pack-runtime.sh` 已默认 `GOARCH=amd64`（单架构调用），不得再用默认双架构的助手脚本批量产出并上传
+- [部署] 上传 runtime OTA / 固件制品时必须填写 `notes`（记录本次编译修复的问题或变更点），配合制品库备注列实现制品可追溯；禁止上传空 notes 的生产制品
 - [测试] 测试按四层组合：盒子本地功能冒烟（ipk）+ 平台 UI/API 冒烟 + 平台↔盒子联动（真实驱动源）+ 数据面 nft/路由/DNS 验证；报告须含缺陷判定（真实缺陷/测试环境/预期差异）
 - [测试] 日常迭代仅编译 ipk 验证，不每次全量刷机；退库类测试须排除 2.2.2 版本行为作为基线
 - [UI] 宽表格统一用 scroll={{ x: "max-content" }}；弹窗内多列表格须配合 scroll 约束在弹窗主体内，不得溢出；高风险操作（删除线路/硬退库）须二次确认
