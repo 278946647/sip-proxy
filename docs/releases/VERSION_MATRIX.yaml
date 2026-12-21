@@ -4,12 +4,27 @@
 # 已发布行之 components / floors 钉扎禁止改写；纠错发新 Patch。
 
 policy.upgrade: same_major_only
-product.current: 2.2.4
+product.current: 2.2.7
 product.major: 2
-product.ota_baseline: 1.1.0
+product.ota_baseline: 2.2.0
 
 releases:
-  - 2.2.4 (current, tag v2.2.4)
+  - 2.2.7 (current, tag v2.2.7)
+      gfc_client: 2.2.7-r1
+      node_agent: 0.4.2
+      notes: Patch — 盒子内置应用库收敛（仅保留 国内流量/Windows Update/OneDrive-SharePoint/OpenAI/苹果服务 5 个，其余由控制平台订阅分配；老盒子升级自动清理旧内置，被策略引用的跳过并打日志）；修复平台同步 IPv6 子网写挂 nft 导致应用不生效、以及平台 app 交替擦除（keptAppIDs 仅登记非平台 app）；修复切换出站请求 12s 超时误报失败（实际已切换），放宽到 90s + 超时友好提示并自动刷新；平台制品库新增「备注」列展示并可搜索。同 Major 内 2.2.x 可直升到 2.2.7，一次性包含 2.2.6 全部修复。
+
+  - 2.2.6 (supported, tag v2.2.6)
+      gfc_client: 2.2.6-r1
+      node_agent: 0.4.2
+      notes: Patch — 传输协议双向同步修复（ADR-0005 迭代2）：盒子 apply 成功后持久化 egress.desired，平台忽略空 actual 并在 auto-verify 后留 settle 窗口避免误回退，盒子本地 reality→awg 可拉起 awg0 且 reality bundle 始终携带 awg 块；新建线路默认传输改为 Reality / VLESS；线路详情页切换历史折叠+分页；DNS AAAA 过滤默认恒开，仅 GFC_IPV6_PROXY=1 且 WAN IPv6 在线时放行。
+
+  - 2.2.5 (supported, tag v2.2.5)
+      gfc_client: 2.2.5-r1
+      node_agent: 0.4.2
+      notes: 业务正式启用基线版本。汇集退库/解绑清场、首启端口角色自愈、静态路由下口与保存、节点出口探针 degraded 拦截、设备身份稳定、DNS 静态私网解析、unbound 重载防抖、防火墙策略引用地址对象、策略路由自动重应用与孤立 nft 集清理、版本矩阵归档审核等全部修复。
+
+  - 2.2.4 (supported, tag v2.2.4)
       gfc_client: 2.2.4-r1
       node_agent: 0.4.2
       notes: Patch — teardown on unbind/retire (stop tunnel, switch direct, then ack); port-role script no longer aborts on missing uci option + boot-time self-heal; static-route 500 surfaces backend message; platform node egress probe + degraded gating

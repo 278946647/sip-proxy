@@ -141,7 +141,15 @@ async function doSwitch() {
     egress.value = res.data.status
     confirmTarget.value = ''
   } catch (err) {
-    switchError.value = errorMessage(err)
+    const msg = errorMessage(err)
+    const isTimeout = /timeout/i.test(msg)
+    switchError.value = isTimeout
+      ? '切换请求仍在后台执行（切换到未就绪隧道会触发数据面重载，耗时较长）。请稍后点「刷新」或查看当前状态，实际切换很可能已生效。'
+      : msg
+    if (isTimeout) {
+      // 后端大概率已在执行/完成，延迟刷新一次状态以反映真实结果，避免假象失败。
+      setTimeout(() => { void load() }, 3000)
+    }
   } finally {
     switching.value = false
   }

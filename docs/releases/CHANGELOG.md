@@ -29,6 +29,41 @@ Patch | Minor | Major | Dataplane-Arch
 
 ---
 
+## [2.2.7] - 2026-12-21
+
+### 级别
+Patch
+
+### 组件钉扎
+- control_plane_api: 0.1.0
+- node_agent: 0.4.2
+- gfc_client: 2.2.7-r1
+
+### 变更
+- 盒子内置应用库收敛：仅保留 国内流量 / Windows Update / OneDrive-SharePoint / OpenAI / 苹果服务 5 个必备分类（刷新 OpenAI、苹果服务域名），其余应用由管理员从控制平台通过对象组订阅分配；内置应用改为单一数据源 `policyrouting/builtin_apps.go`，客户看板与应用库种子、迁移保持一致。
+- 老盒子升级自动清理旧内置应用：`PruneObsoleteBuiltinApps` 删除 `Source==builtin` 且不在保留集合内的旧应用（海外流量/微软服务/TikTok/海外域名 + 原 24 个应用库内置）；被策略 `MatchAppID` 引用的跳过并打日志，幂等，绝不触碰 manual / platform 来源应用。
+- 修复平台同步 IPv6 子网写入 nft `ipv4_addr` 集导致整轮应用不生效：过滤非 IPv4 子网，单条 nft add 失败降级为 WARN 不 abort 整轮。
+- 修复平台 app 与本地 app 交替擦除：`keptAppIDs` 仅登记非平台 app ID。
+- 修复切换出站请求 12s 超时误报失败（后端实际已切换完成）：`switchEgress` 请求放宽到 90s，超时显示中文友好提示并 3s 后自动刷新线路状态。
+- 平台制品库新增「备注」列展示并纳入搜索，上传包可记录本次编译解决的问题与 bug。
+- 修复备份脚本因 backup.conf CRLF 行尾瞬间失败（`.gitattributes` 强制 eol=lf）。
+
+### 升级
+- 同 Major 直升：是（2.2.x → 2.2.7 一次到位，包含 2.2.6 全部修复）
+- 跨 Major 路径：1.x 经 v1.1.9 桥接
+- OTA 基线：2.2.0（低于 2.2.0 需 install.sh / OEM 镜像或整机重刷后再走平台 OTA）
+
+### 验收探针
+- /gfc-client/app/VERSION == 2.2.7
+- 应用库收敛：仅内置 国内流量/Windows Update/OneDrive-SharePoint/OpenAI/苹果服务
+- 老盒子升级后旧内置 APP 被自动清理（被策略引用的跳过并打日志）
+- 平台同步的 IPv6 子网被过滤，不写入 nft ipv4_addr 集
+- 切换出站不再因 12s 超时误报失败
+- 平台制品库展示「备注」列并可搜索
+- git rev-parse v2.2.7
+
+---
+
 ## [2.2.6] - 2026-12-19
 
 ### 级别

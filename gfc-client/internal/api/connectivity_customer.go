@@ -36,81 +36,25 @@ type builtinAppDef struct {
 	UseGFWList bool
 }
 
-// 客户侧必备分类（顺序即展示顺序）。域名列表保持精简，覆盖常用服务；
-// 更精细的分类可在“自定义应用”里补充。
-var customerBuiltinApps = []builtinAppDef{
-	{
-		Key:  "overseas",
-		Name: "海外流量",
-		Domains: []string{
-			"google.com", "googleapis.com", "gstatic.com", "googlevideo.com", "youtube.com", "ytimg.com",
-			"facebook.com", "fbcdn.net", "instagram.com", "cdninstagram.com", "twitter.com", "x.com", "twimg.com",
-			"telegram.org", "t.me", "whatsapp.com", "whatsapp.net", "netflix.com", "nflxvideo.net", "nflximg.net",
-			"github.com", "githubusercontent.com", "wikipedia.org", "wikimedia.org", "reddit.com",
-			"discord.com", "discordapp.com", "spotify.com", "twitch.tv", "amazon.com", "cloudfront.net",
-			"medium.com", "quora.com", "stackoverflow.com", "dropbox.com", "notion.so", "slack.com", "zoom.us",
-			"pinterest.com", "tumblr.com", "vimeo.com", "soundcloud.com", "bbc.com", "cnn.com", "nytimes.com",
-		},
-		UseGFWList: true,
-	},
-	{
-		Key:       "domestic",
-		Name:      "国内流量",
-		UseCNList: true,
-	},
-	{
-		Key:  "apple",
-		Name: "苹果服务",
-		Domains: []string{
-			"apple.com", "icloud.com", "icloude.com", "icloud-content.com", "mzstatic.com", "apple-cloudkit.com",
-			"cdn-apple.com", "appstore.com", "itunes.com", "apple.co", "me.com", "aaplimg.com", "apple-dns.net",
-			"mask.icloud.com", "mask-h2.icloud.com", "appleid.apple.com", "apple.news", "push.apple.com",
-		},
-	},
-	{
-		Key:  "microsoft",
-		Name: "微软服务",
-		Domains: []string{
-			"microsoft.com", "microsoftonline.com", "live.com", "office.com", "office.net", "office365.com",
-			"outlook.com", "hotmail.com", "msn.com", "bing.com", "windows.com", "windowsupdate.com",
-			"microsoftedge.com", "azure.com", "azureedge.net", "sharepoint.com", "onedrive.com",
-			"teams.microsoft.com", "skype.com", "xbox.com", "xboxlive.com", "msftconnecttest.com",
-			"visualstudio.com", "copilot.microsoft.com", "linkedin.com",
-		},
-	},
-	{
-		Key:  "openai",
-		Name: "OpenAI",
-		Domains: []string{
-			"openai.com", "chatgpt.com", "chat.com", "oaistatic.com", "oaiusercontent.com",
-			"openai.azure.com", "sora.com", "platform.openai.com",
-		},
-	},
-	{
-		Key:  "tiktok",
-		Name: "TikTok",
-		Domains: []string{
-			"tiktok.com", "tiktokcdn.com", "tiktokv.com", "tiktokcdn-us.com", "byteoversea.com",
-			"ibytedtos.com", "ibytedapm.com", "muscdn.com", "musical.ly", "ttwstatic.com", "ttoverseaus.net",
-		},
-	},
-	{
-		Key:  "overseas_domain",
-		Name: "海外域名",
-		Domains: []string{
-			"google.com", "youtube.com", "facebook.com", "twitter.com", "instagram.com", "telegram.org",
-			"whatsapp.com", "wikipedia.org", "github.com", "reddit.com", "nytimes.com", "bbc.co.uk",
-			"bloomberg.com", "medium.com", "quora.com", "discord.com", "openai.com", "chatgpt.com",
-			"tiktok.com", "spotify.com", "netflix.com", "hulu.com", "disneyplus.com", "twitch.tv",
-			"pinterest.com", "tumblr.com", "soundcloud.com", "vimeo.com", "dropbox.com", "slack.com",
-			"zoom.us", "notion.so", "archive.org", "reuters.com", "dw.com", "ft.com", "wsj.com",
-			"economist.com", "theguardian.com", "washingtonpost.com", "cnn.com", "huffpost.com",
-		},
-	},
-}
+// 内置应用的权威清单定义在 policyrouting 包（单一数据源：builtin_apps.go），
+// 这里仅派生客户看板视图，保证展示顺序与应用库 seed / 迁移 keep-set 完全一致。
+// 其余应用由管理员在控制平台订阅下发，不再在固件内置大而全的清单。
+var customerBuiltinApps = func() []builtinAppDef {
+	defs := policyrouting.BuiltinAppDefs()
+	out := make([]builtinAppDef, 0, len(defs))
+	for _, d := range defs {
+		out = append(out, builtinAppDef{
+			Key:       d.Key,
+			Name:      d.Name,
+			Domains:   append([]string{}, d.Domains...),
+			UseCNList: d.UseCNList,
+		})
+	}
+	return out
+}()
 
 func builtinAppID(key string) string {
-	return "app_cust_" + key
+	return policyrouting.BuiltinAppID(key)
 }
 
 type resolvedBuiltin struct {

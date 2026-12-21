@@ -8,15 +8,55 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.6",
+    "current": "2.2.7",
     "major": 2,
     "ota_baseline": "2.2.0",
-    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.6；当前业务正式启用基线为 2.2.6。"
+    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.7（含 2.2.6 全部修复）；当前业务正式启用基线为 2.2.7。"
   },
   "releases": [
     {
-      "version": "2.2.6",
+      "version": "2.2.7",
       "status": "current",
+      "git_tag": "v2.2.7",
+      "released": "2026-12-21",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.2.7-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.7",
+        "应用库收敛：仅内置 国内流量/Windows Update/OneDrive-SharePoint/OpenAI/苹果服务，其余由控制平台对象组订阅分配",
+        "老盒子升级后旧内置 APP（海外流量/微软服务/TikTok/海外域名 + 24 个应用库内置）被自动清理；被策略引用的跳过并打日志",
+        "平台同步的 IPv6 子网被过滤，不写入 nft ipv4_addr 集；单批 nft add 失败降级为 WARN 不 abort 整轮",
+        "平台 app 不再被交替擦除（keptAppIDs 仅登记非平台 app ID）",
+        "切换出站请求超时放宽到 90s，超时显示友好提示并自动刷新状态",
+        "平台制品库展示「备注」列并可搜索",
+        "git rev-parse v2.2.7"
+      ],
+      "notes": "Patch：盒子内置应用库收敛（仅保留 5 个必备分类，其余由控制平台订阅分配；老盒子升级自动清理旧内置）；修复平台同步 IPv6 子网写挂 nft 导致应用不生效与平台 app 交替擦除；修复切换出站请求 12s 超时误报失败（实际已切换）；平台制品库新增备注列展示。同 Major 内 2.2.x 可直升到 2.2.7，一次性包含 2.2.6 全部修复。"
+    },
+    {
+      "version": "2.2.6",
+      "status": "supported",
       "git_tag": "v2.2.6",
       "released": "2026-12-19",
       "components": {

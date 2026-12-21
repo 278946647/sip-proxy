@@ -162,12 +162,20 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 			log.Printf("policyrouting: imported %d legacy object groups", gc)
 		}
 	}
-	// 内置应用库 seed：新盒子开箱即可在「应用库」里选 Netflix/Telegram 等。
-	// 只补缺不覆盖，失败不影响启动。
-	if n, err := policyrouting.SeedBuiltinApps(prStore); err != nil {
+	// 内置应用 seed（v2.2.7 收敛后仅 5 个必备分类）：新盒子开箱即在「应用库」
+	// 与客户看板可见；只补缺不覆盖，失败不影响启动。
+	if n, err := policyrouting.SeedBuiltinApps(prStore, cfg); err != nil {
 		log.Printf("policyrouting: seed builtin apps failed: %v", err)
 	} else if n > 0 {
 		log.Printf("policyrouting: seeded %d builtin apps", n)
+	}
+	// 收敛内置应用：清理已弃用的旧内置（海外流量/微软服务/TikTok/海外域名 +
+	// Netflix/YouTube 等 24 个应用库内置），仅保留当前内置清单；
+	// 被策略引用的跳过并打日志，避免策略悬空。幂等。
+	if removed, skipped, err := policyrouting.PruneObsoleteBuiltinApps(prStore, policyrouting.BuiltinAppIDs()); err != nil {
+		log.Printf("policyrouting: prune obsolete builtin apps failed: %v", err)
+	} else if removed > 0 || skipped > 0 {
+		log.Printf("policyrouting: pruned %d obsolete builtin apps (skipped %d in-use)", removed, skipped)
 	}
 
 	// 线路丢包/延迟后台采集（30s 周期，可开关），写入 24h 健康窗口供丢包观测图消费。

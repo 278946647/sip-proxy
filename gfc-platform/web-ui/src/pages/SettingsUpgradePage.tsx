@@ -123,6 +123,7 @@ const ARTIFACT_COLUMNS = [
   { key: "requiresBase", label: "底包要求" },
   { key: "arch", label: "架构" },
   { key: "filename", label: "文件名" },
+  { key: "notes", label: "备注" },
   { key: "size", label: "大小" },
   { key: "sha256", label: "SHA256" },
   { key: "status", label: "状态" },
@@ -789,6 +790,7 @@ function ArtifactsPanel({
         a.version.toLowerCase().includes(kw) ||
         (a.product_version ?? "").toLowerCase().includes(kw) ||
         a.filename.toLowerCase().includes(kw) ||
+        (a.notes ?? "").toLowerCase().includes(kw) ||
         a.sha256.toLowerCase().includes(kw)
       );
     });
@@ -888,6 +890,14 @@ function ArtifactsPanel({
     { title: "底包要求", dataIndex: "requires_base", width: 110, render: (v) => v || "—" },
     { title: "架构", dataIndex: "arch", width: 90, render: (a: string) => <Tag>{a}</Tag> },
     { title: "文件名", dataIndex: "filename", ellipsis: true },
+    {
+      title: "备注",
+      dataIndex: "notes",
+      width: 240,
+      ellipsis: true,
+      render: (v: string | null) =>
+        v ? <Typography.Text type="secondary">{v}</Typography.Text> : "—",
+    },
     { title: "大小", dataIndex: "size_bytes", width: 90, render: (n: number) => formatBytes(n || 0) },
     {
       title: "SHA256",
@@ -979,12 +989,13 @@ function ArtifactsPanel({
     requiresBase: columns[4],
     arch: columns[5],
     filename: columns[6],
-    size: columns[7],
-    sha256: columns[8],
-    status: columns[9],
-    createdBy: columns[10],
-    createdAt: columns[11],
-    ops: columns[12],
+    notes: columns[7],
+    size: columns[8],
+    sha256: columns[9],
+    status: columns[10],
+    createdBy: columns[11],
+    createdAt: columns[12],
+    ops: columns[13],
   };
   const visible = ARTIFACT_KEYS.filter(
     (k) => cols.includes(k) || k === "version" || k === "ops"
@@ -1011,7 +1022,7 @@ function ArtifactsPanel({
         />
         <Input.Search
           allowClear
-          placeholder="搜索版本 / 产品版本 / 文件名 / SHA256"
+          placeholder="搜索版本 / 产品版本 / 文件名 / 备注 / SHA256"
           style={{ width: 280 }}
           onChange={(e) => setQ(e.target.value)}
         />

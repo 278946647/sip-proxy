@@ -248,7 +248,9 @@ export const connectivityApi = {
   }) => post<CollectorStatus>('/connectivity/collector', body),
   egress: () => get<EgressStatus>('/connectivity/egress'),
   switchEgress: (target: 'awg' | 'vless') =>
-    post<{ status: EgressStatus; switched: boolean }>('/connectivity/egress/switch', { target }),
+    // 切换到未就绪的 awg0 时后端会触发一次完整数据面 apply（重启 sing-box/unbound），
+    // 耗时可达 15~30s；全局 12s 超时会误判为失败（实际切换已在后台完成）。
+    post<{ status: EgressStatus; switched: boolean }>('/connectivity/egress/switch', { target }, { timeout: 90000 }),
 
   // 客户看板
   customerAppSplit: () => get<CustomerAppSplit>('/connectivity/app-split'),
