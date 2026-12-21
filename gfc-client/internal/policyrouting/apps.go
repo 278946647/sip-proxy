@@ -159,6 +159,57 @@ func normalizeAppSubnets(raw []string) ([]string, error) {
 	return out, nil
 }
 
+// filterValidIPv4Subnets 宽松过滤：只保留合法 IPv4 地址/网段，丢弃 IPv6、
+// 非法值与重复项，不报错。用于平台下发等不可信数据源——单个坏元素（如
+// Microsoft 365 库里的 IPv6 前缀）不应导致整个应用丢失，或让 nft ipv4_addr
+// 集整批原子失败、apply 提前 abort。手动录入走 normalizeAppSubnets 会报错
+// 提示用户，平台/外部数据走本函数静默丢弃。
+func filterValidIPv4Subnets(raw []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		v, err := normalizeIPOrCIDR(s)
+		if err != nil {
+			continue
+		}
+		if !strings.Contains(v, "/") {
+			v += "/32"
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// filterValidDomains 宽松过滤：只保留合法 FQDN（含 *. 通配），丢弃非法项，
+// 不报错。用途同 filterValidIPv4Subnets——平台数据绕过 NormalizeAndValidateApps，
+// 需在此兜底清洗。
+func filterValidDomains(raw []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(raw))
+	for _, d := range raw {
+		v, err := normalizeFQDN(strings.TrimSpace(d))
+		if err != nil {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ---- service ----
 
 func (s *Service) GetApps() ([]App, error) {

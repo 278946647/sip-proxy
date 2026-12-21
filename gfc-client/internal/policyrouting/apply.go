@@ -236,6 +236,8 @@ func buildReloadShell(groups []Group, resolved map[string][]string, nftPath stri
 		elems := g.Members
 		if g.Kind == KindDomain {
 			elems = resolved[g.ID]
+		} else {
+			elems = filterValidIPv4Subnets(elems)
 		}
 		var create string
 		if g.Kind == KindDomain {
@@ -277,6 +279,15 @@ func syncUserSet(g Group, elems []string) error {
 	if len(elems) == 0 {
 		return nil
 	}
+	// 最终防线：非域名集都是 ipv4_addr，写入前丢弃 IPv6 / 非法元素，避免
+	// 单个坏元素让 nft add element 整批原子失败 → 集空 → apply 提前 abort，
+	// 后续域名集与 overlay 规则全部不写（Microsoft 365 故障即此链）。
+	if g.Kind != KindDomain {
+		elems = filterValidIPv4Subnets(elems)
+		if len(elems) == 0 {
+			return nil
+		}
+	}
 	// GeoIP sets can hold tens of thousands of CIDRs; add them in batches so a
 	// single nft command line stays bounded.
 	for _, chunk := range chunkStrings(elems, setElementBatch) {
@@ -284,7 +295,11 @@ func syncUserSet(g Group, elems []string) error {
 		cmd := exec.Command("nft", "-f", "-")
 		cmd.Stdin = strings.NewReader(line)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("add element %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+			// 容错：单批失败不阻断整轮 apply（记 WARN 后跳过），防止一个
+			// 残留坏元素拖垮所有后续集与 overlay 规则；下个 apply 周期会重试。
+			fmt.Printf("policyrouting: WARN skip failed batch for set %s: %v (%s)\n",
+				name, err, strings.TrimSpace(string(out)))
+			continue
 		}
 	}
 	return nil

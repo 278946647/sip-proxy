@@ -67,11 +67,15 @@ func SyncPlatformObjects(st *Store, objStore *objects.Store) (changed bool, err 
 	if err != nil {
 		return false, err
 	}
+	// 只保护「非平台」条目不被平台同 ID 覆盖；平台条目每轮全量替换。
+	// 注意：keptAppIDs 只能登记非平台 ID。若把已存在的平台 app ID 也登记，
+	// 下一轮 mirror 会因「dup」跳过它，导致平台 app 被交替擦除——表现为
+	// 对象管理里应用忽隐忽现、策略报「应用不存在」（50.21 / 88.184 故障）。
 	keptApps := make([]App, 0, len(existingApps))
 	keptAppIDs := make(map[string]struct{}, len(existingApps))
 	for _, a := range existingApps {
-		keptAppIDs[a.ID] = struct{}{}
 		if a.Source != SourcePlatform {
+			keptAppIDs[a.ID] = struct{}{}
 			keptApps = append(keptApps, a)
 		}
 	}
@@ -218,13 +222,21 @@ func appFromPlatformEntry(a objects.AppEntry) *App {
 	if a.ID == "" || name == "" {
 		return nil
 	}
+	// 平台下发数据绕过 NormalizeAndValidateApps，必须在此清洗：丢弃 IPv6 /
+	// 非法子网与非法域名，否则它们会原样进入 apps.json，最终把 nft ipv4_addr
+	// 集整批写挂（Microsoft 365 故障即此因）。
+	subnets := filterValidIPv4Subnets(a.Subnets)
+	domains := filterValidDomains(a.Domains)
+	if len(subnets) == 0 && len(domains) == 0 {
+		return nil
+	}
 	return &App{
 		ID:          a.ID,
 		Name:        name,
 		Category:    strings.TrimSpace(a.Category),
 		Description: strings.TrimSpace(a.Desc),
-		Domains:     append([]string{}, a.Domains...),
-		Subnets:     append([]string{}, a.Subnets...),
+		Domains:     domains,
+		Subnets:     subnets,
 		Source:      SourcePlatform,
 	}
 }
