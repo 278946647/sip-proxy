@@ -162,6 +162,16 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 			log.Printf("policyrouting: imported %d legacy object groups", gc)
 		}
 	}
+	// 收敛内置应用：先清理已弃用的旧内置（海外流量/微软服务/TikTok/海外域名 +
+	// Netflix/YouTube 等 24 个应用库内置），再 seed 补缺/刷新。
+	// 先 prune 可避免旧内置（如 app_builtin_openai 同名 "OpenAI"）因同名冲突挡住
+	// 新内置 app_cust_openai 的首 boot 创建，保证首 boot 即收敛到目标状态，
+	// 不依赖下一轮 seed 自愈。被策略引用的跳过并打日志，避免策略悬空。幂等。
+	if removed, skipped, err := policyrouting.PruneObsoleteBuiltinApps(prStore, policyrouting.BuiltinAppIDs()); err != nil {
+		log.Printf("policyrouting: prune obsolete builtin apps failed: %v", err)
+	} else if removed > 0 || skipped > 0 {
+		log.Printf("policyrouting: pruned %d obsolete builtin apps (skipped %d in-use)", removed, skipped)
+	}
 	// 内置应用 seed（v2.2.7 收敛后仅 5 个必备分类）：新盒子开箱即在「应用库」
 	// 与客户看板可见；已存在的内置应用会刷新到最新定义，缺失的补建。失败不影响启动。
 	if created, refreshed, err := policyrouting.SeedBuiltinApps(prStore, cfg); err != nil {
@@ -173,14 +183,6 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 		if refreshed > 0 {
 			log.Printf("policyrouting: refreshed %d builtin apps to latest definition", refreshed)
 		}
-	}
-	// 收敛内置应用：清理已弃用的旧内置（海外流量/微软服务/TikTok/海外域名 +
-	// Netflix/YouTube 等 24 个应用库内置），仅保留当前内置清单；
-	// 被策略引用的跳过并打日志，避免策略悬空。幂等。
-	if removed, skipped, err := policyrouting.PruneObsoleteBuiltinApps(prStore, policyrouting.BuiltinAppIDs()); err != nil {
-		log.Printf("policyrouting: prune obsolete builtin apps failed: %v", err)
-	} else if removed > 0 || skipped > 0 {
-		log.Printf("policyrouting: pruned %d obsolete builtin apps (skipped %d in-use)", removed, skipped)
 	}
 
 	// 线路丢包/延迟后台采集（30s 周期，可开关），写入 24h 健康窗口供丢包观测图消费。
