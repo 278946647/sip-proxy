@@ -27,7 +27,7 @@ from .schemas import (
     RuntimeArtifactOut,
     RuntimeArtifactUpdateIn,
 )
-from .server_url_util import public_server_urls
+from .server_url_util import public_server_urls_for_role
 from .settings import settings
 from .timeutil import utc_now
 
@@ -306,8 +306,12 @@ async def admin_download_artifact(
     return FileResponse(path, filename=row.filename, media_type="application/gzip")
 
 
-def build_upgrade_command(artifact: RuntimeArtifact, request_id: str) -> dict[str, Any]:
-    base = public_server_urls()[0].rstrip("/") if public_server_urls() else ""
+def build_upgrade_command(
+    artifact: RuntimeArtifact, request_id: str, base_url: str = ""
+) -> dict[str, Any]:
+    # OTA 下载地址必须与盒子心跳同源：用 platform_public_urls 的 client 角色地址
+    # （DB 单一事实源），DB 未配置时由 public_server_urls_for_role 回退 legacy env。
+    base = (base_url or "").rstrip("/")
     return {
         "action": "runtime_upgrade",
         "requestId": request_id,
@@ -330,7 +334,9 @@ async def queue_device_upgrade(
     if not artifact.is_enabled:
         raise HTTPException(400, "artifact is disabled")
     request_id = str(uuid.uuid4())
-    cmd = build_upgrade_command(artifact, request_id)
+    base_urls = await public_server_urls_for_role(session, "client")
+    base_url = base_urls[0] if base_urls else ""
+    cmd = build_upgrade_command(artifact, request_id, base_url)
     device.pending_device_command_json = json.dumps(cmd, ensure_ascii=False)
     device.last_upgrade_json = json.dumps(
         {
