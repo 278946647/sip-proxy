@@ -47,6 +47,7 @@ Patch
 - 修复切换出站请求 12s 超时误报失败（后端实际已切换完成）：`switchEgress` 请求放宽到 90s，超时显示中文友好提示并 3s 后自动刷新线路状态。
 - 平台制品库新增「备注」列展示并纳入搜索，上传包可记录本次编译解决的问题与 bug。
 - 修复备份脚本因 backup.conf CRLF 行尾瞬间失败（`.gitattributes` 强制 eol=lf）。
+- 修复平台推送 OTA 下载地址错误：`build_upgrade_command` 改用 `platform_public_urls` 的 client 角色地址（与盒子心跳同源，DB 单一事实源），并修正生产 `.env` 死 IP `116.63.238.75` → `43.240.129.162`；此前平台推送 OTA 因下载到不可达地址 i/o timeout 失败。
 
 ### 升级
 - 同 Major 直升：是（2.2.x → 2.2.7 一次到位，包含 2.2.6 全部修复）
@@ -60,6 +61,7 @@ Patch
 - 平台同步的 IPv6 子网被过滤，不写入 nft ipv4_addr 集
 - 切换出站不再因 12s 超时误报失败
 - 平台制品库展示「备注」列并可搜索
+- 平台推送 OTA：`last_upgrade` 状态 queued→ok 正常流转，下载地址为 `43.240.129.162`（盒子可达）
 - git rev-parse v2.2.7
 
 ---
