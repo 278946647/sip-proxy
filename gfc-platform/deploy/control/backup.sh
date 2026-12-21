@@ -30,7 +30,10 @@ fi
 if [[ -f "${CONF_FILE}" ]]; then
   set -a
   # shellcheck disable=SC1090
-  source "${CONF_FILE}"
+  # 配置文件若被 Windows 编辑器写成 CRLF，行尾 \r 会被 bash 当成命令名导致
+  # 瞬间失败（生产曾因此备份全挂：backup.conf: line N: $'\r': command not found）。
+  # source 前剥离所有 CR，做防御纵深；模板已强制 LF，此处兜底历史/手工写入的文件。
+  source <(tr -d '\r' < "${CONF_FILE}")
   set +a
 fi
 
