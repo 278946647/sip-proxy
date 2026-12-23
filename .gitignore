@@ -58,3 +58,12 @@ Thumbs.db
 .tmp/
 
 docker-compose.override.yml
+
+# TRAE IDE local workspace (skills / specs / planning docs) — machine-local, not shared
+.trae/
+
+# Local object-group CSV outputs (object-groups-csv-builder)
+APP库/
+
+# Frontend build staging for direct box deploys (firmware build uses web/dist, rebuilt fresh)
+gfc-client/web-static/

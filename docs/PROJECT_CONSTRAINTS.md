@@ -133,6 +133,12 @@
 - [部署] 发版后必须 POST /admin/upgrade/releases/import 导入 VERSION_MATRIX.json 刷新矩阵 DB，否则界面 current 仍为旧版
 - [部署] 版本号须三段式：x.y.z-rN 会被判与 x.y.z 相同导致 OTA 不推送
 - [部署] 测试平台部署须先备份手工改动，优先单文件覆盖 + 重建对应镜像（前端改动只 build web），不得整树覆盖冲掉测试环境专属配置
+- [nft/数据面] gfc-routing 重建数据面必须用 `nft flush table`（保留表对象），不得 `delete table` 后重建，避免并发观察者（gfc-agent platform-objects Apply / policyrouting）看到「inet gfc 表不存在」空窗而触发 retry 正反馈；仅 `ACTION=stop`/真正 teardown 才允许删表（rebuild 走 flush_rules_for_rebuild）
+- [nft/数据面] 透明桥端口挂载必须幂等：已正确挂在 `br-trans` 的 isp/cpe 端口不得重复 `nomaster`→`master`，避免 bridge port flap（link down/up）中断 L2 学习与转发（apply_trans_bridge 先查 `/sys/class/net/br-trans/brif/<port>`）
+- [底层实现] 所有调用 `gfc-routing.sh start` 的路径（live-apply / agent retryRoutingStart / hotplug `99-gfc-tun` / sing-box after-hook）必须与 apply marker 去抖/合并，一次模式切换不得触发多路并发 start 在 flock 上排队后各自重跑破坏性 flush→重建（2026-12 透明桥 reload 风暴根因）
+- [路由] 透明模式 hitch 默认路由仅在主表无默认路由 / 为 APIPA(169.254) / 已在 br-trans 时装填，且绝不抢占其他接口（如管理 WAN eth2）的默认路由；`bypass_ip` 的 table 2022 `/32` 搭车路由必须跟随当前主表默认路由的 via/dev（apply_bypass_policy_host_routes 读 `ip route show default`）
+- [路由] 网关/旁路模式主表默认路由必须收敛到 UI 选择的主 WAN 口（WAN_IFACE）：gfc-routing 须删除所有「非主出口」接口上的默认路由并兜底装主默认（`assert_primary_default_route`），不得把主默认路由归属完全交给 netifd——多 WAN 时未设 metric 的接口（默认 0）会抢占 metric 10 的主 WAN；非主 WAN 接口的 UCI `metric` 须幂等抬高到 200 兜底；该收敛在 `start_rules` 与 `maybe_coalesce_start` 的 coalesce-skip 两条路径均须执行（透明模式跳过以保护 hitch 默认）
+- [路由] coalesce 合并窗口（`maybe_coalesce_start`，默认 10s）只允许跳过 nft 全量重建，不得跳过幂等的路由补装：主默认收敛 `assert_primary_default_route` 与 table 2022 策略路由 `ensure_policy_routes`（fwmark rule 100 + table 2022 default + bypass host/fib）在 coalesce-skip 路径同样必须执行（TUN 未起时 `ensure_policy_routes` 自行跳过，靠 hotplug 99-gfc-tun 补）。原因：hotplug/retry 触发的 start 常落在合并窗口，若 skip 不补装会留下状态洞（切换旁路后 table 2022 默认缺失，需手动重启 gfc-routing 才恢复）
 
 ## Engineering Conventions
 - AmneziaWG 为无连接协议，可观测性仅基于 peer 级指标（握手龄、收发字节、peer 数）加 conntrack/nft 计数，不设计不存在的连接状态
@@ -259,6 +265,13 @@
 - [测试] 测试按四层组合：盒子本地功能冒烟（ipk）+ 平台 UI/API 冒烟 + 平台↔盒子联动（真实驱动源）+ 数据面 nft/路由/DNS 验证；报告须含缺陷判定（真实缺陷/测试环境/预期差异）
 - [测试] 日常迭代仅编译 ipk 验证，不每次全量刷机；退库类测试须排除 2.2.2 版本行为作为基线
 - [UI] 宽表格统一用 scroll={{ x: "max-content" }}；弹窗内多列表格须配合 scroll 约束在弹窗主体内，不得溢出；高风险操作（删除线路/硬退库）须二次确认
+- [nft/数据面] gfc-routing apply marker `/var/run/gfc-routing.applied` 存 epoch 内容（`date +%s` 写入、`cat` 读回），脚本侧合并窗口默认 10s（`GFC_ROUTING_COALESCE_WINDOW`，`maybe_coalesce_start` 还要求 `inet gfc` 表存在才短路）；agent 侧 `retryRoutingStart` 用 8s 窗口（`gfcRoutingAppliedRecently`）
+- [路由/数据面] 主默认路由主张不变量（网关/旁路多 WAN）：gfc-routing 在网关/旁路模式不主动写主表默认路由（主默认由 netifd 管理），但必须通过 `assert_primary_default_route` 保证主默认稳定——多 WAN 时删除未设 metric 的管理口竞争默认、非主 WAN metric 幂等抬到 200、兜底装主默认（metric 10）；该收敛在 `start_rules` 完整路径与 `maybe_coalesce_start` 的 coalesce-skip 路径都必须执行。合并窗口只能跳过昂贵的非幂等 nft 重建，幂等的路由状态收敛两条路径都要跑，禁止只在完整路径收敛而让 skip 路径留下漂移（透明模式跳过以保护 hitch 默认）
+- [路由/数据面] defer 补装路径不得被合并窗口吞掉：任何「先 defer、等后续事件补装」的状态收敛设计（如 TUN 未起时 defer 装 table 2022 国际侧默认路由，预期 hotplug `99-gfc-tun` 补装），补装路径不得落在 `GFC_ROUTING_COALESCE_WINDOW` 内被 `maybe_coalesce_start` 跳过。幂等收敛（`ensure_policy_routes`：fwmark rule 100 + table 2022 default + bypass host/fib）必须在 `start_rules` 完整路径与 coalesce-skip 路径都调用，确保切旁路后 table 2022 国际默认路由不丢失、下联即通
+- [配置/API] 配置双数据源一致性：当某配置项同时存在「运行时 settings store」与「磁盘权威文件」（如 `dns_hijack` ↔ `/gfc-client/data/dns-hijack.json`、`egress.desired` ↔ `/gfc-client/data/egress.json`）时——① PUT 写入必须同时落盘到权威文件，禁止只写 store 不落文件；② 变更后必须触发对应数据面重载；③ GET 展示值以权威文件为准，不以 store 为准。违者表现为「保存成功」假象 + 轮询后 UI 被打回
+- [配置/API] toggle-only 保存必须应用数据面：`PUT /settings` 即便 `proxy_mode` 未变，只要 body 携带 `dns_hijack` / `dns_hijack_exclude` / `dns_vip`，就必须走 `ApplyDNS`（写 dns-hijack.json）+ `ReloadRoutingPolicy`（重载 gfc-routing，网关/旁路/透明三模式生效），不得因「模式没变」跳过重载；仅 `proxy_mode` 变更才进入 pending/确认/回滚流程
+- [UI/前端] 轮询不得覆盖未保存编辑：管理台周期性轮询刷新状态时，若表单有未保存修改（dirty），只更新状态展示（pending 倒计时、透明学习态等），不得覆盖用户正在编辑的表单字段；保存成功或用户主动刷新后才同步全量表单。避免「刚取消勾选又被轮询打回」
+- [UI/前端] 系统设置按模块分卡片 + 作用域保存：系统设置按「部署形态与网络 / DNS 劫持与解析 / sing-box 日志 / 设备时间」拆为独立卡片，各卡片独立保存且保存 payload 仅限本模块字段，禁止一个保存按钮全量提交网络+DNS+日志，避免误触与不必要的连带重载
 
 ## ADR-0001（盒子本地控制台与配置归属，2026-12 已确认）
 - 盒子新起独立 FortiGate 式本地控制台（Preact+TS，gzip<500KB，挂 /gfc/，仅经 gfc-api 读写）；LuCI 降级为救援台，控制平台不做 Forti 化
@@ -339,3 +352,9 @@
 - [DNS] unbound 双重托管：agent 拉起的实例与 procd 拉起的实例 crash-loop 冲突，表现为 DNS 间歇性解析失败；须确保单一托管方
 - [路由] 静态路由 /32 缺 onlink：表现 RTNETLINK 无效参数、内核拒绝下发；gfc-awg.sh 传带掩码地址给 ip route 亦触发同错，须改 /32 主机路由
 - [DNS] 改线路 DNS 触发 sing-box 整体 reload 瞬断：所有线路短暂中断，须在变更窗口操作，且 reload 期间 TCP 必断、UDP 可能丢包
+- [底层实现] busybox（ImmortalWrt）无 `stat` applet：跨平台 shell 脚本不得用 `stat -c %Y` 取文件 mtime，改为把 epoch 写进文件内容（`date +%s > file`）再 `cat` 读回
+- [nft/数据面] 透明桥 live 切换的 reload 风暴根因：多路并发 start 调用在 flock 排队后各自执行非幂等的「删表→重建 + 端口 re-enslave」，删表空窗触发别的观察者 retry 形成正反馈，直到某次 start 完整跑完无人干扰才停（2~3 分钟，表现为 LAN 失联变砖 / 国际解析约 7min 恢复）。修复 = 端口挂载幂等 + start 合并窗口 + 重建 flush 不删表 + 各调用方去抖（2026-12 已实施验证，见 docs/draft/transparent-dataplane-reload-storm-fix.md）
+- [路由] 透明模式管理 WAN 默认路由存活探测：supervisor 每 3s 采样主表默认路由（`ip -4 route show default` 首行），变化（消失/重现/换接口）即触发去抖的 `refresh-trans`；`apply_trans_addrs` 对称处理——无可用默认时装填 br-trans hitch 默认，管理 WAN 默认恢复时删除残留 hitch 默认（2026-12-22 已实施，关闭此前「回退不及时」gap）
+- [路由/UI] 透明→网关切换后主默认落到管理口 eth2 + 拔线 UI 仍显示 UP 的双缺陷：(1) gfc-routing 在网关/旁路模式不主张主默认路由、全靠 netifd，多 WAN 时未设 metric 的管理口（默认 0）抢占 metric 10 的主 WAN，且 coalesce-skip 会跳过收敛；修复=`assert_primary_default_route` 在 start_rules 与 coalesce-skip 两条路径都删竞争默认+兜底，非主 WAN metric 幂等抬到 200。(2) `network.go ListInterfaceDetails` 用 `net.FlagUp`（IFF_UP 管理态）判定物理口 UP，拔线后 `carrier=0` 但 IFF_UP 仍置位→UI 假 UP；修复=物理口（eth/en 前缀）改读 `/sys/class/net/<if>/carrier` 与 `operstate`，网桥/隧道仍用 flag（operstate 常 unknown）（2026-12-23 已实施验证，见 docs/draft/transparent-dataplane-reload-storm-fix.md 修复 8）
+- [路由] 切换旁路模式后 table 2022 默认路由缺失、下联不通，手动重启 gfc-routing 才恢复：根因是 `start_rules` 在 TUN 未起时 `wait_tun || exit 0` defer 装策略路由，预期 hotplug 99-gfc-tun 补装；但 hotplug 触发的 start 落在 `GFC_ROUTING_COALESCE_WINDOW`（10s）内被 `maybe_coalesce_start` coalesce-skip，而 skip 路径只跳过 nft 重建、不装 table 2022。修复=提取幂等 `ensure_policy_routes`，在 `start_rules` 完整路径与 coalesce-skip 路径都调用。lesson：任何「defer 到后续事件补装」的设计，补装路径不能被合并/去抖窗口吞掉——合并窗口只能跳过昂贵的非幂等重建，幂等的状态收敛必须在两条路径都执行（2026-12-23 已实施验证，见 docs/draft/transparent-dataplane-reload-storm-fix.md 修复 9）
+- [DNS/架构] 旁路 OFF 保留 br-lan 小网关劫持是已批准架构，非 bug：旁路模式关闭 DNS 劫持 = 移除 WAN 客户侧 DNS 窃取，但保留管理 LAN（br-lan）的 53 重定向（小网关场景）；网关 OFF = 移除 LAN 重定向，透明 OFF = 移除电缆 53 窃取（保留 GFC DNS VIP 自愿入口）。三模式 OFF 语义以 `docs/UNBOUND_ARCHITECTURE.md` 为准，不得擅自改为旁路也移除 br-lan 重定向，除非先写 ADR 并经批准（2026-12-23 确认选项 A）
