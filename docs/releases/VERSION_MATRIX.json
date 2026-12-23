@@ -8,15 +8,55 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.7",
+    "current": "2.2.8",
     "major": 2,
     "ota_baseline": "2.2.0",
-    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.7（含 2.2.6 全部修复）；当前业务正式启用基线为 2.2.7。"
+    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.8（含 2.2.7 全部修复）；当前业务正式启用基线为 2.2.8。注：2.2.8 起镜像含 ip-bridge 包（透明静态 FDB），该包仅全量固件镜像提供，Runtime OTA 不覆盖。"
   },
   "releases": [
     {
-      "version": "2.2.7",
+      "version": "2.2.8",
       "status": "current",
+      "git_tag": "v2.2.8",
+      "released": "2026-12-23",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.2.8-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.8",
+        "DNS 劫持开关：取消勾选→保存→不再被轮询打回（网关/旁路/透明三模式）",
+        "网关/旁路多 WAN：主默认路由落到 UI 选的主 WAN，非主 WAN metric 200，coalesce-skip 路径也收敛",
+        "切旁路后 table 2022 含国际侧默认路由、下联即通（无需手动重启 gfc-routing）",
+        "拔物理网线 UI 显示 DOWN（读 carrier/operstate，不再假 UP）",
+        "透明桥 live 切换不再触发 nft reload 风暴（br-trans 不 flap、br-lan 计数稳定）",
+        "全量镜像含 ip-bridge：`bridge fdb show` 可用，日志无 `bridge(8) missing; static FDB skipped`",
+        "git rev-parse v2.2.8"
+      ],
+      "notes": "Patch：透明桥 reload 风暴修复（端口幂等+start 合并窗口+flush 不删表+agent 去抖）；网关/旁路多 WAN 主默认路由收敛与非主 WAN metric 兜底；切旁路后 table 2022 国际侧默认路由幂等补装；管理 WAN 默认路由存活探测与 hitch 对称回收；UI 物理口载波状态；DNS 劫持开关持久化并三模式生效（修复取消勾选被轮询打回）+ 系统设置页分卡片作用域保存与轮询 dirty 守卫；镜像加入 ip-bridge 包（透明静态 FDB 加速 L2 学习，需全量编译镜像，Runtime OTA 不覆盖该包）。同 Major 内 2.2.x 可直升到 2.2.8，一次性包含 2.2.7 全部修复。"
+    },
+    {
+      "version": "2.2.7",
+      "status": "supported",
       "git_tag": "v2.2.7",
       "released": "2026-12-21",
       "components": {

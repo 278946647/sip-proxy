@@ -29,6 +29,44 @@ Patch | Minor | Major | Dataplane-Arch
 
 ---
 
+## [2.2.8] - 2026-12-23
+
+### 级别
+Patch
+
+### 组件钉扎
+- control_plane_api: 0.1.0
+- node_agent: 0.4.2
+- gfc_client: 2.2.8-r1
+
+### 变更
+- 数据面：修复透明桥 live 切换触发的 nft reload 风暴——端口挂载改幂等（不再反复 down/up 导致 br-trans flap），gfc-routing start 加合并窗口（`maybe_coalesce_start` 10s + apply marker 存 epoch 内容），stop_rules 用 `nft -f` 原子 replace 不删全表，gfc-agent `retryRoutingStart` 加 8s 去抖。
+- 路由：网关/旁路多 WAN 时主默认路由稳定收敛——`assert_primary_default_route` 删除未设 metric 的管理口竞争默认、非主 WAN metric 幂等抬到 200、兜底装主默认；在 `start_rules` 完整路径与 coalesce-skip 路径都执行（透明模式跳过以保护 hitch 默认）。
+- 路由：切旁路后 table 2022 国际侧默认路由不再丢失——幂等 `ensure_policy_routes`（fwmark rule 100 + table 2022 default + bypass host/fib）在完整路径与 coalesce-skip 路径都调用，修复「切旁路下联不通、需手动重启 gfc-routing 才恢复」。
+- 路由/透明：管理 WAN 默认路由存活探测——supervisor 每 3s 采样主表默认路由，管理 WAN 默认丢失时回收 hitch 默认、恢复时对称重装，避免透明桥切换与管理链路抖动。
+- UI：物理以太网口状态改读 `/sys/class/net/<if>/carrier` 与 operstate，拔线不再假 UP。
+- DNS/UI：DNS 劫持开关持久化并三模式生效——新增 `proxymode.ApplyDNS` 仅写 `dns-hijack.json`（幂等），`PUT /settings` 未切 `proxy_mode` 时 DNS 变更走 ApplyDNS + `ReloadRoutingPolicy`（网关/旁路/透明共用，关后 unbound 不停）；修复「取消勾选过一会又被轮询打回」（此前只写 settings store、不写权威文件、不重载）。
+- UI：系统设置页按「部署形态与网络 / DNS 劫持与解析 / sing-box 日志 / 设备时间」拆卡片分别作用域保存；5s 轮询加 dirty 守卫，不覆盖未保存编辑。
+- 固件：镜像加入 `ip-bridge` 包（`CONFIG_PACKAGE_ip-bridge=y`），透明模式静态 FDB 加速 L2 学习，消除 `bridge(8) missing; static FDB skipped`；该包为镜像级，仅全量固件镜像提供，Runtime OTA 不覆盖（在网盒子需 sysupgrade 到 2.2.8 镜像才获得）。
+
+### 升级
+- 同 Major 直升：是（2.2.x → 2.2.8 一次到位，包含 2.2.7 全部修复）
+- 跨 Major 路径：1.x 经 v1.1.9 桥接
+- OTA 基线：2.2.0（低于 2.2.0 需 install.sh / OEM 镜像或整机重刷后再走平台 OTA）
+- 注意：ip-bridge 为镜像级包，Runtime OTA 升级后数据面修复全部生效，但透明静态 FDB 需 sysupgrade 到 2.2.8 全量镜像
+
+### 验收探针
+- /gfc-client/app/VERSION == 2.2.8
+- DNS 劫持开关：取消勾选→保存 DNS→不再被轮询打回（网关/旁路/透明三模式）
+- 网关/旁路多 WAN：主默认路由落到 UI 选的主 WAN，非主 WAN metric 200
+- 切旁路后 `ip route show table 2022` 含默认路由、下联即通（无需手动重启 gfc-routing）
+- 拔物理网线 UI 显示 DOWN（carrier=0）
+- 透明桥 live 切换后 nft 规则计数稳定、br-trans 不 flap
+- 全量镜像：`bridge fdb show` 可用，日志无 `bridge(8) missing`
+- git rev-parse v2.2.8
+
+---
+
 ## [2.2.7] - 2026-12-21
 
 ### 级别

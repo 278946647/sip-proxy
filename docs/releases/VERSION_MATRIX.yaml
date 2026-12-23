@@ -4,12 +4,16 @@
 # 已发布行之 components / floors 钉扎禁止改写；纠错发新 Patch。
 
 policy.upgrade: same_major_only
-product.current: 2.2.7
+product.current: 2.2.8
 product.major: 2
 product.ota_baseline: 2.2.0
 
 releases:
-  - 2.2.7 (current, tag v2.2.7)
+  - 2.2.8 (current, tag v2.2.8)
+      gfc_client: 2.2.8-r1
+      node_agent: 0.4.2
+      notes: Patch — 透明桥 reload 风暴修复（端口幂等+start 合并窗口+flush 不删表+agent 去抖）；网关/旁路多 WAN 主默认路由收敛与非主 WAN metric 兜底；切旁路后 table 2022 国际侧默认路由幂等补装；管理 WAN 默认路由存活探测与 hitch 对称回收；UI 物理口载波状态；DNS 劫持开关持久化并三模式生效（修复取消勾选被轮询打回）+ 系统设置页分卡片作用域保存与轮询 dirty 守卫；镜像加入 ip-bridge 包（透明静态 FDB，需全量编译镜像，Runtime OTA 不覆盖）。同 Major 内 2.2.x 可直升到 2.2.8，含 2.2.7 全部修复。
+  - 2.2.7 (supported, tag v2.2.7)
       gfc_client: 2.2.7-r1
       node_agent: 0.4.2
       notes: Patch — 盒子内置应用库收敛（仅保留 国内流量/Windows Update/OneDrive-SharePoint/OpenAI/苹果服务 5 个，其余由控制平台订阅分配；老盒子升级自动清理旧内置，被策略引用的跳过并打日志）；修复平台同步 IPv6 子网写挂 nft 导致应用不生效、以及平台 app 交替擦除（keptAppIDs 仅登记非平台 app）；修复切换出站请求 12s 超时误报失败（实际已切换），放宽到 90s + 超时友好提示并自动刷新；平台制品库新增「备注」列展示并可搜索。同 Major 内 2.2.x 可直升到 2.2.7，一次性包含 2.2.6 全部修复。
