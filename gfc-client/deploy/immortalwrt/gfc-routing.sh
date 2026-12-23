@@ -364,6 +364,7 @@ start_direct() {
 	apply_wan_nat
 	apply_dns_hijack
 	apply_aaaa_policy || true
+	date +%s > "$GFC_ROUTING_APPLIED_MARKER" 2>/dev/null || true
 	echo "gfc routing: direct mode (dns hijack + snat, proxy disabled)"
 }
 
@@ -380,6 +381,61 @@ stop_rules() {
 	nft delete table inet nat 2>/dev/null || true
 	nft delete table netdev gfc_trans 2>/dev/null || true
 	[ -x "$GFC_ROOT/deploy/apply-tc-htb.sh" ] && sh "$GFC_ROOT/deploy/apply-tc-htb.sh" remove 2>/dev/null || true
+}
+
+# Flush (not delete) the gfc nft tables before a rebuild. Keeps the table
+# objects present so concurrent observers (gfc-agent platform-objects Apply,
+# policyrouting) never see an "inet gfc 表不存在" window between teardown and
+# rebuild. Used by start_rules; genuine teardown (ACTION=stop) still uses
+# stop_rules which deletes the tables. Unlike stop_rules this deliberately
+# does NOT bring awg down or remove tc — start_rules re-applies both, so
+# skipping them avoids an unnecessary flap during a redundant start.
+flush_rules_for_rebuild() {
+	_clear_fwmark_rules
+	_clear_bypass_fib_rules
+	ip -4 route flush table "$TABLE" 2>/dev/null || true
+	nft flush table inet gfc 2>/dev/null || true
+	nft flush table inet gfc_client_mangle 2>/dev/null || true
+	nft flush table inet gfc_dns_hijack 2>/dev/null || true
+	nft flush table inet nat 2>/dev/null || true
+	nft flush table netdev gfc_trans 2>/dev/null || true
+}
+
+# Coalesce redundant recent starts. A live apply triggers several gfc-routing
+# start callers (live-apply path, retryRoutingStart, hotplug 99-gfc-tun, the
+# after-sing-box hook); they serialize on the lock and each would re-run the
+# destructive flush→rebuild, causing a multi-minute nft/br-trans flap storm.
+# If a start completed recently and inet gfc is still present, exit 0. A real
+# re-apply (learning update, config change) falls through once the window
+# elapses or whenever the table is missing.
+GFC_ROUTING_APPLIED_MARKER="${GFC_ROUTING_APPLIED_MARKER:-/var/run/gfc-routing.applied}"
+GFC_ROUTING_COALESCE_WINDOW="${GFC_ROUTING_COALESCE_WINDOW:-10}"
+maybe_coalesce_start() {
+	[ "$ACTION" = "start" ] || return 0
+	local marker="$GFC_ROUTING_APPLIED_MARKER"
+	[ -f "$marker" ] || return 0
+	nft list table inet gfc >/dev/null 2>&1 || return 0
+	# Marker content is the epoch of the last successful apply (written with
+	# `date +%s`). Read it back instead of stat(1): busybox on ImmortalWrt
+	# ships no stat applet, so `stat -c %Y` is unavailable on the device.
+	local mtime now age
+	mtime="$(cat "$marker" 2>/dev/null)"
+	case "$mtime" in ''|*[!0-9]*) return 0 ;; esac
+	now="$(date +%s)"
+	age=$((now - mtime))
+	if [ "$age" -ge 0 ] 2>/dev/null && [ "$age" -lt "$GFC_ROUTING_COALESCE_WINDOW" ] 2>/dev/null; then
+		echo "gfc routing: coalesce skip (last apply ${age}s ago, inet gfc present)"
+		# 合并窗口内跳过 nft 重建，但网关/旁路模式仍需收敛主默认路由：
+		# 外部事件（netifd 装上竞争默认、管理口插/拔线）可能在窗口内改变主表，
+		# 不重建 nft 也要确保默认落在 UI 选的主 WAN 口。透明模式不动（保护 hitch 默认）。
+		if [ "$(load_proxy_mode)" != "transparent" ]; then
+			assert_primary_default_route || true
+		fi
+		# TUN 已起时补装 table 2022 策略路由：hotplug 99-gfc-tun / retry 触发的
+		# start 常落在合并窗口，跳过会导致切换模式后 table 2022 默认缺失、下联不通。
+		ensure_policy_routes
+		exit 0
+	fi
 }
 
 # Remove every fwmark→table rule (hotplug + sing-box post-start can leave duplicates).
@@ -953,6 +1009,79 @@ restore_wan_uci_auto() {
 	return 0
 }
 
+# primary_wan_gateway 返回主 WAN 口的默认网关（从 ifstatus 读 route[0].nexthop）。
+# 失败/无网关返回空。只供网关/旁路模式兜底装默认路由用。
+primary_wan_gateway() {
+	local dev="$1" section dev2 st gw
+	command -v ifstatus >/dev/null 2>&1 || { echo ""; return 0; }
+	for section in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\([^=]*\)=interface$/\1/p'); do
+		dev2="$(uci -q get "network.${section}.device" 2>/dev/null || true)"
+		[ "$dev2" = "$dev" ] || continue
+		st="$(ifstatus "$section" 2>/dev/null)"
+		[ -n "$st" ] || continue
+		if command -v jsonfilter >/dev/null 2>&1; then
+			gw="$(printf '%s' "$st" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null || true)"
+		else
+			gw="$(printf '%s' "$st" | awk -F'"' '/"nexthop"/ {print $4; exit}')"
+		fi
+		[ -n "$gw" ] && { echo "$gw"; return 0; }
+	done
+	echo ""
+}
+
+# assert_primary_default_route 在网关/旁路模式下把主表默认路由收敛到 UI 选择的
+# 主 WAN 口（WAN_IFACE）：
+#   1) 删除主表里所有落在「非主出口」接口上的默认路由（直连路由不动，不切 SSH）；
+#   2) 主出口缺失默认时，从 ifstatus 取网关补装一条 metric 10 的默认；
+#   3) UCI 兜底：把非主 WAN 的 WAN 角色接口 metric 幂等抬高到 200，让 netifd 自发
+#      选路也以主口优先（运行时正确性已由 1)+2) 保证，metric 变更在下次 ifup 生效）。
+# 透明模式不调用本函数（走 hitch / OOB 自有默认路由逻辑）。
+assert_primary_default_route() {
+	local wan other gw section dev proto cur_metric changed=0
+	wan="$WAN_IFACE"
+	[ -n "$wan" ] || return 0
+	[ -d "/sys/class/net/$wan" ] || return 0
+
+	# 1) 删除非主出口上的默认路由
+	for other in $(ip -4 route show default 2>/dev/null | awk '{print $5}' | sort -u); do
+		[ -n "$other" ] || continue
+		[ "$other" = "$wan" ] && continue
+		ip -4 route del default dev "$other" 2>/dev/null || true
+	done
+
+	# 2) 主出口无默认时兜底补装
+	if ! ip -4 route show default 2>/dev/null | grep -q "dev $wan "; then
+		gw="$(primary_wan_gateway "$wan")"
+		if [ -n "$gw" ]; then
+			ip -4 route replace default via "$gw" dev "$wan" metric 10 2>/dev/null || \
+			ip -4 route replace default via "$gw" dev "$wan" 2>/dev/null || true
+		fi
+	fi
+
+	# 3) UCI 兜底：非主 WAN 的 WAN 角色接口 metric 抬高到 200（幂等）
+	command -v uci >/dev/null 2>&1 || return 0
+	for section in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\([^=]*\)=interface$/\1/p'); do
+		dev="$(uci -q get "network.${section}.device" 2>/dev/null || true)"
+		[ "$dev" = "$wan" ] && continue
+		proto="$(uci -q get "network.${section}.proto" 2>/dev/null | tr 'A-Z' 'a-z')"
+		case "$proto" in
+			dhcp|pppoe|dhcpv6|static) ;;
+			*) continue ;;
+		esac
+		# 排除 LAN 段（有 dhcp.<section> 的是 LAN）
+		uci -q get "dhcp.${section}" >/dev/null 2>&1 && continue
+		cur_metric="$(uci -q get "network.${section}.metric" 2>/dev/null || true)"
+		if [ "$cur_metric" != "200" ]; then
+			uci -q set "network.${section}.metric=200"
+			changed=1
+		fi
+	done
+	if [ "$changed" = "1" ]; then
+		uci -q commit network 2>/dev/null || true
+	fi
+	return 0
+}
+
 restore_gateway_sysctl() {
 	# Stock forwarding default. Do not re-enable bridge-nf (transparent contract).
 	sysctl -w net.ipv4.ip_nonlocal_bind=0 >/dev/null 2>&1 || true
@@ -1288,12 +1417,20 @@ apply_trans_bridge() {
 	fi
 	ensure_dummy gfc-dns || echo "WARN: gfc-dns missing; DNS VIP not mounted" >&2
 	ip link show br-trans >/dev/null 2>&1 || ip link add name br-trans type bridge 2>/dev/null || true
-	ip link set "$isp" nomaster 2>/dev/null || true
-	ip link set "$cpe" nomaster 2>/dev/null || true
-	ip addr flush dev "$isp" 2>/dev/null || true
-	ip addr flush dev "$cpe" 2>/dev/null || true
-	ip link set "$isp" master br-trans 2>/dev/null || true
-	ip link set "$cpe" master br-trans 2>/dev/null || true
+	# Idempotency: if both ports are already enslaved to br-trans, skip the
+	# nomaster→master cycle. Re-enslaving on every gfc-routing start flaps the
+	# bridge ports (link down/up), disrupting L2 learning/forwarding and is a
+	# main driver of the multi-minute reload storm during a mode switch.
+	if [ -d "/sys/class/net/br-trans/brif/$isp" ] && [ -d "/sys/class/net/br-trans/brif/$cpe" ]; then
+		echo "transparent bridge: $isp + $cpe already enslaved to br-trans; skip re-enslave (idempotent)"
+	else
+		ip link set "$isp" nomaster 2>/dev/null || true
+		ip link set "$cpe" nomaster 2>/dev/null || true
+		ip addr flush dev "$isp" 2>/dev/null || true
+		ip addr flush dev "$cpe" 2>/dev/null || true
+		ip link set "$isp" master br-trans 2>/dev/null || true
+		ip link set "$cpe" master br-trans 2>/dev/null || true
+	fi
 	ip link set "$isp" up 2>/dev/null || true
 	ip link set "$cpe" up 2>/dev/null || true
 	ip link set "$isp" promisc on 2>/dev/null || true
@@ -1469,6 +1606,12 @@ EOF
 			ip route replace default via "$gw" dev "$l3" onlink src 172.31.253.1 2>/dev/null || \
 				ip route replace default via "$gw" dev "$l3" onlink 2>/dev/null || \
 				ip route replace default via "$gw" dev "$l3" 2>/dev/null || true
+		else
+			# A usable non-bridge default is present (management WAN, e.g.
+			# eth2). Drop any stale hitch default on br-trans so egress
+			# returns to the management WAN. Never delete the other iface's
+			# own default — only the br-trans one we may have installed.
+			ip -4 route del default dev "$l3" 2>/dev/null || true
 		fi
 	fi
 }
@@ -2373,8 +2516,24 @@ wait_tun() {
 	return 1
 }
 
+# ensure_policy_routes 幂等补装 table 2022 策略路由（fwmark rule + default + bypass host/fib）。
+# TUN 未起时直接返回：由 start_rules 的 wait_tun defer 到 hotplug 99-gfc-tun，或下一次 start。
+# 既在 start_rules 完整路径调用，也在 maybe_coalesce_start 的合并跳过路径调用——
+# hotplug/retry 触发的 start 常落在合并窗口，若跳过会导致切换模式后 table 2022 默认缺失。
+ensure_policy_routes() {
+	ip link show "$TUN_IFACE" >/dev/null 2>&1 || return 0
+	_clear_fwmark_rules
+	ip -4 rule add pref 100 fwmark "$MARK" lookup "$TABLE" 2>/dev/null || \
+		echo "WARN: ip rule add fwmark $MARK failed" >&2
+	ip -4 route replace default dev "$(active_egress_iface)" table "$TABLE" 2>/dev/null || \
+		echo "WARN: policy table $TABLE default via $(active_egress_iface) failed" >&2
+	apply_bypass_policy_host_routes
+	apply_bypass_fib_rules
+	ip -4 route flush cache 2>/dev/null || true
+}
+
 start_rules() {
-	stop_rules
+	flush_rules_for_rebuild
 	_fw4_sh="${GFC_ROOT}/deploy/immortalwrt/disable-immortalwrt-fw4.sh"
 	[ -f "$_fw4_sh" ] && sh "$_fw4_sh" 2>/dev/null || {
 		/etc/init.d/firewall stop 2>/dev/null || true
@@ -2395,6 +2554,8 @@ start_rules() {
 		if [ "$need_wan" = "1" ]; then
 			ifup wan 2>/dev/null || true
 		fi
+		# 网关/旁路：把主表默认路由收敛到 UI 选的主 WAN 口，清掉其他口（如管理口 eth2）的竞争默认
+		assert_primary_default_route || true
 	fi
 	apply_wan_nat || echo "WARN: apply_wan_nat failed" >&2
 	apply_dns_hijack || echo "WARN: apply_dns_hijack failed" >&2
@@ -2424,19 +2585,16 @@ start_rules() {
 	if [ "$(load_proxy_mode)" = "transparent" ]; then
 		apply_trans_netdev || echo "WARN: netdev gfc_trans apply failed; L2 fail-open" >&2
 	fi
-	_clear_fwmark_rules
-	ip -4 rule add pref 100 fwmark "$MARK" lookup "$TABLE" || echo "WARN: ip rule add fwmark $MARK failed" >&2
-	ip -4 route replace default dev "$(active_egress_iface)" table "$TABLE" || echo "WARN: policy table $TABLE default via $(active_egress_iface) failed" >&2
-	apply_bypass_policy_host_routes
-	apply_bypass_fib_rules
-	ip -4 route flush cache 2>/dev/null || true
+	ensure_policy_routes
 	if [ -x "$GFC_ROOT/deploy/apply-tc-htb.sh" ]; then
 		sh "$GFC_ROOT/deploy/apply-tc-htb.sh" apply 2>/dev/null || true
 	fi
+	date +%s > "$GFC_ROUTING_APPLIED_MARKER" 2>/dev/null || true
 	echo "gfc routing: scheme=$ROUTING_SCHEME proxy=$(load_proxy_mode) mode=$(load_routing_mode) transport=$(load_transport) lan=$LAN_IFACE wan=$WAN_IFACE cidr=$LAN_CIDR mark=$MARK table=$TABLE redirect=$REDIRECT_PORT ssh=$SSH_PORT priority=$NFT_PRIORITY output=$OUTPUT_POLICY mosdns_uid=$MOSDNS_UID singbox_uid=$SINGBOX_UID cn=$CN_LIST bypass=$BYPASS_AUDIT"
 }
 
 acquire_action_lock
+maybe_coalesce_start
 
 case "$ACTION" in
 	start) start_rules ;;

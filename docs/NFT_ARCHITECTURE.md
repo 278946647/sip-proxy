@@ -719,6 +719,7 @@ Generated nft code must:
 - Keep chain order and rule order within each chain
 - Preserve comments where present in reference templates
 - Be idempotent (safe to re-apply)
+- Rebuild path must `nft flush table` (keep table objects present), never `delete table` then recreate — a visible "table missing" window makes concurrent observers (agent platform-objects Apply, policyrouting) retry and can feed a positive-feedback reload storm. Only genuine teardown (`ACTION=stop`) may delete tables.
 - Support dynamic interfaces and LAN subnet
 - Support bypass `@customer_hosts` from device Web config (never hardcode; never reuse management `<lan_subnet>` as a substitute for customer hosts)
 - Support transparent `netdev gfc_trans` + `br-trans` / `gfc-ce` / `gfc-dns` from device Web port roles and learned state (never write learned IPs into `TO_CN` / `bypass_ip` / `ext` / `ext_const`)
@@ -739,6 +740,8 @@ Generated code must **never** simplify or replace this architecture with alterna
 | GFC Client `proxy_mode` | generators + device Web | gateway / bypass / transparent; confirm-timeout rollback |
 | Forward Node | `gfc-platform/node-agent/node_agent/nft_render.py` | Aligned |
 | Forward Node policy routes | `gfc-platform/node-agent/node_agent/routes.py` | Aligned (`0x100` / `0x1`) |
+
+**ImmortalWrt `gfc-routing.sh` dataplane apply (2026-12):** rebuild uses `flush_rules_for_rebuild` (flush, not delete) to avoid a missing-table window; `maybe_coalesce_start` short-circuits redundant starts within `GFC_ROUTING_COALESCE_WINDOW` (default 10s, requires `inet gfc` present) using the epoch-content marker `/var/run/gfc-routing.applied` (read via `cat` — busybox has no `stat`); agent `retryRoutingStart` debounces with `gfcRoutingAppliedRecently` (8s). `apply_trans_bridge` skips port re-enslave when isp/cpe are already on `br-trans` (no bridge-port flap).
 
 **Not aligned (legacy — requires separate approval to change or remove):**
 
@@ -776,6 +779,11 @@ nft list chain inet nat postrouting   # sport 53 return before hitch snat to CE
 nft list chain inet nat prerouting    # no manual hitch daddr-CE DNAT
 sysctl net.bridge.bridge-nf-call-iptables   # expect 0
 ip rule | grep 0x2023
+
+# Apply idempotency / no reload-storm (client, all modes)
+cat /var/run/gfc-routing.applied         # epoch of last full apply
+sh gfc-routing.sh start; sh gfc-routing.sh start   # 2nd must print "coalesce skip" and NOT flap br-trans
+nft list tables | grep inet.gfc          # never empty during a refresh (flush, not delete)
 
 # Forward node — expect: ip gfc-nat, inet gfc with full prerouting order
 nft list table inet gfc

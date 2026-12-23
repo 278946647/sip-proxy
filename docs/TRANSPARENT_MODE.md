@@ -305,6 +305,7 @@
 - POP 等基础设施仍在 `bypass_ip`，避免 VLESS 再被偷进 TUN。`output_mangle_route` 对目的 `@bypass_ip` **必须清掉** `0x2023`（在 `meta mark != 0 return` 之前）。仅清 skb mark 不够：透明 VLESS 省略 `bind_interface` 时，套接字 `SO_MARK=0x2023` 在 nft 之前查 FIB，必须另有 `ip rule pref 90 to <bypass_ip> lookup main`（及 table `2022` 的 `/32` 搭车路由），否则 `:8443` 进 `gfctun`。FIB 走 `br-trans` 之后，本机帧在桥上 `xmit`：必须在 **`eg_trans`（device br-trans）** 记 hitch。目的 **不是 hitch 身份** 的才改成 hitch 源 MAC + PE 目的 MAC（VLESS 出 isp）；目的 **是 CE** 的是 DNS/trampoline 回客户，必须改成 PE 源 MAC + CPE 目的 MAC（出 cpe）。禁止把回给 CE 的包改成 PE 目的 MAC（下联 DNS 会超时）。`eg_isp` 仅对 `ether saddr != <hitch_src_mac>` 记 hitch（A 时 hitch_src_mac=CPE MAC；B 时 = 本机硬件 MAC）。电缆 DNS inet DNAT 必须覆盖 **iif cpe**（MAC-punt 后查询常从 cpe 奴口上栈）。`inet nat postrouting` 对 **udp/tcp sport 53 必须 `return`，再** 做 hitch `snat to <hitch_ip>`；否则应答源变成 hitch IP、目的也是客户，下联当 martian 丢掉。CE `/32` 在 `br-trans` 必须 `src <dns_vip>`；trampoline（`snat to ct original ip daddr`）在 original daddr 已是 CE 时必须跳过。hitch 回程命中 `hitch_reply` 后只负责 punt；原本机源地址由同一 conntrack 的 reverse-SNAT 自动恢复。**禁止**再按 `daddr=CE` 添加手工 prerouting DNAT：它会与 reverse-SNAT 竞争，并可能改写不属于本机的客户入站流量。
 - 私网 CE：上游设备继续 NAT/路由；GFC 不另要公网地址。  
 - 在 OUTPUT/SNAT 后写入 hitch 回程五元组（超时跟随连接）。
+- **hitch 默认路由回退（管理 WAN 兜底）**：当主路由表无默认路由、默认路由为 APIPA(169.254)、或默认路由已在 `br-trans` 上时，`apply_trans_addrs` 装填 `default via <gw> dev br-trans onlink`（GW 为学到的 PE，`src 172.31.253.1`，hitch SNAT 补 CE 源）。**绝不**抢占/替换其他接口（管理 WAN，如 eth2）已有的默认路由——管理 WAN 在时盒子控制面/VLESS 走管理 WAN 的自身 IP/MAC，不伪装；管理 WAN 默认路由消失后才回退 hitch 伪装成 CE 出 isp。`bypass_ip` 的 table 2022 `/32` 搭车路由由 `apply_bypass_policy_host_routes` 跟随当前主表默认路由的 via/dev 重定向，与 hitch 默认在同一次 `refresh-trans` 内完成。（2026-12-22 实测：删 eth2 默认路由→`refresh-trans` 后默认与 bypass `/32` 均切到 br-trans，国际 `generate_204`=204 经 hitch 打通；恢复 eth2 默认即切回。2026-12-22 已补默认路由存活探测（supervisor 3s 采样主表默认路由，变化触发去抖 `refresh-trans`，详见 §13.2），gap 关闭。）
 
 ### 7.4 代理回程
 
@@ -406,6 +407,7 @@ nft list table inet gfc_dns_hijack   # 网关/旁路开关可见；透明另有 
 
 | 日期 | 说明 |
 |------|------|
+| 2026-12-22 | 透明桥 reload 风暴修复（已实施验证）：端口挂载幂等（不重复 re-enslave）、`gfc-routing start` 合并窗口（apply marker 存 epoch 内容，10s，busybox 无 `stat` 故用 `cat` 读回）、重建路径 flush 不删表（无「表不存在」空窗）、agent retry 去抖（8s）。新增 §7.3 hitch 默认路由回退契约：管理 WAN 默认路由消失后回退 hitch 伪装 CE 出 isp（已实测打通），已补默认路由存活探测（见 §13.2）：supervisor 每 3s 采样主表默认路由，变化即触发去抖 `refresh-trans`；`apply_trans_addrs` 对称装/删 br-trans hitch 默认。gap 关闭（2026-12-22）。试编不升号（VERSION 仍 2.2.7）。 |
 | 2026-09-17 | 方案 B 改电缆 DHCP：仅 `cpe_port` down 时申请租约；失败（含 /30）不手填、电缆侧失联可接受。cpe 口 up（待机/从未学到）禁止 DHCP，走方案 A 或临时答 CE。手填备用 IP 不再作为 B 身份来源。生成器未改前报 gap。试编不升号。 |
 | 2026-09-17 | 拍板方案 A/切回：关机待机（cpe up）继续搭车，上联 who-has 在无其他新鲜主机时不得拆 hitch；切回 make-before-break ≤200ms。术语表 §1.1。试编不升号。 |
 | 2026-09-16 | 学习收敛：GW 强/弱证据（isp 为本侧主机 ARP = 强；cpe `tell` = 弱且不得选中已学主机）；PE 冻结按 GW IP 收敛，换网段清空重学；主 CE 存活性只认「PE 连续 ARP 无应答」或「自身过期且他机新鲜」，禁止沉默计时判死。新增 §4.1 ARP Probe 提案（未实现）。`host_mac` timeout 必须写 key 侧（nft 1.1.1 拒绝值侧 timeout）。 |
@@ -417,3 +419,23 @@ nft list table inet gfc_dns_hijack   # 网关/旁路开关可见；透明另有 
 | 2026-09-11 | punt 口：`gfc-ce`/`gfc-ce-fwd` veth（`nft fwd` 必须进 RX）；`gfc-dns` 仍 dummy |
 | 2026-09-09 | 一期合入：`netdev gfc_trans`；设备 Web 开放 `transparent`；确认/回滚对齐旁路 |
 | 2026-08-31 | 讨论冻结：L2+punt、禁 proxy-ARP、状态机与 ARP 让权、默认全拦 53、跨模式劫持开关、DNS VIP、私网互联同机制 |
+
+## 13. 实现原理与依赖模块
+
+### 13.1 数据面应用幂等（reload 风暴修复，2026-12）
+1. **端口挂载幂等**（`apply_trans_bridge`）：先查 `/sys/class/net/br-trans/brif/<port>`，已挂则跳过 `nomaster`→`master`，消除 bridge port flap（link down/up）中断 L2 学习与转发。
+2. **`start` 合并**（`maybe_coalesce_start`，持 flock 后执行）：读 `/var/run/gfc-routing.applied` 的 epoch 内容（`cat`，busybox 无 `stat`），距今 < `GFC_ROUTING_COALESCE_WINDOW`（默认 10s）且 `inet gfc` 表存在 → `coalesce skip` 直接退出。合并 live-apply / hotplug / after-hook / agent retry 多路并发 start，打破「删表→表不存在→retry」正反馈。
+3. **重建不删表**（`flush_rules_for_rebuild`）：start 路径用 `nft flush table` 清空规则但保留表对象，观察者看不到「表不存在」窗口；仅 `ACTION=stop` 走 `stop_rules` 真正 `delete table`。
+4. **agent 去抖**（`retryRoutingStart` → `gfcRoutingAppliedRecently`，8s 窗口读同一 marker）：agent 重试循环不再追加一路并发 start。
+
+### 13.2 hitch 默认路由回退（含管理 WAN 默认路由存活探测，2026-12-22）
+- **装填**：`apply_trans_addrs` 在 `is_onlink_gw(ce,gw)` 成立时，主表默认空 / 为 APIPA(169.254) / 已在 br-trans → 装填 `default via <gw> dev br-trans onlink src 172.31.253.1`（GW=学到的 PE）。**绝不**抢占/替换其他接口（管理 WAN）已有的默认路由。
+- **回收（可逆）**：主表出现可用的非桥默认（管理 WAN 恢复）→ 删除残留的 `default dev br-trans`，盒子出口回到管理 WAN。
+- **跟随**：`apply_bypass_policy_host_routes` 为每个 `bypass_ip` 在 table 2022 装 `/32 via <主表默认的 via> dev <主表默认的 dev> onlink`，与 hitch 默认在同一次 `refresh-trans` 内同步重定向。
+- **触发（存活探测）**：[`internal/transparent/supervisor.go`](../gfc-client/internal/transparent/supervisor.go) 的 `watchDefaultRoute` 每 `routePoll`（3s）执行 `ip -4 route show default`，首行变化（消失/重现/换接口）→ `scheduleDefaultRouteRefresh` → 复用 `scheduleFlushLocked`（200ms 去抖）→ `runRefresh` 执行 `gfc-routing.sh refresh-trans`。仅透明模式运行，模式切走/teardown 时 stop channel 关闭退出。
+
+### 13.3 依赖模块
+- **Go**（gfc-client，go 1.22，`CGO_ENABLED=0` 交叉编译 linux/amd64）：透明学习在 [`internal/transparent`](../gfc-client/internal/transparent)（纯 stdlib：`os/exec`、`net`、`sync`、`time` + 内部 `internal/config`、`internal/platform`），无第三方透明数据面依赖；其余依赖见 [`gfc-client/go.mod`](../gfc-client/go.mod)（gin / jwt / sqlite 等，与数据面无关）。
+- **内核模块（OEM 必须含）**：`kmod-veth`（产品默认偷流 RX，无 veth 才回退 dummy+MAC-punt）、`kmod-dummy`（gfc-ce/gfc-dns 兜底）、`kmod-macvlan`、`kmod-nft-*`（nftables，含 netdev family）、`bridge`、`kmod-tun`（gfctun）。待补 `ip-bridge` 包（静态 FDB 加速 L2 学习，需全量编译镜像）。
+- **用户态工具**：`iproute2`（ip/bridge）、`nft`、`flock`（无则回退 mkdir+pid 锁）、`arping`（方案 B 无偿 ARP）、busybox sh（**无 `stat`/`nohup`**，marker 用 epoch 内容 + `cat`，长操作用前台 keepalive 连接）。
+- **配置/状态文件**：`transparent-learned.json`（学到的 CE/GW/主机/PE MAC）、`hitch.json`（hitch 身份 IP/MAC/mode）、`/var/run/gfc-routing.applied`（apply epoch marker）、`/var/run/gfc-routing.lock`。

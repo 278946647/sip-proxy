@@ -16,6 +16,10 @@ import (
 const (
 	refreshDebounce = 200 * time.Millisecond
 	linkPoll        = 50 * time.Millisecond
+	// How often the supervisor samples the main-table default route to detect
+	// a management-WAN default disappearing (→ fall back to hitch) or coming
+	// back (→ drop the hitch default). Cheap: one `ip route` fork per tick.
+	routePoll = 3 * time.Second
 )
 
 // Supervisor runs passive learning while proxy_mode=transparent.
@@ -35,6 +39,7 @@ type Supervisor struct {
 	ifaceDown           func(name string) bool
 	boxMAC              func(isp string) string
 	debounce            time.Duration
+	routeRead           func() string // returns first line of `ip -4 route show default`; injectable for tests
 }
 
 func NewSupervisor(cfg *config.Config) *Supervisor {
@@ -44,6 +49,7 @@ func NewSupervisor(cfg *config.Config) *Supervisor {
 		ifaceDown: defaultIfaceDown,
 		boxMAC:    defaultBoxMAC,
 		debounce:  refreshDebounce,
+		routeRead: defaultRouteRead,
 	}
 }
 
@@ -103,10 +109,14 @@ func (s *Supervisor) beginCapture(ports Ports, key string) {
 		s.onFrame(role, frame)
 	})
 	linkStop := make(chan struct{})
-	var linkOnce sync.Once
+	routeStop := make(chan struct{})
+	var stopOnce sync.Once
 	cancel := func() {
 		cancelCap()
-		linkOnce.Do(func() { close(linkStop) })
+		stopOnce.Do(func() {
+			close(linkStop)
+			close(routeStop)
+		})
 	}
 	s.mu.Lock()
 	if s.stop != nil {
@@ -122,6 +132,7 @@ func (s *Supervisor) beginCapture(ports Ports, key string) {
 	id := s.currentHitchLocked(ports)
 	s.mu.Unlock()
 	go s.watchLink(linkStop, ports.CPE)
+	go s.watchDefaultRoute(routeStop)
 	if err := SaveHitch(s.cfg, id); err != nil {
 		log.Printf("transparent: save hitch: %v", err)
 	}
@@ -332,4 +343,60 @@ func defaultBoxMAC(isp string) string {
 		}
 	}
 	return ""
+}
+
+// defaultRouteRead returns the first line of the main-table IPv4 default route
+// (empty string when there is none). Used by watchDefaultRoute to detect a
+// management-WAN default appearing/disappearing/changing iface — any change
+// triggers a refresh-trans so apply_trans_addrs can install (hitch) or remove
+// (return to management WAN) the br-trans hitch default.
+func defaultRouteRead() string {
+	out, err := exec.Command("ip", "-4", "route", "show", "default").Output()
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(out))
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	return line
+}
+
+// watchDefaultRoute samples the main default route every routePoll and triggers
+// a debounced refresh-trans on any change. It only runs while capturing
+// (proxy_mode=transparent); the stop channel closes on mode change / teardown.
+func (s *Supervisor) watchDefaultRoute(stop <-chan struct{}) {
+	read := s.routeRead
+	if read == nil {
+		read = defaultRouteRead
+	}
+	last := read()
+	ticker := time.NewTicker(routePoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			cur := read()
+			if cur == last {
+				continue
+			}
+			log.Printf("transparent: main default route changed %q -> %q; scheduling refresh", last, cur)
+			last = cur
+			s.scheduleDefaultRouteRefresh()
+		}
+	}
+}
+
+// scheduleDefaultRouteRefresh asks the existing debounce machinery to run
+// refresh-trans. Reuses scheduleFlushLocked (200ms debounce) and the s.refresh
+// mutex so a route flap can't stack concurrent refresh-trans invocations.
+func (s *Supervisor) scheduleDefaultRouteRefresh() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stop == nil {
+		return
+	}
+	s.scheduleFlushLocked()
 }

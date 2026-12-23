@@ -244,6 +244,15 @@ func ListInterfaceDetails() []map[string]any {
 		if up {
 			state = "UP"
 		}
+		// 物理以太网口用载波/operstate 判定：net.FlagUp 只反映管理态（IFF_UP），
+		// 物理断开（NO-CARRIER）时仍为 UP，会导致拔线后 UI 仍显示绿色 UP。
+		if isPhysicalEthernet(n) {
+			up = physicalLinkUp(n)
+			state = "DOWN"
+			if up {
+				state = "UP"
+			}
+		}
 		mac := iface.HardwareAddr.String()
 		if mac == "" {
 			mac = "-"
@@ -296,6 +305,29 @@ func ifaceType(n string) string {
 	default:
 		return "other"
 	}
+}
+
+// isPhysicalEthernet 判定是否为物理以太网口（eth/en 前缀）。这类接口的
+// net.FlagUp 仅反映管理态，物理断开时仍为 UP，需额外读载波判定真实链路状态。
+func isPhysicalEthernet(name string) bool {
+	return strings.HasPrefix(name, "eth") || strings.HasPrefix(name, "en")
+}
+
+// physicalLinkUp 读取 /sys/class/net/<name>/carrier 与 operstate 判定物理链路是否 up。
+// carrier==1 或 operstate ∈ {up, unknown} 视为 up；接口未启用时 carrier 读失败，回退 operstate。
+func physicalLinkUp(name string) bool {
+	if b, err := os.ReadFile("/sys/class/net/" + name + "/carrier"); err == nil {
+		if strings.TrimSpace(string(b)) == "1" {
+			return true
+		}
+	}
+	if b, err := os.ReadFile("/sys/class/net/" + name + "/operstate"); err == nil {
+		switch strings.ToLower(strings.TrimSpace(string(b))) {
+		case "up", "unknown":
+			return true
+		}
+	}
+	return false
 }
 
 // ListRouteDevices returns interface names usable as static route targets (includes gfctun).

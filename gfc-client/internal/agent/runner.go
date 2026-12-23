@@ -415,6 +415,16 @@ func (r *Runner) retryRoutingStart() {
 				return
 			}
 		}
+		// Debounce against concurrent start callers. A single mode switch can
+		// trigger gfc-routing start from the live-apply path, hotplug
+		// 99-gfc-tun, the after-sing-box hook, AND here. If a full apply
+		// already completed very recently, policyRouteInstalled() was already
+		// verified above, so queuing another start only blocks ~30s on the
+		// lock and re-flaps the dataplane. Skip the redundant call.
+		if gfcRoutingAppliedRecently(8 * time.Second) {
+			fmt.Printf("routing retry: gfc-routing applied recently, skipping redundant start\n")
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "sh", script, "start")
@@ -426,6 +436,20 @@ func (r *Runner) retryRoutingStart() {
 		}
 		fmt.Printf("routing retry: gfc-routing start ok\n")
 	}()
+}
+
+// gfcRoutingAppliedRecently reports whether gfc-routing.sh wrote its apply
+// marker (a full start completed) within the given window. Used to debounce
+// retryRoutingStart against the other start callers (live-apply path, hotplug
+// 99-gfc-tun, after-sing-box hook) so one mode switch doesn't queue several
+// concurrent gfc-routing starts that serialize on the lock and flap the
+// dataplane for minutes.
+func gfcRoutingAppliedRecently(window time.Duration) bool {
+	fi, err := os.Stat("/var/run/gfc-routing.applied")
+	if err != nil {
+		return false
+	}
+	return time.Since(fi.ModTime()) < window
 }
 
 // egressTunnelUp 检查出口隧道接口（awg0/gfctun）是否已存在且 UP，
