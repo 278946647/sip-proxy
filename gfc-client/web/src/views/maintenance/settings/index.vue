@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import JsonBlock from '@/components/common/JsonBlock.vue'
 import { maintenanceApi } from '@/api/maintenance'
 import { textValue } from '@/utils/data'
 
 const loading = ref(false)
-const saving = ref(false)
-const message = ref('')
+const networkSaving = ref(false)
+const dnsSaving = ref(false)
+const logSaving = ref(false)
+const networkMessage = ref('')
+const dnsMessage = ref('')
+const logMessage = ref('')
 const error = ref('')
 const settings = ref<Record<string, unknown>>({})
 const form = ref({
@@ -30,6 +34,12 @@ const form = ref({
 const initialMode = ref('gateway')
 const pending = ref<Record<string, unknown> | null>(null)
 let poll: ReturnType<typeof setInterval> | null = null
+
+// dirty：用户有未保存编辑时为 true。5s 轮询只刷新状态展示（pending/透明学习态等），
+// 不覆盖表单，避免“刚取消勾选又被轮询打回”。保存或点“刷新”后清除。
+const dirty = ref(false)
+let suppressWatch = false
+watch(form, () => { if (!suppressWatch) dirty.value = true }, { deep: true, flush: 'sync' })
 
 type TzOption = { zone: string; timezone: string; label: string }
 const timeInfo = ref<Record<string, unknown>>({})
@@ -106,29 +116,35 @@ const interfaces = computed(() => {
   return Array.isArray(raw) ? raw.map(String).filter((n) => !skip.has(n)) : []
 })
 
-async function load() {
+// force=true：丢弃未保存编辑，强制用后端值覆盖表单（“刷新”按钮 / 保存成功后）。
+async function load(force = false) {
   loading.value = true
   error.value = ''
   try {
     const res = await maintenanceApi.settings()
     if (res.ok) {
       settings.value = res.data
-      form.value.proxy_mode = textValue(res.data.proxy_mode, 'gateway')
-      initialMode.value = form.value.proxy_mode
-      form.value.dns_domestic = textValue(res.data.dns_domestic, '')
-      form.value.dns_domestic_secondary = textValue(res.data.dns_domestic_secondary, '')
-      form.value.dns_intl = textValue(res.data.dns_intl, '')
-      form.value.dns_intl_secondary = textValue(res.data.dns_intl_secondary, '')
-      form.value.isp_port = textValue(res.data.isp_port, '')
-      form.value.cpe_port = textValue(res.data.cpe_port, '')
-      form.value.spare_ip = textValue(res.data.spare_ip, '')
-      form.value.spare_prefix = textValue(res.data.spare_prefix, '32') || '32'
-      form.value.spare_gateway = textValue(res.data.spare_gateway, '')
-      form.value.dns_hijack = res.data.dns_hijack !== false
-      const ex = res.data.dns_hijack_exclude
-      form.value.dns_hijack_exclude = Array.isArray(ex) ? ex.join('\n') : textValue(ex, '')
-      form.value.customer_hosts = Array.isArray(res.data.customer_hosts) ? (res.data.customer_hosts as string[]).join('\n') : ''
       pending.value = (res.data.proxy_mode_pending as Record<string, unknown>) || null
+      if (!dirty.value || force) {
+        suppressWatch = true
+        form.value.proxy_mode = textValue(res.data.proxy_mode, 'gateway')
+        initialMode.value = form.value.proxy_mode
+        form.value.dns_domestic = textValue(res.data.dns_domestic, '')
+        form.value.dns_domestic_secondary = textValue(res.data.dns_domestic_secondary, '')
+        form.value.dns_intl = textValue(res.data.dns_intl, '')
+        form.value.dns_intl_secondary = textValue(res.data.dns_intl_secondary, '')
+        form.value.isp_port = textValue(res.data.isp_port, '')
+        form.value.cpe_port = textValue(res.data.cpe_port, '')
+        form.value.spare_ip = textValue(res.data.spare_ip, '')
+        form.value.spare_prefix = textValue(res.data.spare_prefix, '32') || '32'
+        form.value.spare_gateway = textValue(res.data.spare_gateway, '')
+        form.value.dns_hijack = res.data.dns_hijack !== false
+        const ex = res.data.dns_hijack_exclude
+        form.value.dns_hijack_exclude = Array.isArray(ex) ? ex.join('\n') : textValue(ex, '')
+        form.value.customer_hosts = Array.isArray(res.data.customer_hosts) ? (res.data.customer_hosts as string[]).join('\n') : ''
+        suppressWatch = false
+        dirty.value = false
+      }
     }
   } catch (err) {
     error.value = String(err)
@@ -137,20 +153,28 @@ async function load() {
   }
 }
 
-async function save() {
-  saving.value = true
-  message.value = ''
+function describeResult(res: { ok: boolean; data?: Record<string, unknown>; error?: { message?: string } }, opts: { modeChanged: boolean }) {
+  const routingApply = res.data?.routing_apply as { ok?: boolean; message?: string } | undefined
+  if (routingApply && routingApply.ok === false) return routingApply.message ?? '代理模式应用失败'
+  if (res.data?.synced === false) return `本地已保存，但同步控制平面失败：${res.data?.sync_error ?? '未知错误'}`
+  if (res.data?.dns_reload && (res.data.dns_reload as { ok?: boolean }).ok === false) {
+    return (res.data.dns_reload as { message?: string }).message ?? 'DNS 已保存，但重载失败'
+  }
+  if (res.data?.dataplane && (res.data.dataplane as { ok?: boolean }).ok === false) {
+    return (res.data.dataplane as { message?: string }).message ?? '设置已保存，但数据面应用失败'
+  }
+  if (opts.modeChanged) return '设置已提交（模式切换请在超时前确认）'
+  return '设置已保存'
+}
+
+// 保存部署形态与网络配置：仅当 proxy_mode 真正变化时进入确认/回滚流程。
+// 不携带 DNS 字段，避免保存网络时误触发 DNS 重载。
+async function saveNetwork() {
+  networkSaving.value = true
+  networkMessage.value = ''
   const modeChanged = form.value.proxy_mode !== initialMode.value
   try {
-    const body: Record<string, unknown> = {
-      dns_hijack: form.value.dns_hijack,
-      dns_hijack_exclude_text: form.value.dns_hijack_exclude,
-      dns_domestic: form.value.dns_domestic,
-      dns_domestic_secondary: form.value.dns_domestic_secondary,
-      dns_intl: form.value.dns_intl,
-      dns_intl_secondary: form.value.dns_intl_secondary,
-    }
-    // 仅部署形态真正变化时才进入网络确认/回滚流程；DNS 等保存不触发。
+    const body: Record<string, unknown> = {}
     if (modeChanged) {
       body.proxy_mode = form.value.proxy_mode
       body.confirm_timeout_sec = 120
@@ -173,51 +197,66 @@ async function save() {
     }
     const res = await maintenanceApi.updateSettings(body)
     if (!res.ok) {
-      message.value = res.error?.message ?? '保存失败'
+      networkMessage.value = res.error?.message ?? '保存失败'
       return
     }
-    const routingApply = res.data?.routing_apply as { ok?: boolean; message?: string } | undefined
-    if (routingApply && routingApply.ok === false) {
-      message.value = routingApply.message ?? '代理模式应用失败'
-    } else if (res.data?.synced === false) {
-      message.value = `本地已保存，但同步控制平面失败：${res.data?.sync_error ?? '未知错误'}`
-    } else if (res.data?.dns_reload && (res.data.dns_reload as { ok?: boolean }).ok === false) {
-      message.value = (res.data.dns_reload as { message?: string }).message ?? 'DNS 已保存，但重载失败'
-    } else if (res.data?.dataplane && (res.data.dataplane as { ok?: boolean }).ok === false) {
-      message.value = (res.data.dataplane as { message?: string }).message ?? '设置已保存，但数据面应用失败'
-    } else if (modeChanged) {
-      message.value = '设置已提交（模式切换请在超时前确认）'
-    } else {
-      message.value = '设置已保存'
-    }
-    await load()
+    networkMessage.value = describeResult(res, { modeChanged })
+    await load(true)
   } catch (err) {
-    message.value = String(err)
+    networkMessage.value = String(err)
   } finally {
-    saving.value = false
+    networkSaving.value = false
+  }
+}
+
+// 保存 DNS 配置：只携带 DNS 字段，后端对 dns_hijack/exclude 变更单独写 dns-hijack.json
+// 并重载 gfc-routing（三模式共用，关后 unbound 不停），不触碰部署形态与网络。
+async function saveDNS() {
+  dnsSaving.value = true
+  dnsMessage.value = ''
+  try {
+    const body: Record<string, unknown> = {
+      dns_hijack: form.value.dns_hijack,
+      dns_hijack_exclude_text: form.value.dns_hijack_exclude,
+      dns_domestic: form.value.dns_domestic,
+      dns_domestic_secondary: form.value.dns_domestic_secondary,
+      dns_intl: form.value.dns_intl,
+      dns_intl_secondary: form.value.dns_intl_secondary,
+    }
+    const res = await maintenanceApi.updateSettings(body)
+    if (!res.ok) {
+      dnsMessage.value = res.error?.message ?? '保存失败'
+      return
+    }
+    dnsMessage.value = describeResult(res, { modeChanged: false })
+    await load(true)
+  } catch (err) {
+    dnsMessage.value = String(err)
+  } finally {
+    dnsSaving.value = false
   }
 }
 
 async function confirmMode() {
-  message.value = ''
+  networkMessage.value = ''
   try {
     const token = String(pending.value?.token || '')
     const res = await maintenanceApi.confirmProxyMode(token)
-    message.value = res.ok ? '已确认' : (res.error?.message ?? '确认失败')
-    await load()
+    networkMessage.value = res.ok ? '已确认' : (res.error?.message ?? '确认失败')
+    await load(true)
   } catch (err) {
-    message.value = String(err)
+    networkMessage.value = String(err)
   }
 }
 
 async function rollbackMode() {
-  message.value = ''
+  networkMessage.value = ''
   try {
     const res = await maintenanceApi.rollbackProxyMode()
-    message.value = res.ok ? '已回滚' : (res.error?.message ?? '回滚失败')
-    await load()
+    networkMessage.value = res.ok ? '已回滚' : (res.error?.message ?? '回滚失败')
+    await load(true)
   } catch (err) {
-    message.value = String(err)
+    networkMessage.value = String(err)
   }
 }
 
@@ -228,17 +267,18 @@ function swapPorts() {
 }
 
 async function setLogLevel(level: string) {
-  saving.value = true
+  logSaving.value = true
+  logMessage.value = ''
   try {
     const res = await maintenanceApi.updateSingboxLogging(level)
-    message.value = res.ok ? `sing-box 日志级别已切换为 ${level}` : (res.error?.message ?? '切换失败')
+    logMessage.value = res.ok ? `sing-box 日志级别已切换为 ${level}` : (res.error?.message ?? '切换失败')
   } finally {
-    saving.value = false
+    logSaving.value = false
   }
 }
 
 onMounted(() => {
-  load()
+  load(true)
   loadTime()
   poll = setInterval(load, 5000)
 })
@@ -250,10 +290,12 @@ onUnmounted(() => {
 <template>
   <section class="page">
     <header class="page-head">
-      <div><h2>系统设置</h2><p>管理部署形态、DNS、设备时间与 sing-box 日志级别。默认动作请在「策略 → 策略路由」页设置；模式切换仅设备 Web 可写，须确认，超时回滚。</p></div>
-      <button :disabled="loading" @click="load">刷新</button>
+      <div><h2>系统设置</h2><p>部署形态 / 网络、DNS、日志、设备时间分卡片独立保存，互不触发重载。模式切换仅设备 Web 可写，须确认，超时回滚；默认动作请在「策略 → 策略路由」页设置。</p></div>
+      <button :disabled="loading" @click="load(true)">刷新</button>
     </header>
+
     <div class="card">
+      <h3>部署形态与网络</h3>
       <label>部署形态
         <select v-model="form.proxy_mode">
           <option value="gateway">gateway 网关模式</option>
@@ -288,7 +330,22 @@ onUnmounted(() => {
         <label>备用网关<input v-model="form.spare_gateway" placeholder="互联网关，可空" /></label>
         <p class="hint">学习 {{ textValue(settings.transparent_state, 'idle') }}　CE {{ textValue(settings.learned_ce, '-') }}　hitch {{ textValue(settings.hitch_mode, '-') }} {{ textValue(settings.hitch_ip, '-') }}　GFC DNS {{ textValue(settings.dns_vip, '172.31.253.53') }}</p>
       </template>
+      <div v-if="pending" class="pending">
+        已申请切换到 {{ pending.to_mode }}，剩余 {{ pending.seconds_left }} 秒未确认将回滚。
+        <button type="button" @click="confirmMode">确认网络正常</button>
+        <button type="button" @click="rollbackMode">立即回滚</button>
+      </div>
+      <div class="actions">
+        <button :disabled="networkSaving" @click="saveNetwork">{{ networkSaving ? '保存中...' : '保存网络' }}</button>
+        <span v-if="dirty" class="hint">有未保存的修改</span>
+      </div>
+      <p v-if="networkMessage" class="message">{{ networkMessage }}</p>
+    </div>
+
+    <div class="card">
+      <h3>DNS 劫持与解析</h3>
       <label class="row"><input type="checkbox" v-model="form.dns_hijack" /> DNS 劫持（三种模式共用；关后 unbound 不停）</label>
+      <p class="hint">关 = 停止抢客户发往非 GFC DNS 的 53：网关移除 LAN 重定向；透明移除电缆 53 窃取（仍保留 GFC DNS VIP 自愿入口）；旁路停止 WAN 客户侧窃取，但保留管理 LAN 小网关的本地解析。改完点下方“保存 DNS”生效。</p>
       <label>不劫持目的<textarea v-model="form.dns_hijack_exclude" rows="2" placeholder="内网权威 DNS IPv4，每行一个" /></label>
       <div class="action-switch">
         <span class="switch-label">默认动作</span>
@@ -299,20 +356,23 @@ onUnmounted(() => {
       <label>国际 DNS 主<input v-model="form.dns_intl" placeholder="例如 1.1.1.1" /></label>
       <label>国际 DNS 备<input v-model="form.dns_intl_secondary" placeholder="可空，例如 9.9.9.9" /></label>
       <p class="hint">国际解析协议（DoH/明文）与回退开关在「网络 → DNS 服务 → 上游与分流」页配置；两处共用同一份设置。</p>
-      <div v-if="pending" class="pending">
-        已申请切换到 {{ pending.to_mode }}，剩余 {{ pending.seconds_left }} 秒未确认将回滚。
-        <button type="button" @click="confirmMode">确认网络正常</button>
-        <button type="button" @click="rollbackMode">立即回滚</button>
-      </div>
-      <button :disabled="saving" @click="save">{{ saving ? '保存中...' : '保存设置' }}</button>
       <div class="actions">
-        <button :disabled="saving" @click="setLogLevel('error')">日志 error</button>
-        <button :disabled="saving" @click="setLogLevel('info')">日志 info</button>
-        <button :disabled="saving" @click="setLogLevel('debug')">日志 debug</button>
+        <button :disabled="dnsSaving" @click="saveDNS">{{ dnsSaving ? '保存中...' : '保存 DNS' }}</button>
       </div>
-      <p v-if="message" class="message">{{ message }}</p>
-      <p v-if="error" class="error">{{ error }}</p>
+      <p v-if="dnsMessage" class="message">{{ dnsMessage }}</p>
     </div>
+
+    <div class="card">
+      <h3>sing-box 日志</h3>
+      <p class="hint">切换日志级别立即生效，不影响网络与 DNS；历史日志保留原级别输出。</p>
+      <div class="actions">
+        <button :disabled="logSaving" @click="setLogLevel('error')">日志 error</button>
+        <button :disabled="logSaving" @click="setLogLevel('info')">日志 info</button>
+        <button :disabled="logSaving" @click="setLogLevel('debug')">日志 debug</button>
+      </div>
+      <p v-if="logMessage" class="message">{{ logMessage }}</p>
+    </div>
+
     <div class="card">
       <h3>设备时间</h3>
       <p class="hint">
@@ -330,10 +390,12 @@ onUnmounted(() => {
       </div>
       <p v-if="timeMessage" class="message">{{ timeMessage }}</p>
     </div>
+
+    <p v-if="error" class="error">{{ error }}</p>
     <JsonBlock title="设置原始响应 /settings" :data="settings" />
   </section>
 </template>
 
 <style scoped>
-.page{display:grid;gap:14px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:680px}.card h3{margin:0;font-size:14px}label{display:grid;gap:6px;color:var(--muted)}input,select,textarea{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}.row{display:flex;align-items:center;gap:8px}.actions{display:flex;flex-wrap:wrap;gap:8px}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}button.ghost{background:#fff;color:#475569;border:1px solid var(--border)}.message{color:var(--ok)}.error{color:var(--danger)}.hint{color:var(--muted);font-size:12px}.pending{border:1px solid var(--border);border-radius:8px;padding:8px;display:grid;gap:8px}.action-switch{display:flex;align-items:center;gap:10px}.switch-label{color:var(--muted)}.seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}.seg button{background:#fff;color:#475569;border:0;border-radius:0;padding:6px 14px;font-size:13px}.seg button+button{border-left:1px solid var(--border)}.seg button.active{background:#2563eb;color:#fff}
+.page{display:grid;gap:14px}.card{display:grid;gap:10px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;max-width:680px}.card h3{margin:0;font-size:14px}label{display:grid;gap:6px;color:var(--muted)}input,select,textarea{border:1px solid var(--border);border-radius:8px;padding:7px;background:#fff}.row{display:flex;align-items:center;gap:8px}.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}button{border:0;border-radius:8px;padding:8px 12px;color:#fff;background:var(--brand);cursor:pointer}button.ghost{background:#fff;color:#475569;border:1px solid var(--border)}.message{color:var(--ok)}.error{color:var(--danger)}.hint{color:var(--muted);font-size:12px}.pending{border:1px solid var(--border);border-radius:8px;padding:8px;display:grid;gap:8px}.action-switch{display:flex;align-items:center;gap:10px}.switch-label{color:var(--muted)}
 </style>

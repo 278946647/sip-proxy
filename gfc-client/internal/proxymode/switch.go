@@ -285,6 +285,37 @@ func (c *Controller) Apply(req SwitchRequest) (Status, error) {
 	return c.statusLocked(), nil
 }
 
+// ApplyDNS 仅更新设备级 DNS 劫持配置（写 dns-hijack.json），不进入模式切换的
+// pending/确认/回滚流程。用于仅切换劫持开关 / 排除列表 / VIP 而 proxy_mode 不变的场景，
+// 三种模式共用；返回是否发生变更，调用方应在变更后重载数据面（ReloadRoutingPolicy）
+// 使 nft gfc_dns_hijack 表生效（关后 unbound 不停）。
+func (c *Controller) ApplyDNS(req SwitchRequest) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	dns := transparent.LoadDNS(c.cfg)
+	changed := false
+	if req.DNSHijack != nil && dns.Enabled != *req.DNSHijack {
+		dns.Enabled = *req.DNSHijack
+		changed = true
+	}
+	if req.DNSHijackExclude != nil {
+		dns.Exclude = req.DNSHijackExclude
+		changed = true
+	}
+	if v := strings.TrimSpace(req.DNSVIP); v != "" && dns.VIP != v {
+		dns.VIP = v
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := transparent.SaveDNS(c.cfg, dns); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (c *Controller) Confirm(token string) (Status, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

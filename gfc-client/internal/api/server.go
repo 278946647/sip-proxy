@@ -1763,6 +1763,32 @@ func (s *Server) putSettings(c *gin.Context) {
 		result["operate_from_lan"] = st.OperateFromLAN
 	}
 
+	// DNS 劫持开关 / 排除列表 / VIP 是设备级配置，与部署形态解耦：未切换 proxy_mode
+	// 时单独写 dns-hijack.json 并重载 gfc-routing（三模式共用，关后 unbound 不停）。
+	// 切换 proxy_mode 时已由上面的 proxyMode.Apply 统一处理，这里不重复执行。
+	if _, hasMode := body["proxy_mode"]; !hasMode {
+		_, hasHijack := body["dns_hijack"]
+		_, hasExclude := body["dns_hijack_exclude"]
+		_, hasExcludeText := body["dns_hijack_exclude_text"]
+		_, hasVIP := body["dns_vip"]
+		if hasHijack || hasExclude || hasExcludeText || hasVIP {
+			dnsReq, err := switchRequestFromBody(body, s.lanCIDR())
+			if err != nil {
+				s.failLuCI(c, err.Error())
+				return
+			}
+			changed, applyErr := s.proxyMode.ApplyDNS(dnsReq)
+			if applyErr != nil {
+				s.fail(c, 500, applyErr.Error())
+				return
+			}
+			if changed {
+				ok, msg := s.engine.ReloadRoutingPolicy()
+				result["dataplane"] = map[string]any{"ok": ok, "message": msg}
+			}
+		}
+	}
+
 	if mode, ok := body["live_mode"].(string); ok && strings.TrimSpace(mode) != "" {
 		mode = strings.ToLower(strings.TrimSpace(mode))
 		switch mode {
