@@ -69,6 +69,20 @@ Hijack (`gfc_dns_hijack`) is the **enforcement** path so recursive queries reach
 | Transparent hitch source | `outgoing-interface: 172.31.253.1` (dummy bind; **not** a listen/forward-zone change) |
 | Forbidden | `access-control: 0.0.0.0/0 allow`; treating RFC1918 dest :53 as auto-bypass of hijack |
 
+### 2.2 AAAA filter invariant (IPv6 resolution must be filtered by default)
+
+The proxy dataplane (nft `gfc` table / sing-box TPROXY) is **IPv4-only**. Returning AAAA records makes clients prefer native WAN IPv6, bypass the proxy, and get blackholed — symptom: `awg0` up, `ping 10.66.0.1` works, but clients cannot open international sites.
+
+| Item | Rule |
+|------|------|
+| Default | `filter_aaaa=1` (dnsmasq) **always on**, regardless of whether WAN has an IPv6 default route or global address |
+| Renderer | `gfc-routing.sh apply_aaaa_policy()` must **not** turn filtering off when WAN obtains IPv6 |
+| Relax condition | Only relax when `GFC_IPV6_PROXY=1` (future IPv6 egress support lands) **AND** WAN IPv6 upstream is actually up |
+| Regression check | On box: `nslookup -type=AAAA google.com 127.0.0.1` returns empty; `uci -q get dhcp.@dnsmasq[0].filter_aaaa` is `1` |
+| Forbidden | Turning AAAA filtering off based on WAN IPv6 presence alone; assuming unbound `do-ip6: no` alone protects clients (dnsmasq is the LAN-facing resolver) |
+
+> Pitfall origin (2026-12, commit `5043e67`): `apply_aaaa_policy()` turned `filter_aaaa` OFF whenever the WAN had an IPv6 default route or global address. Verified on box: simulating `filter_aaaa=0` then restarting gfc-routing forces it back to `1` and AAAA queries return empty. See `docs/manual/05-节点刷码故障排查.md` §3.4 for field troubleshooting.
+
 ---
 
 ## 3. Mandatory paths and service
