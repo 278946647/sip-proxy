@@ -7,6 +7,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Switch,
@@ -21,7 +22,7 @@ import { TrafficStatsPanel } from "../components/TrafficStatsPanel";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { formatApiTime, nowDisplay } from "../utils/datetime";
-import { apiDelete, apiGet, apiPatch, apiPost } from "../api/client";
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import { confirmLineEnableChange } from "../utils/lineEnableConfirm";
 import { confirmDeleteLine } from "../utils/dangerousConfirm";
 import { mapLineDetail, mapSwitchHistory, type FlowStat, type LineDetail, type SwitchHistoryRow } from "../types";
@@ -75,6 +76,7 @@ export function LineDetailPage() {
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [verifyNote, setVerifyNote] = useState("");
+  const [wstunnelSaving, setWstunnelSaving] = useState(false);
   const perms = permissionsFromUser(getUser());
 
   const load = async () => {
@@ -130,6 +132,35 @@ export function LineDetailPage() {
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [id, line?.lineType]);
+
+  // ADR-0007: 手动开关 AWG 线路的 WSS(wstunnel) 传输回退。
+  const toggleWstunnel = async (next: boolean) => {
+    if (!id || !line) return;
+    try {
+      setWstunnelSaving(true);
+      await apiPut(`/admin/lines/${id}/wstunnel`, {
+        enabled: next,
+        confirm_impact: true,
+        expected_wstunnel_enabled: line.wstunnelEnabled,
+      });
+      message.success(
+        next
+          ? "已开启 WSS 传输，盒子将在下次心跳重拉配置并切换（隧道短暂中断）"
+          : "已关闭 WSS 传输，盒子将恢复直连 UDP（隧道短暂中断）",
+      );
+      void load().catch((e) => message.error(String(e)));
+    } catch (e) {
+      const msg = String(e);
+      if (msg.includes("409") || msg.includes("已变化")) {
+        message.warning("WSS 状态已变化，已刷新页面，请重新确认");
+        void load().catch(() => undefined);
+      } else {
+        message.error(msg);
+      }
+    } finally {
+      setWstunnelSaving(false);
+    }
+  };
 
   const toggleEnabled = (checked: boolean) => {
     if (!id || !line) return;
@@ -465,6 +496,38 @@ export function LineDetailPage() {
             </Space>
           </Descriptions.Item>
         </Descriptions>
+
+        {line.transport === "awg" ? (
+          <div style={{ marginTop: 16 }}>
+            <Space size={12} align="center" wrap>
+              <Popconfirm
+                title={line.wstunnelEnabled ? "关闭 WSS 传输？" : "开启 WSS 传输？"}
+                description={
+                  line.wstunnelEnabled
+                    ? "关闭后盒子将恢复 AWG 直连 UDP（51820），隧道会短暂中断后重连。"
+                    : "开启后盒子的 AWG 将通过 wstunnel 经 WSS/TCP 443 连接节点，隧道会短暂中断后重连。仅在 UDP 被封锁/丢包严重时使用。"
+                }
+                okText="确认"
+                cancelText="取消"
+                okButtonProps={{ danger: line.wstunnelEnabled }}
+                onConfirm={() => void toggleWstunnel(!line.wstunnelEnabled)}
+                disabled={!canWrite(getUser()) || line.lineType !== "client" || wstunnelSaving}
+              >
+                <Switch
+                  checked={line.wstunnelEnabled}
+                  loading={wstunnelSaving}
+                  disabled={!canWrite(getUser()) || line.lineType !== "client"}
+                />
+              </Popconfirm>
+              <Typography.Text strong>WSS 传输（wstunnel 包装 AWG）</Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {line.wstunnelEnabled
+                  ? "已启用：AWG 外层走 WSS / TCP 443"
+                  : "已关闭：AWG 直连 UDP / 51820"}
+              </Typography.Text>
+            </Space>
+          </div>
+        ) : null}
 
         <Typography.Title level={5} style={{ marginTop: 16 }}>
           验证与历史

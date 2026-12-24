@@ -341,6 +341,18 @@ def _build_awg_client_block(line: Line, node: Node, awg_peer: Any) -> dict[str, 
         "checksum": str(awg_cfg.get("checksum") or ""),
         "mtu": int(awg_cfg.get("mtu") or 1280),
         "persistentKeepalive": 25,
+        # ADR-0007: WSS(wstunnel) 传输回退参数。enabled=false 时盒子保持 raw UDP，
+        # 忽略本块；旧盒子不识别未知字段 → 安全降级为 raw UDP。localPort 由盒子本地
+        # 分配并持久化（不依赖平台），平台恒下发 null。
+        "wstunnel": {
+            "enabled": bool(getattr(line, "wstunnel_enabled", False)),
+            "nodeHost": endpoint_host,
+            "nodePort": 443,
+            "pathPrefix": (getattr(line, "wstunnel_path_prefix", None) or ""),
+            "sni": (getattr(line, "wstunnel_sni", None) or "www.cloudflare.com"),
+            "upstreamPort": int(awg_cfg.get("listenPort") or 51820),
+            "localPort": None,
+        },
     }
 
 

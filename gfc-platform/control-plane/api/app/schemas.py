@@ -242,6 +242,8 @@ class LineListItem(BaseModel):
     transport: str = "reality"
     awg_inner_ip: str | None = None
     awg_params_version: int | None = None
+    # ADR-0007: AWG 线路 WSS(wstunnel) 传输回退开关；仅 transport=awg 时有意义。
+    wstunnel_enabled: bool = False
     health_status: str = "unknown"
     transport_updated_by: str | None = None
     transport_updated_at: dt.datetime | None = None
@@ -301,6 +303,15 @@ class ReapplyAwgIn(BaseModel):
     reason_text: str = Field(min_length=1, max_length=2000)
     confirm_impact: bool
     expected_from_transport: str = Field(pattern="^(reality|awg)$")
+
+
+class WstunnelToggleIn(BaseModel):
+    """ADR-0007: 手动开关 AWG 线路的 WSS(wstunnel) 传输回退。"""
+
+    enabled: bool
+    confirm_impact: bool
+    # 乐观并发校验：若提供，需与当前 DB 值一致，否则 409。
+    expected_wstunnel_enabled: bool | None = None
 
 
 class LineHealthOut(BaseModel):

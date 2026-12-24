@@ -233,6 +233,26 @@ def build_node_payload(
     awg_enabled = bool(awg.get("enabled", True) and awg_peer_rows)
     bypass_cidrs = _collect_bypass_cidrs_for_node(node, lines, socks_by_id)
 
+    # ADR-0007: 为节点 wstunnel server 渲染 restrict.yaml：把该节点上所有已生成
+    # path_prefix 的 AWG 线路映射到节点 AWG 监听端口（v1 均为 51820）。包含已生成
+    # prefix 但当前未启用 WSS 的线路（条目留存，禁用时零额外开销），避免开关抖动
+    # 引发节点配置频繁重渲染。
+    awg_listen_port = int(awg.get("listenPort") or 51820)
+    wstunnel_restrictions: list[dict[str, Any]] = []
+    for ln in lines:
+        if (getattr(ln, "transport", None) or "reality") != "awg":
+            continue
+        prefix = (getattr(ln, "wstunnel_path_prefix", None) or "").strip()
+        if not prefix:
+            continue
+        wstunnel_restrictions.append(
+            {
+                "name": f"line-{ln.id}",
+                "pathPrefix": prefix,
+                "awgPort": awg_listen_port,
+            }
+        )
+
     connect_mode = node.connect_mode or "ethernet"
     vpn: dict[str, Any] | None = None
     if connect_mode == "openvpn" and node.vpn_config_json:
@@ -289,6 +309,13 @@ def build_node_payload(
             "checksum": str(awg.get("checksum") or ""),
             "poolCidr": str(awg.get("poolCidr") or ""),
             "peers": awg_peer_rows,
+        },
+        # ADR-0007: node-agent 据此写 /etc/wstunnel/restrict.yaml 并确保 wstunnel-server
+        # 常驻 :443。enabled=false（无任何 AWG 线生成 prefix）时 node-agent 不拉起服务。
+        "wstunnel": {
+            "enabled": bool(wstunnel_restrictions),
+            "listenPort": 443,
+            "restrictions": wstunnel_restrictions,
         },
         "bootstrapToken": get_primary_bootstrap_token(),
         "staticRoutes": static_routes,

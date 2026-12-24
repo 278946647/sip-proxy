@@ -299,6 +299,15 @@
 - 防回环：盒子同步不反向下发；平台在途 switch_egress 指令期间盒子上报不覆盖
 - vless 监控：盒子 `metrics.egress` 补 `tun_up`/`singbox_ok`，平台 reality 分支对齐读取（缺失降级 unknown 不告警），awg 分支不动；不改表结构（复用 `operator_id=system`）
 
+## ADR-0007（AWG 线路 WSS/wstunnel 传输回退，2026-12-24，草稿待确认）
+- 详见 `gfc-client/docs/ADR-0007-awg-wstunnel-transport-fallback.md`
+- 动机：部分网络 UDP 被封堵，AWG(UDP 51820) 不通但 TCP 443 通；L91 规定分流出口仅 AWG，Reality 不能做 split egress，L21/L29/L31 禁止 sing-box 做分流/切换，需在不改 transport=awg、不碰 sing-box/nft/路由的前提下让 AWG 走 TCP 443
+- 方案：用 wstunnel 把 AWG 的 UDP 报文原样封装进 WSS(TLS+TCP 443)——盒子 awg peer endpoint 改指本地 wstunnel client(127.0.0.1)，节点常驻 wstunnel server :443，`--restrict-config` yaml 按 path-prefix 鉴权并路由到节点 AWG 端口；path-prefix 为每线路密钥；`transport` 仍为 awg，L91 不被突破
+- PoC 已通过真实链路实测：全新握手走 WSS 成功、双向 ping 0% 丢包、出口 IP=节点侧、吞吐 raw UDP 15.2M vs WSS 17.1M（WAN 瓶颈，无可见劣化）、MTU 1280 无 PMTU 黑洞、单节点端口可按 prefix 复用服务多条线（journal 明文 matched restriction）
+- 满足/不冲突的约束：L16 不动内核 kmod、L21/L29/L31 不改 sing-box、L85 进程数受出口上限约束、L88/L89 不新增 iface/mark/table、L92 v1 保持 MTU 1280 不放宽；回应 L312：wstunnel 是纯透传不做 FEC/重传，与已否决的 UDPSpeeder 本质不同
+- v1 仅手动开关（默认关=raw UDP，零行为变更），不做自动探测/自动切换（符合 L15）；获批前不得实现（L17）
+- 待确认：实现范围、prefix 生成时机、节点 AWG 端口共用 vs 独立、DB schema、证书策略、高速 WAN 性能补测
+
 ## Lessons Learned
 - 若尝试在单 awgm-box 实例中同时集成内核 TUN 与 TPROXY 入站，会存在接口名动态、环路风险、性能较差的问题，优先采用内核 AmneziaWG 加独立 sing-box 的组合方案
 - AWG 场景下 auth_user 不可用，peer 公钥无法直接暴露给路由层，仅可通过统计层接口获取 peer 信息用于计量与排障
