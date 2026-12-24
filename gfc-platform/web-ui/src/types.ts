@@ -48,6 +48,8 @@ export type LineListItem = {
   transport: "reality" | "awg";
   awgInnerIp: string | null;
   awgParamsVersion: number | null;
+  // ADR-0007: WSS(wstunnel) 传输回退开关；仅 transport=awg 时有意义。
+  wstunnelEnabled: boolean;
   healthStatus: string;
   deviceEgressActual: string | null;
   transportUpdatedBy: string | null;
@@ -455,6 +457,7 @@ export function mapLineItem(raw: Record<string, unknown>): LineListItem {
     transport: raw.transport === "awg" ? "awg" : "reality",
     awgInnerIp: (raw.awg_inner_ip as string | null) ?? null,
     awgParamsVersion: (raw.awg_params_version as number | null) ?? null,
+    wstunnelEnabled: Boolean(raw.wstunnel_enabled),
     healthStatus: (raw.health_status as string) || "unknown",
     deviceEgressActual: (raw.device_egress_actual as string | null) ?? null,
     transportUpdatedBy: (raw.transport_updated_by as string | null) ?? null,

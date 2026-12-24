@@ -127,6 +127,7 @@ from .schemas import (
     LineListItem,
     LineUpdateIn,
     ReapplyAwgIn,
+    WstunnelToggleIn,
     NodeTrafficBillingIn,
     NodeTrafficOverviewOut,
     NodeHealthSampleOut,
@@ -492,6 +493,7 @@ def _line_to_list_item(line: Line) -> LineListItem:
         transport=getattr(line, "transport", None) or "reality",
         awg_inner_ip=getattr(line, "awg_inner_ip", None),
         awg_params_version=getattr(line, "awg_params_version", None),
+        wstunnel_enabled=bool(getattr(line, "wstunnel_enabled", False)),
         health_status=_line_health_status(line, line.node if line.node else None),
         transport_updated_by=getattr(line, "transport_updated_by", None),
         transport_updated_at=getattr(line, "transport_updated_at", None),
@@ -1333,6 +1335,87 @@ async def switch_transport(
         before_state=before,
         after_state=after,
     )
+
+
+async def _invalidate_line_configs(session: AsyncSession, line: Line) -> None:
+    """置空该线路绑定盒子 + 所属节点的 current_config_version，触发两端重拉配置。
+
+    盒子重拉 bundle 后 apply awg endpoint 改写 / 启停 wstunnel client；
+    节点重拉配置后 node-agent 重渲染 restrict.yaml（wstunnel server 热重载）。
+    """
+    device = (
+        await session.execute(
+            select(ClientDevice).where(ClientDevice.line_id == line.id)
+        )
+    ).scalar_one_or_none()
+    if device is not None:
+        device.current_config_version = None
+        session.add(device)
+    node = await session.get(Node, line.node_id)
+    if node is not None:
+        node.current_config_version = None
+        session.add(node)
+
+
+@router.put(
+    "/lines/{line_id}/wstunnel",
+    dependencies=[Depends(require_action("write_critical"))],
+)
+async def toggle_wstunnel(
+    line_id: int,
+    body: WstunnelToggleIn,
+    session: AsyncSession = Depends(get_session),
+    operator: PlatformUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """ADR-0007: 手动开关 AWG 线路的 WSS(wstunnel) 传输回退。
+
+    仅 transport=awg 允许操作（reality 线路 400）。首次启用时生成不可变
+    path_prefix，写库后同时：① 置空盒子绑定设备的 current_config_version 触发
+    重拉 bundle（盒子起/停 wstunnel client 并改写 awg peer endpoint）；
+    ② 置空节点 current_config_version 触发 node-agent 重渲染 restrict.yaml。
+    关闭 WSS 不删除 prefix（留存以便快速重开，节点条目零开销）。
+    """
+    line = await session.get(Line, line_id)
+    if not line:
+        raise HTTPException(404, "line not found")
+    if not body.confirm_impact:
+        raise HTTPException(400, "confirm_impact 必须为 true")
+    transport = (getattr(line, "transport", None) or "reality").strip().lower()
+    if transport != "awg":
+        raise HTTPException(
+            400, "仅 AWG 线路支持 WSS 传输回退（reality 线路本身走 TCP，无需 WSS 包装）"
+        )
+    current = bool(getattr(line, "wstunnel_enabled", False))
+    if (
+        body.expected_wstunnel_enabled is not None
+        and body.expected_wstunnel_enabled != current
+    ):
+        raise HTTPException(
+            409, f"wstunnel 开关状态已变化: current={current}"
+        )
+    if body.enabled == current:
+        return {"ok": True, "wstunnel_enabled": current, "changed": False}
+
+    if body.enabled:
+        prefix = (getattr(line, "wstunnel_path_prefix", None) or "").strip()
+        if not prefix:
+            prefix = f"line-{line.id}-{secrets.token_hex(16)}"
+            line.wstunnel_path_prefix = prefix
+        sni = (getattr(line, "wstunnel_sni", None) or "").strip()
+        if not sni:
+            line.wstunnel_sni = "www.cloudflare.com"
+    line.wstunnel_enabled = body.enabled
+    session.add(line)
+    await _log_op(
+        session,
+        operator.username,
+        "toggle_wstunnel",
+        line.tid,
+        f"{'enable' if body.enabled else 'disable'} WSS transport (transport=awg)",
+    )
+    await _invalidate_line_configs(session, line)
+    await session.commit()
+    return {"ok": True, "wstunnel_enabled": body.enabled, "changed": True}
 
 
 @router.post(

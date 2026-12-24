@@ -76,6 +76,9 @@ def _migrate_sync(sync_conn: Connection) -> None:
         ),
         "dns_updated_at": "ALTER TABLE lines ADD COLUMN dns_updated_at DATETIME",
         "dns_updated_by": "ALTER TABLE lines ADD COLUMN dns_updated_by VARCHAR(32)",
+        "wstunnel_enabled": "ALTER TABLE lines ADD COLUMN wstunnel_enabled BOOLEAN DEFAULT 0",
+        "wstunnel_path_prefix": "ALTER TABLE lines ADD COLUMN wstunnel_path_prefix VARCHAR(96)",
+        "wstunnel_sni": "ALTER TABLE lines ADD COLUMN wstunnel_sni VARCHAR(128)",
     }
     node_traffic_cols = {
         "traffic_monitor_iface": "ALTER TABLE nodes ADD COLUMN traffic_monitor_iface VARCHAR(64)",

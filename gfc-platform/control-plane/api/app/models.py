@@ -155,6 +155,11 @@ class Line(Base):
         DateTime(timezone=True), nullable=True
     )
     transport_updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ADR-0007: AWG 线路 WSS(wstunnel) 传输回退。仅 transport=awg 时可启用；
+    # path_prefix 生成后不可变，既是节点 443 的鉴权密钥，也是 restrict.yaml 的路由判别符。
+    wstunnel_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    wstunnel_path_prefix: Mapped[str | None] = mapped_column(String(96), nullable=True)
+    wstunnel_sni: Mapped[str | None] = mapped_column(String(128), nullable=True)
     min_firmware_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # 线路级国际 DNS（权威写入点在平台；盒子本地修改经 /clients/me/runtime 回写）。
     # mode: doh = HTTPS/443；plain = 明文 53（当地 DNS 常只支持明文）。

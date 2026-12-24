@@ -142,6 +142,39 @@ else
   echo "    WARN sing-box install failed (404 or network). Install manually; gfc-sing-box stays disabled until binary exists."
 fi
 
+echo "==> Install wstunnel (ADR-0007 WSS transport for AWG, pinned ${WSTUNNEL_VERSION:-11.1.0})"
+WSTUNNEL_VERSION="${WSTUNNEL_VERSION:-11.1.0}"
+case "$ARCH" in
+  x86_64) WT_ARCH=amd64 ;;
+  aarch64) WT_ARCH=arm64 ;;
+  armv7l|armv7) WT_ARCH=armv7 ;;
+  armv6l) WT_ARCH=armv6 ;;
+  i386|i686) WT_ARCH=386 ;;
+  *) WT_ARCH="" ;;
+esac
+mkdir -p /etc/wstunnel
+# Seed an empty restrict.yaml so the service can start (rejects all tunnels) before
+# node-agent renders the real per-line restrictions.
+printf 'restrictions:\n' > /etc/wstunnel/restrict.yaml
+install_wstunnel() {
+  local tmp url
+  [[ -n "$WT_ARCH" ]] || return 1
+  tmp=$(mktemp -d)
+  url="https://github.com/erebe/wstunnel/releases/download/v${WSTUNNEL_VERSION}/wstunnel_${WSTUNNEL_VERSION}_linux_${WT_ARCH}.tar.gz"
+  echo "    Download: $url"
+  curl -fsSL "$url" -o "$tmp/wst.tgz" || { rm -rf "$tmp"; return 1; }
+  tar -xzf "$tmp/wst.tgz" -C "$tmp"
+  install -m 755 "$tmp/wstunnel" /usr/local/bin/wstunnel 2>/dev/null || \
+    install -m 755 "$(find "$tmp" -name wstunnel -type f | head -1)" /usr/local/bin/wstunnel
+  rm -rf "$tmp"
+  /usr/local/bin/wstunnel --version >/dev/null 2>&1
+}
+if install_wstunnel; then
+  echo "    OK wstunnel $(/usr/local/bin/wstunnel --version 2>/dev/null | head -1 || true) -> $(command -v wstunnel)"
+else
+  echo "    WARN wstunnel install failed (network/unsupported arch). Install manually at /usr/local/bin/wstunnel; WSS transport stays disabled until binary exists."
+fi
+
 cat >/etc/gfc-node/gfc.env <<EOF
 SERVER_URL=${SERVER_URL}
 SERVER_URL_FALLBACK=${SERVER_URL_FALLBACK:-}
@@ -194,6 +227,29 @@ Restart=on-failure
 RestartSec=3
 StandardOutput=append:/var/log/gfc-node/sing-box.log
 StandardError=append:/var/log/gfc-node/sing-box.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# ADR-0007: wstunnel server listens wss://0.0.0.0:443, authorizes tunnels via
+# restrict.yaml (hot-reloaded). node-agent owns start/stop — not enabled here so
+# nodes with zero WSS lines run no 443 listener.
+cat >/etc/systemd/system/wstunnel-server.service <<'EOF'
+[Unit]
+Description=GFC wstunnel server (WSS transport for AWG, ADR-0007)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStart=/usr/local/bin/wstunnel server --restrict-config /etc/wstunnel/restrict.yaml --websocket-ping-frequency 25s --log-lvl INFO wss://0.0.0.0:443
+Restart=on-failure
+RestartSec=3
+StandardOutput=append:/var/log/gfc-node/wstunnel-server.log
+StandardError=append:/var/log/gfc-node/wstunnel-server.log
 
 [Install]
 WantedBy=multi-user.target

@@ -40,6 +40,34 @@ build_go ./cmd/gfc-api "$ROOT/bin/gfc-api"
 build_go ./cmd/gfc-agent "$ROOT/bin/gfc-agent"
 build_go ./cmd/gfc-bootstrap "$ROOT/bin/gfc-bootstrap"
 
+# ADR-0007: bundle the wstunnel binary for the target arch (cached in $ROOT/bin).
+WSTUNNEL_VERSION="${WSTUNNEL_VERSION:-11.1.0}"
+download_wstunnel() {
+  local wtarch url tmp
+  case "${GOARCH}${GOARM:+v${GOARM}}" in
+    amd64) wtarch=amd64 ;;
+    arm64) wtarch=arm64 ;;
+    armv7) wtarch=armv7 ;;
+    armv6) wtarch=armv6 ;;
+    386)   wtarch=386 ;;
+    *) echo "WARN: wstunnel: unsupported arch ${GOARCH}; skipping" >&2; return 1 ;;
+  esac
+  if [ -x "$ROOT/bin/wstunnel" ] \
+    && "$ROOT/bin/wstunnel" --version 2>/dev/null | grep -q "$WSTUNNEL_VERSION"; then
+    return 0
+  fi
+  url="https://github.com/erebe/wstunnel/releases/download/v${WSTUNNEL_VERSION}/wstunnel_${WSTUNNEL_VERSION}_linux_${wtarch}.tar.gz"
+  echo "==> download wstunnel $WSTUNNEL_VERSION ($wtarch)"
+  tmp="$(mktemp -d)"
+  if curl -fsSL "$url" -o "$tmp/wst.tgz" 2>/dev/null && tar -xzf "$tmp/wst.tgz" -C "$tmp" 2>/dev/null; then
+    install -m 755 "$(find "$tmp" -name wstunnel -type f | head -1)" "$ROOT/bin/wstunnel"
+  else
+    echo "WARN: wstunnel download failed; WSS transport unavailable until $ROOT/bin/wstunnel is provided" >&2
+  fi
+  rm -rf "$tmp"
+}
+if [ "${SKIP_WSTUNNEL:-0}" != "1" ]; then download_wstunnel || true; fi
+
 # 归一化 staging 里所有文本文件的行尾为 LF。
 # 在 Windows 主机上 git autocrlf=true 会把工作区脚本转成 CRLF，原样打进 tarball 后，
 # 设备上 procd 执行 init 脚本里的 `. /etc/rc.common` 会变成找 `/etc/rc.common\r` 而失败，
@@ -63,6 +91,9 @@ mkdir -p "$STAGE/bin" "$STAGE/gfc-client/app"
 install -m 755 "$ROOT/bin/gfc-api" "$STAGE/bin/gfc-api"
 install -m 755 "$ROOT/bin/gfc-agent" "$STAGE/bin/gfc-agent"
 install -m 755 "$ROOT/bin/gfc-bootstrap" "$STAGE/bin/gfc-bootstrap"
+if [ -x "$ROOT/bin/wstunnel" ]; then
+  install -m 755 "$ROOT/bin/wstunnel" "$STAGE/bin/wstunnel"
+fi
 cp -a "$ROOT/deploy" "$STAGE/gfc-client/app/"
 cp -a "$ROOT/share" "$STAGE/gfc-client/app/"
 # Admin console (Vue SPA). build-web.sh 自带源码哈希判断：源码没变时直接跳过，
@@ -126,6 +157,7 @@ step "copy binaries to /tmp"
 cp bin/gfc-api /tmp/gfc-api
 cp bin/gfc-agent /tmp/gfc-agent
 cp bin/gfc-bootstrap /tmp/gfc-bootstrap
+[ -f bin/wstunnel ] && cp bin/wstunnel /tmp/wstunnel || true
 verify_bin_arch /tmp/gfc-api
 
 step "atomic replace /gfc-client/app (old kept as *.bak)"
@@ -166,7 +198,9 @@ else
 	mv /tmp/gfc-api /usr/bin/gfc-api
 	mv /tmp/gfc-agent /usr/bin/gfc-agent
 	mv /tmp/gfc-bootstrap /usr/bin/gfc-bootstrap
+	[ -f /tmp/wstunnel ] && mv /tmp/wstunnel /usr/bin/wstunnel || true
 	chmod +x /usr/bin/gfc-api /usr/bin/gfc-agent /usr/bin/gfc-bootstrap
+	[ -f /usr/bin/wstunnel ] && chmod +x /usr/bin/wstunnel || true
 	/gfc-client/app/deploy/immortalwrt/install-runtime.sh
 	/gfc-client/app/deploy/immortalwrt/install-luci-app.sh
 fi

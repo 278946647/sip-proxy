@@ -114,6 +114,21 @@ load_awg_endpoint() {
 	json_path "$BUNDLE" awg.endpoint
 }
 
+# ADR-0007: WSS transport wraps AWG — the outer packet becomes TCP <node>:443.
+# It must be excluded from tunnel capture exactly like the raw UDP endpoint,
+# otherwise the WSS control connection loops back into the tunnel.
+load_wstunnel_enabled() {
+	case "$(json_path "$BUNDLE" awg.wstunnel.enabled | tr 'A-Z' 'a-z')" in
+		true|1|yes) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+load_wstunnel_node_port() {
+	local p
+	p="$(json_path "$BUNDLE" awg.wstunnel.nodePort)"
+	case "$p" in ''|*[!0-9]*) echo 443 ;; *) echo "$p" ;; esac
+}
+
 # 分流出口（awg1..N 等自定义/平台隧道）的接口列表。
 # 隧道由 gfc-api 写入 UCI（原生隧道 + ADR-0004 平台下发的 pline-*），
 # 这里按 UCI 枚举接口，避免再解析 tunnels.json。系统 awg0 由上面的
@@ -152,19 +167,31 @@ load_tunnel_nat_rules() {
 }
 
 awg_output_exclude_rule() {
-	local ep
+	local ep nh np
 	[ "$(load_transport)" = "awg" ] || return 0
 	ep="$(load_awg_endpoint)"
 	[ -n "$ep" ] || return 0
 	echo "    ip daddr ${ep%%:*} udp dport ${ep##*:} meta mark set 0x00000000 ct mark set 0x00000000 return"
+	if load_wstunnel_enabled; then
+		nh="$(json_path "$BUNDLE" awg.wstunnel.nodeHost)"
+		[ -n "$nh" ] || nh="${ep%%:*}"
+		np="$(load_wstunnel_node_port)"
+		echo "    ip daddr ${nh} tcp dport ${np} meta mark set 0x00000000 ct mark set 0x00000000 return"
+	fi
 }
 
 awg_output_exclude_byst() {
-	local ep
+	local ep nh np
 	[ "$(load_transport)" = "awg" ] || return 0
 	ep="$(load_awg_endpoint)"
 	[ -n "$ep" ] || return 0
 	echo "    ip daddr ${ep%%:*} udp dport ${ep##*:} return"
+	if load_wstunnel_enabled; then
+		nh="$(json_path "$BUNDLE" awg.wstunnel.nodeHost)"
+		[ -n "$nh" ] || nh="${ep%%:*}"
+		np="$(load_wstunnel_node_port)"
+		echo "    ip daddr ${nh} tcp dport ${np} return"
+	fi
 }
 
 active_egress_iface() {

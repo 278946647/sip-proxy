@@ -155,7 +155,7 @@ GFC_SINGBOX_UID=${GFC_SINGBOX_UID}
 EOF
 chmod 600 "$GFC_ETC/gfc.env"
 
-for svc in gfc-api gfc-agent gfc-unbound gfc-sing-box gfc-routing; do
+for svc in gfc-api gfc-agent gfc-unbound gfc-sing-box gfc-routing gfc-wstunnel; do
 	cp "$INIT_SRC/$svc" "/etc/init.d/$svc"
 	chmod +x "/etc/init.d/$svc"
 done

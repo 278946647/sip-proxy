@@ -156,6 +156,7 @@ if [ "${GFC_SAFE_INSTALL:-0}" = "1" ]; then
 	stop_service gfc-mosdns
 	stop_service gfc-sing-box
 	stop_service gfc-routing
+	stop_service gfc-wstunnel
 	pkill gfc-bootstrap 2>/dev/null || true
 	sleep 1
 else
@@ -166,6 +167,7 @@ else
 	stop_service gfc-mosdns
 	stop_service gfc-sing-box
 	stop_service gfc-routing
+	stop_service gfc-wstunnel
 
 	pkill gfc-api 2>/dev/null || true
 	pkill gfc-agent 2>/dev/null || true
@@ -181,7 +183,7 @@ command -v gfc_migrate_layout >/dev/null 2>&1 && gfc_migrate_layout 2>/dev/null 
 command -v gfc_migrate_volatile_lib >/dev/null 2>&1 && gfc_migrate_volatile_lib 2>/dev/null || true
 
 step "install binaries"
-for bin in gfc-api gfc-agent gfc-bootstrap; do
+for bin in gfc-api gfc-agent gfc-bootstrap wstunnel; do
 	if [ -f "/tmp/$bin" ]; then
 		mv "/tmp/$bin" "/usr/bin/$bin"
 		chmod +x "/usr/bin/$bin"
@@ -259,7 +261,7 @@ ensure_singbox_caps
 
 step "install procd init scripts"
 if [ -d "$INIT_SRC" ]; then
-	for svc in gfc-api gfc-agent gfc-unbound gfc-sing-box gfc-routing; do
+	for svc in gfc-api gfc-agent gfc-unbound gfc-sing-box gfc-routing gfc-wstunnel; do
 		cp "$INIT_SRC/$svc" "/etc/init.d/$svc"
 		chmod +x "/etc/init.d/$svc"
 	done

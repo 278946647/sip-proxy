@@ -8,6 +8,7 @@ from typing import Any
 
 from .awg import apply_awg
 from .env_sync import sync_bootstrap_token
+from .wstunnel import apply_wstunnel
 from .nft_render import render_forward_nft
 from .routes import (
     apply_egress_snat,
@@ -91,6 +92,11 @@ def apply_payload(payload: dict[str, Any], config_dir: Path) -> tuple[bool, str]
                 str(awg_cfg.get("iface") or "awg0"),
             )
         )
+
+    # ADR-0007: render /etc/wstunnel/restrict.yaml + reconcile wstunnel-server.
+    # Best-effort: failure here never breaks reality/AWG (always ok=True).
+    _ok_wt, msg_wt = apply_wstunnel(payload.get("wstunnel"))
+    messages.append(f"wstunnel: {msg_wt}")
 
     static_routes = payload.get("staticRoutes") or []
     ok_r, msg_r = apply_static_routes(static_routes)

@@ -23,6 +23,7 @@ APPLIED_SETCONF="${GFC_ETC}/awg0.applied.setconf"
 TUN_IFACE="${GFC_TUN_INTERFACE:-gfctun}"
 TABLE="${GFC_POLICY_TABLE:-2022}"
 AWG_MSS="${GFC_AWG_MSS:-1240}"
+WST_INIT="/etc/init.d/gfc-wstunnel"
 
 json_path() {
 	local f="$1" p="$2" key
@@ -122,6 +123,7 @@ TRANSPORT="$(json_path "$BUNDLE" transport | tr 'A-Z' 'a-z')"
 
 if [ "$ACTION" = "down" ]; then
 	destroy_iface
+	[ -x "$WST_INIT" ] && "$WST_INIT" stop >/dev/null 2>&1 || true
 	rm -f "$APPLIED" "$APPLIED_SETCONF"
 	if ip link show "$TUN_IFACE" >/dev/null 2>&1; then
 		set_active_route "$TUN_IFACE"
@@ -132,6 +134,7 @@ fi
 
 if [ "$TRANSPORT" != "awg" ]; then
 	# Keep awg0 up for fast manual switch; only the default route moves.
+	[ -x "$WST_INIT" ] && "$WST_INIT" stop >/dev/null 2>&1 || true
 	set_inner_route "$AWG_IFACE"
 	if ip link show "$TUN_IFACE" >/dev/null 2>&1; then
 		set_active_route "$TUN_IFACE"
@@ -178,6 +181,112 @@ if ! is_uint "$MTU" || [ "$MTU" -gt 1280 ]; then
 	MTU=1280
 fi
 is_uint "$KEEPALIVE" || KEEPALIVE=25
+
+# ---- ADR-0007: WSS(wstunnel) transport fallback for the AWG line ----
+# When awg.wstunnel.enabled is true, start a local wstunnel client
+# (127.0.0.1:<local_port> -> wss://<node>:443) and point the awg peer
+# endpoint at 127.0.0.1:<local_port>. On any failure we keep the raw
+# endpoint (rollback to raw UDP) so the tunnel stays up.
+WST_ENABLED_RAW="$(json_path "$BUNDLE" awg.wstunnel.enabled | tr 'A-Z' 'a-z')"
+WST_NODE_HOST="$(json_path "$BUNDLE" awg.wstunnel.nodeHost)"
+WST_NODE_PORT="$(json_path "$BUNDLE" awg.wstunnel.nodePort)"
+WST_PREFIX="$(json_path "$BUNDLE" awg.wstunnel.pathPrefix)"
+WST_SNI="$(json_path "$BUNDLE" awg.wstunnel.sni)"
+WST_UPSTREAM="$(json_path "$BUNDLE" awg.wstunnel.upstreamPort)"
+is_uint "$WST_NODE_PORT" || WST_NODE_PORT=443
+is_uint "$WST_UPSTREAM" || WST_UPSTREAM=51820
+[ -n "$WST_SNI" ] || WST_SNI="www.cloudflare.com"
+# node host fallback: raw awg endpoint host (always present for awg lines)
+[ -n "$WST_NODE_HOST" ] || WST_NODE_HOST="${ENDPOINT%%:*}"
+WST_ENV="$GFC_ETC/wstunnel-client.env"
+WST_PORT_FILE="$GFC_ETC/wstunnel.local_port"
+WST_BIN="/usr/bin/wstunnel"
+
+wst_port_free() {
+	local p="$1"
+	command -v netstat >/dev/null 2>&1 || return 0
+	if netstat -ln 2>/dev/null | grep -Eq "[:.]${p}[[:space:]]"; then return 1; fi
+	return 0
+}
+wst_allocate_port() {
+	local p base i
+	if [ -f "$WST_PORT_FILE" ]; then
+		p="$(cat "$WST_PORT_FILE" 2>/dev/null | tr -d ' \r\n')"
+		if is_uint "$p" && [ "$p" -gt 0 ] && [ "$p" -lt 65536 ] && wst_port_free "$p"; then
+			printf '%s' "$p"
+			return 0
+		fi
+	fi
+	base=51821
+	i=0
+	while [ "$i" -lt 100 ]; do
+		p=$((base + i))
+		if wst_port_free "$p"; then
+			printf '%s' "$p" > "$WST_PORT_FILE" 2>/dev/null || true
+			printf '%s' "$p"
+			return 0
+		fi
+		i=$((i + 1))
+	done
+	return 1
+}
+wst_write_env() {
+	local enabled="$1" port="$2"
+	mkdir -p "$GFC_ETC" 2>/dev/null || return 1
+	{
+		echo "WST_ENABLED=$enabled"
+		echo "WST_LOCAL_PORT=$port"
+		echo "WST_NODE_HOST=$WST_NODE_HOST"
+		echo "WST_NODE_PORT=$WST_NODE_PORT"
+		echo "WST_PREFIX=$WST_PREFIX"
+		echo "WST_SNI=$WST_SNI"
+		echo "WST_UPSTREAM=$WST_UPSTREAM"
+	} > "$WST_ENV" 2>/dev/null || return 1
+	chmod 600 "$WST_ENV" 2>/dev/null || true
+	return 0
+}
+
+case "$WST_ENABLED_RAW" in
+	true|1|yes) WST_ON=1 ;;
+	*) WST_ON=0 ;;
+esac
+
+if [ "$WST_ON" = "1" ]; then
+	if [ ! -x "$WST_BIN" ]; then
+		echo "WARN: awg: wstunnel enabled but $WST_BIN missing; keeping raw endpoint $ENDPOINT" >&2
+		WST_ON=0
+	elif [ ! -x "$WST_INIT" ]; then
+		echo "WARN: awg: wstunnel enabled but $WST_INIT missing; keeping raw endpoint $ENDPOINT" >&2
+		WST_ON=0
+	else
+		LOCAL_PORT="$(wst_allocate_port || true)"
+		if [ -z "$LOCAL_PORT" ]; then
+			echo "WARN: awg: wstunnel local port allocation failed; keeping raw endpoint $ENDPOINT" >&2
+			WST_ON=0
+		elif ! wst_write_env 1 "$LOCAL_PORT"; then
+			echo "WARN: awg: cannot write wstunnel env; keeping raw endpoint $ENDPOINT" >&2
+			WST_ON=0
+		elif "$WST_INIT" restart >/dev/null 2>&1; then
+			sleep 1
+			if "$WST_INIT" running 2>/dev/null; then
+				ENDPOINT="127.0.0.1:${LOCAL_PORT}"
+				echo "awg: WSS via wstunnel: endpoint 127.0.0.1:${LOCAL_PORT} -> wss://${WST_NODE_HOST}:${WST_NODE_PORT} prefix=${WST_PREFIX}"
+			else
+				echo "WARN: awg: wstunnel client failed to stay up; keeping raw endpoint $ENDPOINT" >&2
+				"$WST_INIT" stop >/dev/null 2>&1 || true
+				WST_ON=0
+			fi
+		else
+			echo "WARN: awg: wstunnel restart failed; keeping raw endpoint $ENDPOINT" >&2
+			"$WST_INIT" stop >/dev/null 2>&1 || true
+			WST_ON=0
+		fi
+	fi
+fi
+if [ "$WST_ON" != "1" ]; then
+	[ -x "$WST_INIT" ] && "$WST_INIT" stop >/dev/null 2>&1 || true
+	wst_write_env 0 "" 2>/dev/null || true
+fi
 
 mkdir -p "$GFC_ETC"
 chmod 700 "$GFC_ETC" 2>/dev/null || true
