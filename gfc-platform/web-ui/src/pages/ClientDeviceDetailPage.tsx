@@ -18,6 +18,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from "antd";
@@ -862,40 +863,32 @@ export function ClientDeviceDetailPage() {
             title="出口与分流（多线路）"
             extra={
               writable ? (
-                <Button
-                  size="small"
-                  type="primary"
-                  onClick={openEgressModal}
-                  disabled={!device.lineId || egressCandidates.length === 0}
+                <Tooltip
                   title={
                     !device.lineId
                       ? "请先绑定主出口线路"
                       : egressCandidates.length === 0
-                        ? "没有满足条件的 AWG 线路（需启用、未被占用）"
-                        : undefined
+                        ? "暂无可绑定的分流出口线路：需 AWG、启用且未被占用。请到「代理线路」将目标线路切为 AWG 并完成参数下发后重试。"
+                        : ""
                   }
                 >
-                  绑定分流出口
-                </Button>
+                  <span style={{ display: "inline-block" }}>
+                    <Button
+                      size="small"
+                      type="primary"
+                      onClick={openEgressModal}
+                      disabled={!device.lineId || egressCandidates.length === 0}
+                    >
+                      绑定分流出口
+                    </Button>
+                  </span>
+                </Tooltip>
               ) : null
             }
           >
             <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
               主出口为设备当前绑定线路；分流出口由平台下发、盒子自动建隧道，状态来自心跳。orphan 需到盒子删除策略后强制清理。
             </Typography.Paragraph>
-            {writable && egressCandidates.length === 0 ? (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginBottom: 12 }}
-                message="暂无可绑定的分流出口线路"
-                description={
-                  <span>
-                    需 AWG、启用且未被占用的线路。请到「代理线路」将目标线路切为 AWG 并完成参数下发后重试。
-                  </span>
-                }
-              />
-            ) : null}
             <Table<DeviceEgressRow>
               size="small"
               rowKey={(r) => `${r.role}-${r.lineId}`}

@@ -51,6 +51,8 @@ const showPolicyForm = ref(false)
 const policyMode = ref<'new' | 'edit'>('new')
 const policySelId = ref<string>('')
 const policyForm = ref<PRPolicy>(blankPolicy())
+// 编辑时的原策略快照，用于判断匹配条件/动作是否变更（变更后需重新确认 danger）。
+const originalPolicy = ref<PRPolicy | null>(null)
 function blankPolicy(): PRPolicy {
   return {
     id: '',
@@ -72,6 +74,34 @@ function blankPolicy(): PRPolicy {
 const srcGroupOptions = computed(() => groups.value.filter((g) => g.kind === 'src_cidr'))
 const dstGroupOptions = computed(() => groups.value.filter((g) => g.kind === 'dst_cidr' || g.kind === 'geoip'))
 const domGroupOptions = computed(() => groups.value.filter((g) => g.kind === 'domain'))
+// 实时复刻后端 actionOverridesSystem/srcOnly 判定，让 danger 提示与 danger_ack 在新建时即可见。
+const formDangerTexts = computed<string[]>(() => {
+  const f = policyForm.value
+  const hasSrc = !!f.match_src_group_id
+  const hasDestMatch = !!(f.match_dst_group_id || f.match_domain_group_id || f.match_app_id)
+  const srcOnly = hasSrc && !hasDestMatch
+  const overrides = hasDestMatch && (f.action === 'proxy' || f.action === 'direct' || f.action === 'tunnel')
+  if (srcOnly) {
+    let label = '直连'
+    if (f.action === 'proxy') label = '进代理'
+    else if (f.action === 'tunnel') label = '走指定隧道'
+    return [`该源访问任意目的将强制 ${label}，可能影响该主机全部上网路径。`]
+  }
+  if (overrides) {
+    return ['此规则将覆盖系统默认分流（例如国内走代理或国际走直连）。']
+  }
+  return []
+})
+function sameMatchAndAction(a: PRPolicy, b: PRPolicy): boolean {
+  return (
+    a.match_src_group_id === b.match_src_group_id &&
+    a.match_dst_group_id === b.match_dst_group_id &&
+    a.match_domain_group_id === b.match_domain_group_id &&
+    a.match_app_id === b.match_app_id &&
+    a.action === b.action &&
+    a.tunnel_id === b.tunnel_id
+  )
+}
 function groupName(id: string): string {
   const g = groups.value.find((x) => x.id === id)
   return g ? g.name : '-'
@@ -96,6 +126,11 @@ function groupOptionLabel(g: PRGroup): string {
 function tunnelName(id?: string): string {
   if (!id) return ''
   return tunnels.value.find((t) => t.id === id)?.name ?? id
+}
+function tunnelSourceLabel(source?: string): string {
+  if (source === 'platform') return '平台分流出口'
+  if (source === 'system') return '系统'
+  return '自定义'
 }
 function actionLabel(action?: string, tunnelId?: string): string {
   if (action === 'direct') return '直连'
@@ -219,6 +254,7 @@ function startNewPolicy() {
   policyForm.value = blankPolicy()
   policyForm.value.rank = (policies.value.reduce((m, p) => Math.max(m, p.rank), 0) || 0) + 10
   policySelId.value = ''
+  originalPolicy.value = null
   showPolicyForm.value = true
 }
 function startEditPolicy(id: string) {
@@ -226,6 +262,7 @@ function startEditPolicy(id: string) {
   if (!p) return
   policyMode.value = 'edit'
   policyForm.value = JSON.parse(JSON.stringify(p)) as PRPolicy
+  originalPolicy.value = JSON.parse(JSON.stringify(p)) as PRPolicy
   policySelId.value = id
   showPolicyForm.value = true
 }
@@ -268,8 +305,14 @@ async function submitPolicy() {
     error.value = '请选择「指定隧道」要使用的线路'
     return
   }
-  const dt = policyForm.value.danger_texts ?? []
-  if (dt.length > 0 && !policyForm.value.danger_ack) {
+  const dt = formDangerTexts.value
+  // 编辑模式下，若匹配条件/动作未变更且原策略已 ack，沿用后端豁免（无需重新勾选）。
+  const editUnchangedAck =
+    policyMode.value === 'edit' &&
+    originalPolicy.value !== null &&
+    originalPolicy.value.danger_ack === true &&
+    sameMatchAndAction(originalPolicy.value, policyForm.value)
+  if (dt.length > 0 && !policyForm.value.danger_ack && !editUnchangedAck) {
     error.value = '该策略存在风险提示，请勾选「我已知晓风险」后再保存'
     return
   }
@@ -540,20 +583,17 @@ onMounted(loadAll)
             <option value="tunnel">指定隧道（自定义线路 / 出站）</option>
           </select>
         </label>
-        <label v-if="policyForm.action === 'tunnel'">选择隧道
-          <select v-model="policyForm.tunnel_id" :disabled="saving">
+        <label>选择隧道
+          <select v-if="policyForm.action === 'tunnel'" v-model="policyForm.tunnel_id" :disabled="saving">
             <option value="">请选择</option>
             <option v-for="t in tunnels" :key="t.id" :value="t.id">
-              {{ t.name }}（{{ t.if_name }}，{{ t.enabled ? '启用' : '停用' }}）
+              {{ t.name }}（{{ t.if_name }}，{{ tunnelSourceLabel(t.source) }}，{{ t.enabled ? '启用' : '停用' }}）
             </option>
           </select>
-          <span v-if="!tunnels.length" class="mini-hint">还没有自定义隧道，请先到「线路 / 出站」创建。</span>
+          <span v-else class="mini-hint">仅「指定隧道」动作时可选</span>
+          <span v-if="policyForm.action === 'tunnel' && !tunnels.length" class="mini-hint">还没有可用隧道：请先到「线路 / 出站」创建自定义隧道，或等待平台下发分流出口同步到本设备后刷新。</span>
         </label>
         <label class="check"><input v-model="policyForm.enabled" type="checkbox" :disabled="saving" /> 启用</label>
-        <label class="check">
-          <input v-model="policyForm.overrides_system" type="checkbox" :disabled="saving" />
-          可覆盖系统默认规则（用于反向模式：直连时此条走代理）
-        </label>
         <label>源地址组（可选）
           <select v-model="policyForm.match_src_group_id" :disabled="saving">
             <option value="">any（不限制源）</option>
@@ -580,9 +620,9 @@ onMounted(loadAll)
           <span v-if="!apps.length" class="mini-hint">还没有应用，请先到「对象管理 → 应用」新建。</span>
         </label>
         <label class="full">备注<input v-model="policyForm.notes" placeholder="可选" :disabled="saving" /></label>
-        <div v-if="policyForm.danger_texts && policyForm.danger_texts.length" class="full danger-box">
+        <div v-if="formDangerTexts.length" class="full danger-box">
           <div class="danger-title">风险提示</div>
-          <ul><li v-for="(t, i) in policyForm.danger_texts" :key="i">{{ t }}</li></ul>
+          <ul><li v-for="(t, i) in formDangerTexts" :key="i">{{ t }}</li></ul>
           <label class="check"><input v-model="policyForm.danger_ack" type="checkbox" :disabled="saving" /> 我已知晓上述风险，确认保存</label>
         </div>
       </div>
@@ -783,10 +823,14 @@ button.link.up, button.link.down { color: #475569; }
 tr.row-imp td { background: #fffdf7; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 .form h3 { margin: 0; padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-size: 14px; background: #f8fafc; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; padding: 14px; }
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; padding: 14px; align-items: start; }
+@media (max-width: 1100px) { .form .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .grid .full { grid-column: 1 / -1; }
 label { display: grid; gap: 5px; color: #334155; font-size: 13px; }
 label.check { display: flex; align-items: center; gap: 8px; }
+/* 表单里复选框没有上方标题行，下移一个标题行高度，与相邻列的输入/下拉框垂直对齐 */
+.form .grid label.check { padding-top: 23px; }
+.form .grid label.check.full { padding-top: 0; }
 input, select, textarea { border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 9px; font-size: 13px; background: #fff; }
 textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .req { color: #dc2626; }
