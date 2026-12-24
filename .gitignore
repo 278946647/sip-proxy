@@ -45,6 +45,8 @@
 gfc-client/bin/
 gfc-client/dist-deploy/
 gfc-client/web/dist.tar.gz
+# Local release artifact staging (firmware images / OTA bundles) — built on 185, not tracked
+releases/
 
 # OS / IDE
 .DS_Store
