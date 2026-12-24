@@ -458,6 +458,19 @@ maybe_coalesce_start() {
 		if [ "$(load_proxy_mode)" != "transparent" ]; then
 			assert_primary_default_route || true
 		fi
+		# ADR-0007: 合并窗口跳过了 start_rules（含 gfc-awg.sh apply），但 WSS 开关的
+		# 生效完全依赖 gfc-awg.sh apply——它负责起/停 wstunnel client 并把 awg peer
+		# endpoint 改写为 127.0.0.1:<local_port>（或回滚 raw）。若此处不 reconcile，
+		# 用户在传输切换后 10s 内开 WSS 会被整段跳过；更糟的是 agent 已把该版本标记
+		# 为 applied 并 ack，后续 tick 版本匹配不再重 apply，WSS 永久卡死（表现：
+		# bundle 里 wstunnel.enabled=true，但 awg endpoint 仍是 raw、无 wstunnel 进程）。
+		# gfc-awg.sh apply 幂等：awg/WSS 参数未变时仅做配置文件比对后 no-op（不 flap），
+		# 状态变化时才重建接口。因此在合并路径补一次是安全的，顺序与 start_rules 一致
+		# （先 awg apply 拉起/改写 endpoint，再补 table 2022 策略路由）。
+		if [ -x "$GFC_ROOT/deploy/immortalwrt/gfc-awg.sh" ]; then
+			sh "$GFC_ROOT/deploy/immortalwrt/gfc-awg.sh" apply || \
+				echo "WARN: coalesce-path awg reconcile failed; keeping $TUN_IFACE path" >&2
+		fi
 		# TUN 已起时补装 table 2022 策略路由：hotplug 99-gfc-tun / retry 触发的
 		# start 常落在合并窗口，跳过会导致切换模式后 table 2022 默认缺失、下联不通。
 		ensure_policy_routes
