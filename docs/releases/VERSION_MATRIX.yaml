@@ -4,12 +4,16 @@
 # 已发布行之 components / floors 钉扎禁止改写；纠错发新 Patch。
 
 policy.upgrade: same_major_only
-product.current: 2.3.0
+product.current: 2.3.1
 product.major: 2
 product.ota_baseline: 2.2.0
 
 releases:
-  - 2.3.0 (current, tag v2.3.0)
+  - 2.3.1 (current, tag v2.3.1)
+      gfc_client: 2.3.1-r1
+      node_agent: 0.4.2
+      notes: Patch — 在 2.3.0 基础上修复 AWG 参数兼容与数据面收敛：AwgParams.H1–H4 改用 flexInt 同时接受控制平台 JSON 数字与盒子 web UI 字符串/空输入（修复对端反序列化失败与 web 空串报错）；盒子从隧道内层 IP 发出的流量从该隧道出（programRules 装 ip rule from <inner_ip> lookup <table>，pref 高于 endpoint 直连低于 main，修复转发节点 ping 不通盒子 awg1 内层 IP）；WSS 在 coalesce 路径 reconcile，快速切换收敛不残留半开；管理台策略路由 danger_ack 实时提示与详情页告警 tooltip 化。gfc_client 钉 2.3.1-r1（固件全量重编，含 r3 全部修复）。同 Major 内 2.2.x / 2.3.0 可直升到 2.3.1，一次性包含 2.3.0 全部能力。
+  - 2.3.0 (supported, tag v2.3.0)
       gfc_client: 2.3.0-r2
       node_agent: 0.4.2
       notes: Minor — 盒子自助换绑（ADR-0006）：清除激活后平台不撤销管控（token 保留、registered=true），盒子可发起「换码通知」释放当前线路并二次刷码绑定新线路；控制平台新增 /clients/me/release-for-rebind，盒子新增 /api/v1/activation/notify-rebind 与 registered 字段；管理台客户端详情「绑定分流出口」加 AWG-only 琥珀色强提醒（创建线路默认仍 Reality/VLESS，需先切 AWG 并下发参数），开弹窗刷新线路列表。同 Major 内 2.2.x 可直升到 2.3.0，含 2.2.8 全部修复。本版以全量固件形式发布，叠加 ADR-0007 WSS/wstunnel 传输回退（AWG 线路经 WSS/TCP 443 封装，默认关=raw UDP，手动开关），gfc_client 钉 2.3.0-r2，镜像含 wstunnel 二进制与 gfc-wstunnel 服务。

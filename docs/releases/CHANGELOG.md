@@ -29,6 +29,39 @@ Patch | Minor | Major | Dataplane-Arch
 
 ---
 
+## [2.3.1] - 2026-12-24
+
+### 级别
+Patch
+
+### 组件钉扎
+- control_plane_api: 0.1.0
+- node_agent: 0.4.2
+- gfc_client: 2.3.1-r1
+
+### 变更
+- AWG 参数兼容：`AwgParams.H1–H4` 改用 `flexInt`（`gfc-client/internal/tunnels/types.go`），同时接受控制平台下发的 JSON 数字（`{"h1":1}`）与盒子 web UI 的字符串/空输入；空串/`null`→0，marshal 输出字符串以保持持久化状态与 web 编辑流兼容。修复「平台下发数字对端反序列化失败 / web 空串报错导致隧道起不来」。`uci.go` 写 `awg_h1–h4` 时仅在值非 0 时落盘。
+- 隧道内层源路由：盒子自身从某条隧道内层 IP 发出的流量必须从该隧道出——`programRules` 为每条隧道装 `ip rule add from <inner_ip> lookup <table> pref <t.Pref+1000>`（pref 高于 endpoint 直连规则 90、低于 main 32766，保证外层建链包仍走 main、内层回程包走对应隧道），`RemoveRules` 同步删除。修复「转发节点 ping 不通盒子 awg1 内层 IP（如 10.66.0.17）」。
+- WSS 收敛：`gfc-routing` coalesce 合并窗口跳过 `gfc-awg.sh apply` 时，coalesce-skip 路径补调幂等 apply，使 WSS 传输快速切换收敛、不残留半开状态（awg endpoint 与 wstunnel 进程同步）。
+- UI：管理台策略路由 `danger_ack` 改实时提示，控制平台客户端详情页告警改 tooltip 不遮挡主体。
+- 版本：产品版本升至 2.3.1（Patch），gfc_client 2.3.1-r1，固件全量重编含 r3 全部修复；`gfc-client/VERSION` 与 `config.Version` 默认值同步 2.3.1。
+
+### 升级
+- 同 Major 直升：是（2.2.x / 2.3.0 → 2.3.1）
+- 跨 Major 路径：1.x 须经桥接 v1.1.9（见 `docs/releases/notes/v2.0.0.md`）
+- OTA 基线：2.2.0
+- 部署顺序：控制面 api+web → 客户端（转发节点无需变更）
+
+### 验收探针
+- `/gfc-client/app/VERSION == 2.3.1`
+- `AwgParams.H1–H4` 用 flexInt：控制平台下发 JSON 数字 `{"h1":1}` 与盒子 web UI 字符串/空输入均兼容，空串/null→0
+- 盒子从某条隧道内层 IP 发出的流量从该隧道出：`ip rule` 含 `from <inner_ip> lookup <table>`，转发节点 ping 盒子 awg1 内层 IP 通
+- AWG 线路 WSS 快速切换收敛：coalesce 路径 reconcile WSS，rapid toggle 不残留半开
+- 管理台策略路由 danger_ack 实时提示，控制平台详情页告警改 tooltip
+- `git rev-parse v2.3.1`
+
+---
+
 ## [2.3.0] - 2026-12-24
 
 ### 级别

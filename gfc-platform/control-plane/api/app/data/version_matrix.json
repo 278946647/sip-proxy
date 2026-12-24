@@ -8,21 +8,59 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.3.0",
+    "current": "2.3.1",
     "major": 2,
     "ota_baseline": "2.2.0",
-    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x / 2.3.x 可同 Major 直升到 2.3.0（含 2.2.x 全部修复）；当前业务正式启用基线为 2.3.0。注：2.2.8 起镜像含 ip-bridge 包（透明静态 FDB），该包仅全量固件镜像提供，Runtime OTA 不覆盖。"
+    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x / 2.3.x 可同 Major 直升到 2.3.1（含 2.2.x 与 2.3.0 全部修复）；当前业务正式启用基线为 2.3.1。注：2.2.8 起镜像含 ip-bridge 包（透明静态 FDB），该包仅全量固件镜像提供，Runtime OTA 不覆盖。"
   },
   "releases": [
     {
-      "version": "2.3.0",
+      "version": "2.3.1",
       "status": "current",
+      "git_tag": "v2.3.1",
+      "released": "2026-12-24",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.3.1-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.3.1",
+        "AwgParams.H1–H4 用 flexInt：控制平台下发 JSON 数字 {\"h1\":1} 与盒子 web UI 字符串/空输入均兼容，空串/null→0，marshal 输出字符串",
+        "盒子从某条隧道内层 IP 发出的流量从该隧道出：ip rule 含 from <inner_ip> lookup <table>（pref 高于 endpoint 直连、低于 main），转发节点 ping 盒子 awg1 内层 IP 通",
+        "AWG 线路 WSS 快速切换收敛：coalesce 路径 reconcile WSS，rapid toggle 不残留半开状态，awg0 与 wstunnel 同步",
+        "管理台策略路由 danger_ack 实时提示，控制平台详情页告警改 tooltip 不遮挡",
+        "git rev-parse v2.3.1"
+      ],
+      "notes": "Patch：在 2.3.0 基础上修复 AWG 参数兼容与数据面收敛——AwgParams.H1–H4 改用 flexInt 同时接受控制平台 JSON 数字与盒子 web UI 字符串/空输入（修复对端路径反序列化失败与 web 空串报错）；盒子从隧道内层 IP 发出的流量必须从该隧道出（programRules 装 ip rule from <inner_ip> lookup <table>，pref 高于 endpoint 直连 90、低于 main 32766，修复转发节点 ping 不通盒子 awg1 内层 IP）；WSS 在 gfc-routing coalesce 路径 reconcile，快速切换收敛不残留半开；管理台策略路由 danger_ack 实时提示与控制平台详情页告警 tooltip 化。gfc_client 钉 2.3.1-r1（固件全量重编，含 r3 全部修复）。同 Major 内 2.2.x / 2.3.0 可直升到 2.3.1，一次性包含 2.3.0 全部能力。"
+    },
+    {
+      "version": "2.3.0",
+      "status": "supported",
       "git_tag": "v2.3.0",
       "released": "2026-12-24",
       "components": {
         "control_plane_api": "0.1.0",
         "node_agent": "0.4.2",
-        "gfc_client": "2.3.0-r3",
+        "gfc_client": "2.3.0-r2",
         "client_proto": 1,
         "node_proto": 1
       },
@@ -52,7 +90,7 @@
         "固件镜像内含 wstunnel 二进制与 gfc-wstunnel 服务，/gfc-client/app/VERSION == 2.3.0",
         "git rev-parse v2.3.0"
       ],
-      "notes": "Minor：盒子自助换绑（ADR-0006）——清除激活后平台不撤销管控（token 保留、registered=true），盒子可发起「换码通知」释放当前线路并二次刷码绑定新线路；控制平台新增 /clients/me/release-for-rebind 端点，盒子新增 /api/v1/activation/notify-rebind 与 registered 状态字段；管理台客户端详情「绑定分流出口」增加 AWG-only 琥珀色强提醒（创建线路默认仍为 Reality / VLESS，需先切 AWG 并完成参数下发才能作为分流出口），打开弹窗时刷新线路列表。同 Major 内 2.2.x 可直升到 2.3.0，一次性包含 2.2.8 全部修复。本版以全量固件形式发布，叠加 ADR-0007 WSS/wstunnel 传输回退（AWG 线路可经 WSS/TCP 443 封装，默认关=raw UDP，线路详情页手动开关），gfc_client 钉 2.3.0-r3，镜像含 wstunnel 二进制与 gfc-wstunnel 服务；同 Major 内 2.2.x 可直升到 2.3.0。r3 叠加修复：① WSS 传输开启后隧道未拉起——gfc-routing coalesce 合并窗口跳过 gfc-awg.sh apply 导致 WSS 永久卡死（endpoint 仍 raw、无 wstunnel 进程），coalesce-skip 路径补调幂等 gfc-awg.sh apply 收敛（commit 002572c）；② AWG H1–H4 参数用 flexInt 兼容控制平台 JSON 数字与盒子 web 字符串/空输入，避免反序列化失败隧道起不来；③ 隧道内层 IP 源路由：盒子自身从隧道内层 IP 发出的流量走对应隧道（ip rule from <inner> lookup <table>），修复转发节点 ping 不通盒子内层 IP。r3 为同产品版本 2.3.0 下的 gfc_client 包修订号递增（PKG_RELEASE 2→3），非新 git tag，盒子上报版本仍为 2.3.0。"
+      "notes": "Minor：盒子自助换绑（ADR-0006）——清除激活后平台不撤销管控（token 保留、registered=true），盒子可发起「换码通知」释放当前线路并二次刷码绑定新线路；控制平台新增 /clients/me/release-for-rebind 端点，盒子新增 /api/v1/activation/notify-rebind 与 registered 状态字段；管理台客户端详情「绑定分流出口」增加 AWG-only 琥珀色强提醒（创建线路默认仍为 Reality / VLESS，需先切 AWG 并完成参数下发才能作为分流出口），打开弹窗时刷新线路列表。同 Major 内 2.2.x 可直升到 2.3.0，一次性包含 2.2.8 全部修复。本版以全量固件形式发布，叠加 ADR-0007 WSS/wstunnel 传输回退（AWG 线路可经 WSS/TCP 443 封装，默认关=raw UDP，线路详情页手动开关），gfc_client 钉 2.3.0-r2，镜像含 wstunnel 二进制与 gfc-wstunnel 服务；同 Major 内 2.2.x 可直升到 2.3.0。"
     },
     {
       "version": "2.2.8",
