@@ -258,6 +258,9 @@ export function ClientDeviceDetailPage() {
     setEgressLineId(undefined);
     setEgressLabel("");
     setEgressModalOpen(true);
+    // 打开弹窗时刷新一次线路列表：用户刚在「代理线路」把某条线切到 AWG 并下发参数后，
+    // 回到本页直接开弹窗就能看到，不必手动整页刷新（页面 15s 轮询不包含 loadLines）。
+    void loadLines().catch(() => undefined);
   };
 
   const bindEgress = async () => {
@@ -878,9 +881,21 @@ export function ClientDeviceDetailPage() {
             }
           >
             <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-              主出口为设备当前绑定线路；分流出口由平台下发、盒子自动建立隧道，隧道状态来自盒子心跳。
-              orphan 表示平台已解绑但盒子本地策略仍引用该隧道，需到盒子删除相关策略后执行强制清理。
+              主出口为设备当前绑定线路；分流出口由平台下发、盒子自动建隧道，状态来自心跳。orphan 需到盒子删除策略后强制清理。
             </Typography.Paragraph>
+            {writable && egressCandidates.length === 0 ? (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="暂无可绑定的分流出口线路"
+                description={
+                  <span>
+                    需 AWG、启用且未被占用的线路。请到「代理线路」将目标线路切为 AWG 并完成参数下发后重试。
+                  </span>
+                }
+              />
+            ) : null}
             <Table<DeviceEgressRow>
               size="small"
               rowKey={(r) => `${r.role}-${r.lineId}`}
@@ -1513,10 +1528,18 @@ export function ClientDeviceDetailPage() {
         confirmLoading={savingEgress}
         okButtonProps={{ disabled: !egressLineId }}
       >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={
+            <span>
+              仅支持 <strong>AWG</strong> 线路，Reality / VLESS 暂不可用。下拉为空时，请到「代理线路」将目标线路切为 AWG 并完成参数下发。
+            </span>
+          }
+        />
         <Typography.Paragraph type="secondary">
-          绑定后平台立即下发配置，盒子自动建立 awgN 隧道，并按策略路由将命中流量分流到该出口。
-          仅列出未被占用的 AWG 线路（含主出口最多 5 个）。多条线路可共用同一转发节点，
-          分别走各自的 SOCKS 出口（如同一马来西亚节点下的越南、泰国线路）。
+          绑定后盒子自动建隧道并按策略路由分流；仅列出未被占用的 AWG 线路（含主出口最多 5 个）。
         </Typography.Paragraph>
         <Space direction="vertical" style={{ width: "100%" }}>
           <Select

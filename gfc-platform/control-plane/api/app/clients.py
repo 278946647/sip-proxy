@@ -24,6 +24,7 @@ from .client_config import (
 from .client_health import check_device_resource_alerts
 from .line_code import decode_line_code as _decode_line_code
 from .db import get_session
+from .oplog import get_request_ip
 from .artifacts import artifacts_root, _artifact_to_out
 from .models import (
     AwgPeer,
@@ -34,6 +35,7 @@ from .models import (
     DeviceEgress,
     FlowStat,
     Line,
+    OperationLog,
     RuntimeArtifact,
     TransportSwitchLog,
 )
@@ -312,6 +314,67 @@ async def activate_client(
         line_id=device.line_id or line.id,
         tid=line.tid,
     )
+
+
+@router.post("/me/release-for-rebind")
+async def client_release_for_rebind(
+    authorization: str | None = Header(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """盒子自助申请释放当前线路绑定，以便二次刷码换绑（同平台 / 跨平台）。
+
+    鉴权：盒子 client token（_auth_client）。
+
+    安全：已被管理员吊销（``binding_revoked_at`` 置位）的设备拒绝自助释放（403），
+    管理员吊销权威不削弱；仅“正常托管态”设备可申请一次换绑窗口。
+
+    幂等：已处于 ``line_id=None 且 binding_revoked_at=None`` 时返回 ``released=false``。
+    释放后设备进入“可重绑态”，下一次 ``/clients/activate`` 会绑定到新线路
+    （命中 activate 的 ``existing.line_id is None`` 分支）。
+
+    与 ping 重新认领协作：盒子清除激活后被 ping 重新签发 token，凭该 token 调用本接口
+    通知平台释放原线路；刷入新码后即可完成换绑。
+    """
+    device = await _auth_client(session, authorization)
+
+    # 管理员吊销的设备不得自助取消吊销——吊销是平台权威动作。
+    if device.binding_revoked_at is not None:
+        raise HTTPException(
+            403,
+            "device binding revoked by admin; cannot self-release, "
+            "ask an admin to reassign a line",
+        )
+
+    prev_line_id = device.line_id
+    already_ready = device.line_id is None
+    if not already_ready:
+        device.line_id = None
+    device.binding_revoked_at = None
+    device.code_cleared_at = None
+    session.add(
+        OperationLog(
+            username=("box:" + (device.name or device.device_key))[:64],
+            action="release_for_rebind",
+            target=f"client_device:{device.id}",
+            detail=f"previous_line_id={prev_line_id}",
+            source_ip=get_request_ip(),
+            result="success",
+        )
+    )
+    try:
+        await session.commit()
+    except OperationalError as exc:
+        await session.rollback()
+        raise HTTPException(
+            503,
+            "client database not ready — restart control-plane API to apply migrations",
+        ) from exc
+
+    return {
+        "ok": True,
+        "released": not already_ready,
+        "previous_line_id": prev_line_id,
+    }
 
 
 @router.post("/ping", response_model=ClientPingOut)

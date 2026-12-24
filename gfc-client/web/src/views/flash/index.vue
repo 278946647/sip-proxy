@@ -81,6 +81,9 @@ onMounted(loadStatus)
             <span>线路码</span>
             <strong>{{ activation.code_present ? '已写入' : '未激活' }}</strong>
           </div>
+          <p class="rebind-note">
+            更换线路：先在管理后台「线路 → 设备接入」执行「清除激活」→「换码通知」释放原线路，再在此刷入新码；直接刷码无法更换已绑定线路。
+          </p>
           <div class="links">
             <a :href="adminHref">进入管理后台</a>
           </div>
@@ -236,5 +239,16 @@ button {
 
 .result.ok {
   color: var(--ok);
+}
+
+.rebind-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  padding: 8px 10px;
 }
 </style>

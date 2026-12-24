@@ -299,14 +299,20 @@
 - 防回环：盒子同步不反向下发；平台在途 switch_egress 指令期间盒子上报不覆盖
 - vless 监控：盒子 `metrics.egress` 补 `tun_up`/`singbox_ok`，平台 reality 分支对齐读取（缺失降级 unknown 不告警），awg 分支不动；不改表结构（复用 `operator_id=system`）
 
-## ADR-0007（AWG 线路 WSS/wstunnel 传输回退，2026-12-24，草稿待确认）
+## ADR-0006（盒子自助换绑，2026-12-23，随 v2.3.0 全量固件发布）
+- 详见 `gfc-client/docs/ADR-0006-device-self-rebind.md`
+- 清除激活不再吊销平台管控：不置 `binding_revoked_at`，盒子保留 token、心跳继续上报，`GET /api/v1/activation` 新增 `registered` 字段（StateFile 有 token 即 true）
+- 平台新增 `POST /clients/me/release-for-rebind`（盒子 token 鉴权）：将设备 `line_id`/`binding_revoked_at`/`code_cleared_at` 置空以便二次刷码，幂等，写 OperationLog
+- 红线：`binding_revoked_at` 是管理员吊销权威，已吊销设备调用 release-for-rebind 必须 403 拒绝，不得由盒子自助解除吊销
+
+## ADR-0007（AWG 线路 WSS/wstunnel 传输回退，2026-12-24）
 - 详见 `gfc-client/docs/ADR-0007-awg-wstunnel-transport-fallback.md`
 - 动机：部分网络 UDP 被封堵，AWG(UDP 51820) 不通但 TCP 443 通；L91 规定分流出口仅 AWG，Reality 不能做 split egress，L21/L29/L31 禁止 sing-box 做分流/切换，需在不改 transport=awg、不碰 sing-box/nft/路由的前提下让 AWG 走 TCP 443
-- 方案：用 wstunnel 把 AWG 的 UDP 报文原样封装进 WSS(TLS+TCP 443)——盒子 awg peer endpoint 改指本地 wstunnel client(127.0.0.1)，节点常驻 wstunnel server :443，`--restrict-config` yaml 按 path-prefix 鉴权并路由到节点 AWG 端口；path-prefix 为每线路密钥；`transport` 仍为 awg，L91 不被突破
-- PoC 已通过真实链路实测：全新握手走 WSS 成功、双向 ping 0% 丢包、出口 IP=节点侧、吞吐 raw UDP 15.2M vs WSS 17.1M（WAN 瓶颈，无可见劣化）、MTU 1280 无 PMTU 黑洞、单节点端口可按 prefix 复用服务多条线（journal 明文 matched restriction）
+- 方案：用 wstunnel 把 AWG 的 UDP 报文原样封装进 WSS(TLS+TCP 443)——盒子 awg peer endpoint 改指本地 wstunnel client(127.0.0.1:51821)，节点常驻 wstunnel server :443，`--restrict-config` yaml 按 path-prefix 鉴权并路由到节点 AWG 端口；path-prefix 为每线路密钥；`transport` 仍为 awg，L91 不被突破
+- 已实现并经真实链路实测通过：全新握手走 WSS 成功、双向 ping 0% 丢包、出口 IP=节点侧、吞吐 raw UDP 15.2M vs WSS 17.1M（WAN 瓶颈，无可见劣化）、MTU 1280 无 PMTU 黑洞、单节点端口可按 prefix 复用服务多条线；盒子重启 / 节点 wstunnel-server 重启均自恢复
 - 满足/不冲突的约束：L16 不动内核 kmod、L21/L29/L31 不改 sing-box、L85 进程数受出口上限约束、L88/L89 不新增 iface/mark/table、L92 v1 保持 MTU 1280 不放宽；回应 L312：wstunnel 是纯透传不做 FEC/重传，与已否决的 UDPSpeeder 本质不同
 - v1 仅手动开关（默认关=raw UDP，零行为变更），不做自动探测/自动切换（符合 L15）；获批前不得实现（L17）
-- 待确认：实现范围、prefix 生成时机、节点 AWG 端口共用 vs 独立、DB schema、证书策略、高速 WAN 性能补测
+- 关键不变量（实现/排障/后续迭代必须遵守）：① `line.transport` 恒为 awg，WSS 只改 endpoint 不改 transport，L91 不被突破；② 盒子 awg peer endpoint=127.0.0.1:51821 ⇔ WSS 启用，此时 wstunnel client 必须运行且上游指向 `节点IP:443/<prefix>`；③ 节点 wstunnel-server 常驻 :443，restrict.yaml 由 node-agent 渲染、正则值必须用 YAML 单引号标量（见 Lessons Learned），prefix 鉴权不通过则 400 拒绝；④ 禁用 WSS = 盒子回滚 raw UDP endpoint，**节点侧保留 wstunnel-server 与 restriction 不重启**，避免隧道抖动；⑤ v1 不放宽 MTU（保持 1280），WSS 封装开销 ~60B，1280+60<1500 无 PMTU 黑洞
 
 ## Lessons Learned
 - 若尝试在单 awgm-box 实例中同时集成内核 TUN 与 TPROXY 入站，会存在接口名动态、环路风险、性能较差的问题，优先采用内核 AmneziaWG 加独立 sing-box 的组合方案
@@ -367,3 +373,8 @@
 - [路由/UI] 透明→网关切换后主默认落到管理口 eth2 + 拔线 UI 仍显示 UP 的双缺陷：(1) gfc-routing 在网关/旁路模式不主张主默认路由、全靠 netifd，多 WAN 时未设 metric 的管理口（默认 0）抢占 metric 10 的主 WAN，且 coalesce-skip 会跳过收敛；修复=`assert_primary_default_route` 在 start_rules 与 coalesce-skip 两条路径都删竞争默认+兜底，非主 WAN metric 幂等抬到 200。(2) `network.go ListInterfaceDetails` 用 `net.FlagUp`（IFF_UP 管理态）判定物理口 UP，拔线后 `carrier=0` 但 IFF_UP 仍置位→UI 假 UP；修复=物理口（eth/en 前缀）改读 `/sys/class/net/<if>/carrier` 与 `operstate`，网桥/隧道仍用 flag（operstate 常 unknown）（2026-12-23 已实施验证，见 docs/draft/transparent-dataplane-reload-storm-fix.md 修复 8）
 - [路由] 切换旁路模式后 table 2022 默认路由缺失、下联不通，手动重启 gfc-routing 才恢复：根因是 `start_rules` 在 TUN 未起时 `wait_tun || exit 0` defer 装策略路由，预期 hotplug 99-gfc-tun 补装；但 hotplug 触发的 start 落在 `GFC_ROUTING_COALESCE_WINDOW`（10s）内被 `maybe_coalesce_start` coalesce-skip，而 skip 路径只跳过 nft 重建、不装 table 2022。修复=提取幂等 `ensure_policy_routes`，在 `start_rules` 完整路径与 coalesce-skip 路径都调用。lesson：任何「defer 到后续事件补装」的设计，补装路径不能被合并/去抖窗口吞掉——合并窗口只能跳过昂贵的非幂等重建，幂等的状态收敛必须在两条路径都执行（2026-12-23 已实施验证，见 docs/draft/transparent-dataplane-reload-storm-fix.md 修复 9）
 - [DNS/架构] 旁路 OFF 保留 br-lan 小网关劫持是已批准架构，非 bug：旁路模式关闭 DNS 劫持 = 移除 WAN 客户侧 DNS 窃取，但保留管理 LAN（br-lan）的 53 重定向（小网关场景）；网关 OFF = 移除 LAN 重定向，透明 OFF = 移除电缆 53 窃取（保留 GFC DNS VIP 自愿入口）。三模式 OFF 语义以 `docs/UNBOUND_ARCHITECTURE.md` 为准，不得擅自改为旁路也移除 br-lan 重定向，除非先写 ADR 并经批准（2026-12-23 确认选项 A）
+- [WSS/wstunnel] restrict.yaml 的 `!PathPrefix` 正则值必须用 YAML 单引号标量：node-agent 用 `re.escape` 生成 prefix，会产出 `\-`，该转义在 YAML 双引号标量里非法，会导致 serde_yaml parse panic → wstunnel-server crash-loop；必须渲染成单引号 `'^{pattern}$'` 并对值内单引号做 `''` 转义。切勿改回双引号
+- [WSS/wstunnel] `!PathPrefix` 匹配前会**去掉请求路径的前导斜杠**再比对正则，因此正则不要带前导 `/`（`^abc` 而非 `^/abc`），否则永远匹配不到、连接恒 400
+- [WSS/wstunnel] 不能用 raw `curl` 验证 prefix 鉴权：curl 做 WS 升级恒返回 400（缺少 wstunnel 子协议握手），与 prefix 对错无关；验证必须用真实 `wstunnel client` 发起连接，看 server 端 `matched restriction` / 400 拒绝日志
+- [WSS/kernel-split] 盒子本地（uid 0）流量在 kernel-split 模式下不打 fwmark、不走 awg0 隧道（防自锁），仅带 fwmark 的 LAN 转发流量走 table 2022→awg0；因此在盒子上本地 `curl` 看到的出口 IP 是盒子 WAN 属正常现象，不能据此判定隧道失效，验证出口须用 LAN 侧客户端或 `curl --interface` 构造带 mark 流量
+- [WSS] 禁用开关时只回滚盒子 awg endpoint 到 raw UDP，节点 wstunnel-server :443 与 restrict.yaml 保持不动；节点侧反复启停会引入隧道建立抖动，开关语义是「盒子端 endpoint 切换」而非「节点服务启停」

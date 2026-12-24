@@ -297,6 +297,7 @@ func (s *Server) buildRouter(mode string) *gin.Engine {
 		v1.POST("/activation/flash", s.flashActivation)
 		v1.GET("/activation", s.getActivation)
 		v1.DELETE("/activation", s.clearActivation)
+		v1.POST("/activation/notify-rebind", s.notifyRebind)
 
 		v1.GET("/nodes", s.listNodes)
 		v1.GET("/connectivity/overview", s.getConnectivityOverview)
@@ -868,7 +869,11 @@ func (s *Server) getActivation(c *gin.Context) {
 		s.fail(c, 404, "not activated")
 		return
 	}
-	s.ok(c, map[string]any{"code_present": code != "", "payload": payload})
+	s.ok(c, map[string]any{
+		"code_present": code != "",
+		"registered":   s.activation.IsActivated(),
+		"payload":      payload,
+	})
 }
 
 func (s *Server) clearActivation(c *gin.Context) {
@@ -877,6 +882,27 @@ func (s *Server) clearActivation(c *gin.Context) {
 		return
 	}
 	s.ok(c, map[string]any{"cleared": true})
+}
+
+// notifyRebind 通知当前控制平台释放本设备的线路绑定，以便二次刷码换绑。
+// 盒子清除激活后会被 ping 重新认领拿到 token，凭该 token 调用平台 release-for-rebind；
+// 若本地尚无 token（尚未被认领）返回 409，前端提示稍候重试。平台侧已吊销则返回 403。
+func (s *Server) notifyRebind(c *gin.Context) {
+	client, err := s.controlPlaneClient()
+	if err != nil {
+		s.fail(c, 409, err.Error())
+		return
+	}
+	res, err := client.ReleaseForRebind()
+	if err != nil {
+		s.fail(c, 502, err.Error())
+		return
+	}
+	s.ok(c, map[string]any{
+		"ok":               res.OK,
+		"released":         res.Released,
+		"previous_line_id": res.PreviousLineID,
+	})
 }
 
 func (s *Server) listNodes(c *gin.Context) {

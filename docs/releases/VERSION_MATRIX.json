@@ -8,15 +8,55 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.8",
+    "current": "2.3.0",
     "major": 2,
     "ota_baseline": "2.2.0",
-    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x 可同 Major 直升到 2.2.8（含 2.2.7 全部修复）；当前业务正式启用基线为 2.2.8。注：2.2.8 起镜像含 ip-bridge 包（透明静态 FDB），该包仅全量固件镜像提供，Runtime OTA 不覆盖。"
+    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x / 2.3.x 可同 Major 直升到 2.3.0（含 2.2.x 全部修复）；当前业务正式启用基线为 2.3.0。注：2.2.8 起镜像含 ip-bridge 包（透明静态 FDB），该包仅全量固件镜像提供，Runtime OTA 不覆盖。"
   },
   "releases": [
     {
-      "version": "2.2.8",
+      "version": "2.3.0",
       "status": "current",
+      "git_tag": "v2.3.0",
+      "released": "2026-12-24",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.3.0-r2",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.3.0",
+        "盒子清除激活后 GET /api/v1/activation 返回 registered=true，「换码通知」按钮可用",
+        "盒子发起换码通知 → 平台 POST /clients/me/release-for-rebind 返回 200，线路被释放（line_id=null、binding_revoked_at=null）",
+        "释放后刷入新线路码可正常激活并绑定新线路（二次刷码）",
+        "管理台客户端详情「绑定分流出口」弹窗显示 AWG-only 精简提醒；无候选线路时卡片显示提醒",
+        "线路详情页 AWG 线路可切换 WSS 传输：开启后盒子 awg endpoint=127.0.0.1:51821、wstunnel 隧道 up、流量经节点 :443 封装；关闭后回滚 raw UDP",
+        "固件镜像内含 wstunnel 二进制与 gfc-wstunnel 服务，/gfc-client/app/VERSION == 2.3.0",
+        "git rev-parse v2.3.0"
+      ],
+      "notes": "Minor：盒子自助换绑（ADR-0006）——清除激活后平台不撤销管控（token 保留、registered=true），盒子可发起「换码通知」释放当前线路并二次刷码绑定新线路；控制平台新增 /clients/me/release-for-rebind 端点，盒子新增 /api/v1/activation/notify-rebind 与 registered 状态字段；管理台客户端详情「绑定分流出口」增加 AWG-only 琥珀色强提醒（创建线路默认仍为 Reality / VLESS，需先切 AWG 并完成参数下发才能作为分流出口），打开弹窗时刷新线路列表。同 Major 内 2.2.x 可直升到 2.3.0，一次性包含 2.2.8 全部修复。本版以全量固件形式发布，叠加 ADR-0007 WSS/wstunnel 传输回退（AWG 线路可经 WSS/TCP 443 封装，默认关=raw UDP，线路详情页手动开关），gfc_client 钉 2.3.0-r2，镜像含 wstunnel 二进制与 gfc-wstunnel 服务；同 Major 内 2.2.x 可直升到 2.3.0。"
+    },
+    {
+      "version": "2.2.8",
+      "status": "supported",
       "git_tag": "v2.2.8",
       "released": "2026-12-23",
       "components": {

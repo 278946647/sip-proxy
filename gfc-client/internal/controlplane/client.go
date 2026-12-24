@@ -139,6 +139,25 @@ func (c *Client) Ping(lanMAC, deviceID, agentVersion string) (*PingResult, error
 	return &resp, nil
 }
 
+// ReleaseForRebindResult is the platform response to a self-service rebind request.
+type ReleaseForRebindResult struct {
+	OK             bool `json:"ok"`
+	Released       bool `json:"released"`
+	PreviousLineID *int `json:"previous_line_id,omitempty"`
+}
+
+// ReleaseForRebind asks the control plane to release this device's current line binding
+// so a freshly flashed line code can rebind (same or different platform). Requires a valid
+// client token. The platform returns 403 if an admin has revoked the binding (the box must
+// not self-unrevoke); callers surface that error to the user.
+func (c *Client) ReleaseForRebind() (*ReleaseForRebindResult, error) {
+	var resp ReleaseForRebindResult
+	if err := c.requestJSON("POST", "/clients/me/release-for-rebind", map[string]any{}, true, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 type HeartbeatResult struct {
 	ReverseSSH          map[string]any `json:"reverse_ssh"`
 	WebSSHAuthorizedKey string         `json:"webssh_authorized_key"`
