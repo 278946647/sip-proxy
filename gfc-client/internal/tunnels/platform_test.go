@@ -2,6 +2,7 @@ package tunnels
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -23,7 +24,7 @@ func TestParsePlatformEgresses(t *testing.T) {
             "serverPublicKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
             "presharedKey": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
             "paramsVersion": 1,
-            "obfuscation": {"jc": 4, "jmin": 40, "jmax": 70, "s1": 10, "s2": 20, "s3": 0, "s4": 0, "h1": "1", "h2": "2", "h3": "3", "h4": "4"},
+            "obfuscation": {"jc": 4, "jmin": 40, "jmax": 70, "s1": 10, "s2": 20, "s3": 0, "s4": 0, "h1": 1, "h2": 2, "h3": 3, "h4": 4},
             "checksum": "abc",
             "mtu": 1280,
             "persistentKeepalive": 25
@@ -43,7 +44,7 @@ func TestParsePlatformEgresses(t *testing.T) {
 	if s.LineID != 9 || s.PlatformRef != "pline-9" || s.Label != "越南出口" {
 		t.Errorf("unexpected identity: %+v", s)
 	}
-	if s.Awg.Obfuscation.Jc != 4 || s.Awg.Obfuscation.H1 != "1" {
+	if s.Awg.Obfuscation.Jc != 4 || s.Awg.Obfuscation.H1 != 1 {
 		t.Errorf("unexpected obfuscation: %+v", s.Awg.Obfuscation)
 	}
 	if s.Awg.MTU != 1280 || s.Awg.PersistentKeepalive != 25 {
@@ -131,5 +132,31 @@ func TestPlatformEgressHashAndFingerprint(t *testing.T) {
 	fp := PlatformSpecFingerprint([]PlatformEgress{s})
 	if fp == PlatformSpecFingerprint(nil) {
 		t.Error("fingerprint should differ between empty and non-empty sets")
+	}
+}
+
+// TestAwgParamsFlexIntDecode locks in that H1–H4 accept both the platform's
+// numeric contract ({"h1":1}) and the web UI's string/empty inputs, while a
+// genuinely non-numeric value still fails instead of silently corrupting state.
+func TestAwgParamsFlexIntDecode(t *testing.T) {
+	raw := `{"jc":4,"h1":1,"h2":"2","h3":"","h4":null}`
+	var a AwgParams
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		t.Fatalf("decode mixed number/string/empty obfuscation: %v", err)
+	}
+	if a.H1 != 1 || a.H2 != 2 || a.H3 != 0 || a.H4 != 0 {
+		t.Errorf("unexpected: h1=%d h2=%d h3=%d h4=%d", a.H1, a.H2, a.H3, a.H4)
+	}
+	if err := json.Unmarshal([]byte(`{"h1":"not-a-number"}`), &AwgParams{}); err == nil {
+		t.Error("non-numeric h1 should fail decode")
+	}
+	// Marshal must keep emitting a string so the web UI edit flow (.trim())
+	// and existing persisted tunnels.json stay compatible.
+	out, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(out), `"h1":"1"`) || !strings.Contains(string(out), `"h2":"2"`) {
+		t.Errorf("marshal should emit h1/h2 as strings, got %s", out)
 	}
 }

@@ -8,15 +8,135 @@
     "deploy_order_default": ["control_plane", "forward_node", "client"]
   },
   "product": {
-    "current": "2.2.6",
+    "current": "2.3.0",
     "major": 2,
     "ota_baseline": "2.2.0",
-    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。当前业务正式启用基线为 2.2.6。"
+    "ota_baseline_notes": "OTA 基线：低于 2.2.0 的版本已归档（未经过正式业务验证），需通过 install.sh / OEM 镜像引导或整机重刷后再走平台 OTA。2.2.x / 2.3.x 可同 Major 直升到 2.3.0（含 2.2.x 全部修复）；当前业务正式启用基线为 2.3.0。注：2.2.8 起镜像含 ip-bridge 包（透明静态 FDB），该包仅全量固件镜像提供，Runtime OTA 不覆盖。"
   },
   "releases": [
     {
-      "version": "2.2.6",
+      "version": "2.3.0",
       "status": "current",
+      "git_tag": "v2.3.0",
+      "released": "2026-12-24",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.3.0-r3",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.3.0",
+        "盒子清除激活后 GET /api/v1/activation 返回 registered=true，「换码通知」按钮可用",
+        "盒子发起换码通知 → 平台 POST /clients/me/release-for-rebind 返回 200，线路被释放（line_id=null、binding_revoked_at=null）",
+        "释放后刷入新线路码可正常激活并绑定新线路（二次刷码）",
+        "管理台客户端详情「绑定分流出口」弹窗显示 AWG-only 精简提醒；无候选线路时卡片显示提醒",
+        "线路详情页 AWG 线路可切换 WSS 传输：开启后盒子 awg endpoint=127.0.0.1:51821、wstunnel 隧道 up、流量经节点 :443 封装；关闭后回滚 raw UDP",
+        "固件镜像内含 wstunnel 二进制与 gfc-wstunnel 服务，/gfc-client/app/VERSION == 2.3.0",
+        "git rev-parse v2.3.0"
+      ],
+      "notes": "Minor：盒子自助换绑（ADR-0006）——清除激活后平台不撤销管控（token 保留、registered=true），盒子可发起「换码通知」释放当前线路并二次刷码绑定新线路；控制平台新增 /clients/me/release-for-rebind 端点，盒子新增 /api/v1/activation/notify-rebind 与 registered 状态字段；管理台客户端详情「绑定分流出口」增加 AWG-only 琥珀色强提醒（创建线路默认仍为 Reality / VLESS，需先切 AWG 并完成参数下发才能作为分流出口），打开弹窗时刷新线路列表。同 Major 内 2.2.x 可直升到 2.3.0，一次性包含 2.2.8 全部修复。本版以全量固件形式发布，叠加 ADR-0007 WSS/wstunnel 传输回退（AWG 线路可经 WSS/TCP 443 封装，默认关=raw UDP，线路详情页手动开关），gfc_client 钉 2.3.0-r3，镜像含 wstunnel 二进制与 gfc-wstunnel 服务；同 Major 内 2.2.x 可直升到 2.3.0。r3 叠加修复：① WSS 传输开启后隧道未拉起——gfc-routing coalesce 合并窗口跳过 gfc-awg.sh apply 导致 WSS 永久卡死（endpoint 仍 raw、无 wstunnel 进程），coalesce-skip 路径补调幂等 gfc-awg.sh apply 收敛（commit 002572c）；② AWG H1–H4 参数用 flexInt 兼容控制平台 JSON 数字与盒子 web 字符串/空输入，避免反序列化失败隧道起不来；③ 隧道内层 IP 源路由：盒子自身从隧道内层 IP 发出的流量走对应隧道（ip rule from <inner> lookup <table>），修复转发节点 ping 不通盒子内层 IP。r3 为同产品版本 2.3.0 下的 gfc_client 包修订号递增（PKG_RELEASE 2→3），非新 git tag，盒子上报版本仍为 2.3.0。"
+    },
+    {
+      "version": "2.2.8",
+      "status": "supported",
+      "git_tag": "v2.2.8",
+      "released": "2026-12-23",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.2.8-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.8",
+        "DNS 劫持开关：取消勾选→保存→不再被轮询打回（网关/旁路/透明三模式）",
+        "网关/旁路多 WAN：主默认路由落到 UI 选的主 WAN，非主 WAN metric 200，coalesce-skip 路径也收敛",
+        "切旁路后 table 2022 含国际侧默认路由、下联即通（无需手动重启 gfc-routing）",
+        "拔物理网线 UI 显示 DOWN（读 carrier/operstate，不再假 UP）",
+        "透明桥 live 切换不再触发 nft reload 风暴（br-trans 不 flap、br-lan 计数稳定）",
+        "全量镜像含 ip-bridge：`bridge fdb show` 可用，日志无 `bridge(8) missing; static FDB skipped`",
+        "git rev-parse v2.2.8"
+      ],
+      "notes": "Patch：透明桥 reload 风暴修复（端口幂等+start 合并窗口+flush 不删表+agent 去抖）；网关/旁路多 WAN 主默认路由收敛与非主 WAN metric 兜底；切旁路后 table 2022 国际侧默认路由幂等补装；管理 WAN 默认路由存活探测与 hitch 对称回收；UI 物理口载波状态；DNS 劫持开关持久化并三模式生效（修复取消勾选被轮询打回）+ 系统设置页分卡片作用域保存与轮询 dirty 守卫；镜像加入 ip-bridge 包（透明静态 FDB 加速 L2 学习，需全量编译镜像，Runtime OTA 不覆盖该包）。同 Major 内 2.2.x 可直升到 2.2.8，一次性包含 2.2.7 全部修复。"
+    },
+    {
+      "version": "2.2.7",
+      "status": "supported",
+      "git_tag": "v2.2.7",
+      "released": "2026-12-21",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.2",
+        "gfc_client": "2.2.7-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.7",
+        "应用库收敛：仅内置 国内流量/Windows Update/OneDrive-SharePoint/OpenAI/苹果服务，其余由控制平台对象组订阅分配",
+        "老盒子升级后旧内置 APP（海外流量/微软服务/TikTok/海外域名 + 24 个应用库内置）被自动清理；被策略引用的跳过并打日志",
+        "平台同步的 IPv6 子网被过滤，不写入 nft ipv4_addr 集；单批 nft add 失败降级为 WARN 不 abort 整轮",
+        "平台 app 不再被交替擦除（keptAppIDs 仅登记非平台 app ID）",
+        "切换出站请求超时放宽到 90s，超时显示友好提示并自动刷新状态",
+        "平台制品库展示「备注」列并可搜索",
+        "git rev-parse v2.2.7"
+      ],
+      "notes": "Patch：盒子内置应用库收敛（仅保留 5 个必备分类，其余由控制平台订阅分配；老盒子升级自动清理旧内置）；修复平台同步 IPv6 子网写挂 nft 导致应用不生效与平台 app 交替擦除；修复切换出站请求 12s 超时误报失败（实际已切换）；平台制品库新增备注列展示。同 Major 内 2.2.x 可直升到 2.2.7，一次性包含 2.2.6 全部修复。"
+    },
+    {
+      "version": "2.2.6",
+      "status": "supported",
       "git_tag": "v2.2.6",
       "released": "2026-12-19",
       "components": {
@@ -84,21 +204,22 @@
       "probes": [
         "/gfc-client/app/VERSION == 2.2.5",
         "版本矩阵默认隐藏 archived，开关可展开人工审核；归档版本不作为 OTA 目标",
-        "dig @127.0.0.1 静态私网域名返回 RFC1918 地址（dnsmasq rebind_protection 已关）",
-        "nft list table inet gfc 删除策略后无孤立 usr_* 集残留",
+        "软恢复/硬退库后 awg0 down、table 2022 无默认路由、sing-box 仅 direct",
+        "静态私网域名经 :53 返回 RFC1918 地址（dnsmasq rebind_protection 已关）",
+        "node-agent metrics.egress 上报，出口被阻断节点 egress_ok=false 且激活返回 409",
         "git rev-parse v2.2.5"
       ],
-      "notes": "业务正式启用基线版本。在 2.2.4 全量修复基础上，版本矩阵支持人工审核归档旧版本（≤2.2.0 默认隐藏、可展开恢复，归档版本不再作为 OTA 目标）；汇集 DNS 静态私网解析、unbound 重载防抖、防火墙策略引用地址对象、策略路由自动重应用与孤立 nft 集清理、操作日志 operator 序列化、配置备份 schema 2 明文与导入预览、退库清场、首启端口自愈、节点出口探针等全部修复。"
+      "notes": "业务正式启用基线版本。在 2.2.4 全量修复基础上，版本矩阵支持人工审核归档旧版本（≤2.2.0 默认隐藏、可展开恢复，归档版本不再作为 OTA 目标）；汇集退库/解绑清场、首启端口角色自愈、静态路由下口与保存、节点出口探针 degraded 拦截、设备身份稳定、DNS 静态私网解析、unbound 重载防抖、防火墙策略引用地址对象、策略路由自动重应用与孤立 nft 集清理、操作日志 operator 序列化、配置备份 schema 2 明文与导入预览等全部修复。"
     },
     {
       "version": "2.2.4",
       "status": "supported",
       "git_tag": "v2.2.4",
-      "released": "2026-12-17",
+      "released": "2026-12-16",
       "components": {
         "control_plane_api": "0.1.0",
         "node_agent": "0.4.2",
-        "gfc_client": "2.2.4",
+        "gfc_client": "2.2.4-r1",
         "client_proto": 1,
         "node_proto": 1
       },
@@ -120,11 +241,51 @@
       },
       "probes": [
         "/gfc-client/app/VERSION == 2.2.4",
-        "dig @127.0.0.1 静态私网域名返回 RFC1918 地址（dnsmasq rebind_protection 已关）",
-        "nft list table inet gfc 删除策略后无孤立 usr_* 集残留",
+        "软恢复/硬退库后 awg0 down、table 2022 无默认路由、sing-box 仅 direct",
+        "首启 br-lan ports 只含最后一块物理网卡，WAN 不在任何 bridge ports 中",
+        "静态路由 500 时页面展示后端 message，syslog 有 network routes apply failed",
+        "node-agent metrics.egress 上报，出口被阻断节点 egress_ok=false 且激活返回 409",
         "git rev-parse v2.2.4"
       ],
-      "notes": "Patch: DNS 静态私网解析生效（关 dnsmasq rebind_protection）；unbound 重载序列化+防抖+就绪探测，消除快速保存 segfault；防火墙策略支持引用地址对象（内联展开/编辑重应用/删除保护）；策略路由与对象变更自动重应用数据面并清理孤立 nft 集；create_line 操作日志 operator 不再序列化为整个用户 JSON；配置备份升级 schema 2 明文导出 + 导入前预览 diff；版本矩阵支持人工归档旧版本。本轮全量修复后的在用基线。"
+      "notes": "Patch: 退库/解绑清场（先停隧道切直连再 ACK，心跳 401 与无 token 启动同样清场）；首启端口角色脚本不再因 uci delete 缺失选项中断，并新增 gfc-netports 开机自愈；静态路由保存失败透出后端原因；平台新增节点出口探针与 degraded 拦截（node_agent 0.4.2）。"
+    },
+    {
+      "version": "2.2.3",
+      "status": "supported",
+      "git_tag": "v2.2.3",
+      "released": "2026-12-16",
+      "components": {
+        "control_plane_api": "0.1.0",
+        "node_agent": "0.4.1",
+        "gfc_client": "2.2.3-r1",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "floors": {
+        "gfc_client": "2.2.0-r1",
+        "node_agent": "0.3.0",
+        "client_proto": 1,
+        "node_proto": 1
+      },
+      "upgrade_path": {
+        "from_any_in_major": true,
+        "from_majors": [2],
+        "bridge": "1.1.9",
+        "migration_doc": "docs/releases/notes/v2.0.0.md"
+      },
+      "channels": {
+        "client_runtime": "ota",
+        "dataplane_arch": "firmware"
+      },
+      "probes": [
+        "/gfc-client/app/VERSION == 2.2.3",
+        "GET /api/v1/connectivity/overview returns < 1s (no SSE /traffic block)",
+        "GET /api/v1/network/wan address/gateway non-empty under dhcp",
+        "uci get dhcp.@dnsmasq[0].filter_aaaa == 1 when no IPv6 upstream",
+        "date shows CST-8 on first boot",
+        "git rev-parse v2.2.3"
+      ],
+      "notes": "Patch: 冒烟测试问题批量修复 —— WAN 运行时地址回填、bridge WAN 角色识别、wan6 端口冲突、AAAA 按上游条件过滤、overview 6s 阻塞、SQLite busy_timeout、首启默认时区、仪表盘 WAN 显示国内公网、agent 兜底补一次策略路由；构建改为 web 源码哈希增量与版本单一来源。2.2.2 为未发版测试镜像，不单独占矩阵行。"
     },
     {
       "version": "2.2.1",
@@ -268,358 +429,6 @@
         "git rev-parse v2.0.0"
       ],
       "notes": "Major / Dataplane-Arch: first shipping bypass Option B (device Web, public customer_hosts DNS). Default remains gateway. 1.x must go via v1.1.9 then firmware/manual — no same-major OTA hop to 2.0.0."
-    },
-    {
-      "version": "1.1.9",
-      "status": "archived",
-      "git_tag": "v1.1.9",
-      "released": "2026-08-20",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r23",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r23 when OEM image claim",
-        "docs/NFT_ARCHITECTURE.md contains §9.3 Bypass Option B",
-        "git rev-parse v1.1.9"
-      ],
-      "notes": "Checkpoint before bypass-mode implementation: ratify NFT §9.3 Option B + handoff; no PKG_RELEASE bump."
-    },
-    {
-      "version": "1.1.8",
-      "status": "archived",
-      "git_tag": "v1.1.8",
-      "released": "2026-07-21",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r23",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r23 when OEM image claim",
-        "grep GFC_VGA_CONSOLE_LAST target/linux/x86/image/Makefile",
-        "zcat *combined*efi*.img.gz | strings | grep 'console=ttyS0.*console=tty1'"
-      ],
-      "notes": "Patch: ImmortalWrt 24.10 always appends ttyS0 last; inject console=tty1 after it (r22 GRUB_SERIAL was a no-op)."
-    },
-    {
-      "version": "1.1.7",
-      "status": "archived",
-      "git_tag": "v1.1.7",
-      "released": "2026-07-21",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r22",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r22 when OEM image claim",
-        "grep CONFIG_GRUB_SERIAL .config → is not set",
-        "VMware VGA shows login after init without serial port"
-      ],
-      "notes": "Patch: OEM GRUB VGA-only (disable serial-last console) so VMware is not stuck after init. INEFFECTIVE on 24.10 — superseded by 1.1.8."
-    },
-    {
-      "version": "1.1.6",
-      "status": "archived",
-      "git_tag": "v1.1.6",
-      "released": "2026-07-20",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r21",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r21 when OEM image claim",
-        "grep -E 'CONFIG_PACKAGE_luci-light' .config | grep -v 'is not set' must be empty",
-        "opkg list-installed | grep -E 'luci-base|luci-app-gfc' ; ! opkg list-installed | grep luci-light"
-      ],
-      "notes": "Patch: disable luci-light/luci-ssl (depend on luci-app-firewall) for GFC OEM LuCI stack."
-    },
-    {
-      "version": "1.1.5",
-      "status": "archived",
-      "git_tag": "v1.1.5",
-      "released": "2026-07-20",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r20",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r20 when OEM image claim",
-        "ls bin/targets/x86/64/packages/kernel_* on build host before package/install",
-        "opkg list-installed | grep kmod-tcp-bbr"
-      ],
-      "notes": "Patch: force kernel ipk refresh before package/install; drop Realtek oob + luci firewall i18n."
-    },
-    {
-      "version": "1.1.4",
-      "status": "archived",
-      "git_tag": "v1.1.4",
-      "released": "2026-07-20",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r19",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r19 when OEM image claim",
-        "opkg list-installed | grep -E 'luci-base|luci-app-gfc|kmod-tcp-bbr'",
-        "! opkg list-installed | grep -E 'firewall4|kmod-nft-fullcone'"
-      ],
-      "notes": "Patch: drop ImmortalWrt luci/firewall4/fullcone/r8168 from OEM image install; keep luci-base stack."
-    },
-    {
-      "version": "1.1.3",
-      "status": "archived",
-      "git_tag": "v1.1.3",
-      "released": "2026-07-20",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r18",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r18 when OEM image claim",
-        "grep downloads.immortalwrt.org /etc/opkg/distfeeds.conf",
-        "opkg list-installed | grep kmod-tcp-bbr",
-        "sysctl -n net.ipv4.tcp_congestion_control → bbr"
-      ],
-      "notes": "Patch: distfeeds via files overlay only (no base-files clash); disable default-settings/fullcone."
-    },
-    {
-      "version": "1.1.2",
-      "status": "archived",
-      "git_tag": "v1.1.2",
-      "released": "2026-07-20",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r17",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "opkg/manifest gfc-client == 1.1.0-r17 when OEM image claim",
-        "cat /etc/opkg/distfeeds.conf | grep downloads.immortalwrt.org",
-        "opkg list-installed | grep kmod-tcp-bbr",
-        "sysctl -n net.ipv4.tcp_congestion_control → bbr"
-      ],
-      "notes": "Patch: OEM opkg feeds → official ImmortalWrt 24.10.6; bake + enable TCP BBR (kmod-tcp-bbr)."
-    },
-    {
-      "version": "1.1.1",
-      "status": "archived",
-      "git_tag": "v1.1.1",
-      "released": "2026-07-19",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r16",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "GET /api/v1/upgrade/status on client",
-        "cat /var/lib/gfc-client/state/ota-result.json status=ok after OTA",
-        "opkg/manifest gfc-client == 1.1.0-r16 when OEM image claim"
-      ],
-      "notes": "Patch: OTA install no longer kills gfc-api/gfc-agent mid-install (SIGPIPE); result marker + version short-circuit ack."
-    },
-    {
-      "version": "1.1.0",
-      "status": "archived",
-      "git_tag": "v1.1.0",
-      "released": "2026-07-16",
-      "components": {
-        "control_plane_api": "0.1.0",
-        "node_agent": "0.3.1",
-        "gfc_client": "1.1.0-r15",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "floors": {
-        "gfc_client": "1.1.0-r14",
-        "node_agent": "0.3.0",
-        "client_proto": 1,
-        "node_proto": 1
-      },
-      "upgrade_path": {
-        "from_any_in_major": true,
-        "from_majors": [1],
-        "bridge": null,
-        "migration_doc": null
-      },
-      "channels": {
-        "client_runtime": "ota",
-        "dataplane_arch": "firmware"
-      },
-      "probes": [
-        "GET /api/v1/upgrade/status on client",
-        "POST /api/v1/diagnostics/vless includes expected_ip/socks_ip",
-        "opkg/manifest gfc-client == 1.1.0-r15 when OEM image claim"
-      ],
-      "notes": "OTA phase-1 + device lifecycle + VLESS SOCKS-aware diagnostics baseline."
     }
   ]
 }

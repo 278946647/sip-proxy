@@ -55,6 +55,23 @@ func programRules(t Tunnel) error {
 	if out, err := ip("rule", "add", "fwmark", t.Mark, "lookup", t.Table, "pref", strconv.Itoa(t.Pref)); err != nil {
 		return fmt.Errorf("ip rule add: %v (%s)", err, out)
 	}
+	// Source-based routing: locally-generated traffic sourced from this
+	// tunnel's inner IP (e.g. the box replying to a ping received on its
+	// awgN inner address) must egress via this tunnel. Otherwise the reply
+	// follows the main table and leaves via awg0, where the peer's
+	// allowed-ips anti-spoof drops it (observed: the relay could not ping the
+	// box's awg1 inner IP 10.66.0.17). pref = t.Pref+1000 is unique per
+	// tunnel, stays above the endpoint-direct rules (pref 90) so the tunnel
+	// outer packet still uses main, and below main (32766) so it wins for
+	// this source traffic.
+	if inner := firstInnerIPv4(t.Addresses); inner != "" {
+		// Idempotent: drop any prior rule matching this (source, table),
+		// including manually-added test rules at a different pref.
+		_, _ = ip("rule", "del", "from", inner, "lookup", t.Table)
+		if out, err := ip("rule", "add", "from", inner, "lookup", t.Table, "pref", strconv.Itoa(t.Pref+1000)); err != nil {
+			log.Printf("tunnels: 为 %s 添加源路由 from %s lookup %s 失败: %v (%s); fwmark 主转发路径不受影响", t.IfName, inner, t.Table, err, out)
+		}
+	}
 	var lastOut string
 	var lastErr error
 	for i := 0; i < 6; i++ {
@@ -74,6 +91,27 @@ func programRules(t Tunnel) error {
 		time.Sleep(300 * time.Millisecond)
 	}
 	return fmt.Errorf("ip route table %s: %v (%s)", t.Table, lastErr, lastOut)
+}
+
+// firstInnerIPv4 returns the first IPv4 inner address (without the prefix
+// length) from a tunnel's address list, or "" if none. IPv6 entries are
+// skipped because source routing for v6 is out of scope. It feeds the
+// from <ip> ip rule installed by programRules.
+func firstInnerIPv4(addrs []string) string {
+	for _, a := range addrs {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if i := strings.IndexByte(a, '/'); i >= 0 {
+			a = a[:i]
+		}
+		if strings.Contains(a, ":") {
+			continue
+		}
+		return a
+	}
+	return ""
 }
 
 // ensureGRELink creates the GRE device when missing and (with force) recreates
@@ -125,6 +163,9 @@ func (m *Manager) RemoveRules(t Tunnel) error {
 		return nil
 	}
 	_, _ = ip("rule", "del", "pref", strconv.Itoa(t.Pref))
+	if inner := firstInnerIPv4(t.Addresses); inner != "" {
+		_, _ = ip("rule", "del", "from", inner, "lookup", t.Table)
+	}
 	_, _ = ip("route", "flush", "table", t.Table)
 	return nil
 }

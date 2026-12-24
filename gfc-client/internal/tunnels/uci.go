@@ -128,9 +128,9 @@ func writeUCI(cfg *config.Config, t Tunnel, newPrivateKey string) error {
 				lines = append(lines, fmt.Sprintf("set network.%s.%s=%s", ifname, k, uciQuote(fmt.Sprintf("%d", v))))
 			}
 		}
-		for k, v := range map[string]string{"awg_h1": awg.H1, "awg_h2": awg.H2, "awg_h3": awg.H3, "awg_h4": awg.H4} {
-			if strings.TrimSpace(v) != "" {
-				lines = append(lines, fmt.Sprintf("set network.%s.%s=%s", ifname, k, uciQuote(v)))
+		for k, v := range map[string]flexInt{"awg_h1": awg.H1, "awg_h2": awg.H2, "awg_h3": awg.H3, "awg_h4": awg.H4} {
+			if v != 0 {
+				lines = append(lines, fmt.Sprintf("set network.%s.%s=%s", ifname, k, uciQuote(fmt.Sprintf("%d", int(v)))))
 			}
 		}
 	}

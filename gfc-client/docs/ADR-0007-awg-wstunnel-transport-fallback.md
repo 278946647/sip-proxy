@@ -1,6 +1,6 @@
 # ADR-0007 AWG 线路 WSS（wstunnel）传输回退：突破 UDP 封堵
 
-- **状态**: 草稿待确认（draft，2026-12-24，PoC 已通过真实业务链路实测，未实现）；获批前不得开工（[PROJECT_CONSTRAINTS.md L17](file:///c:/Users/哈哈/sip-proxy/docs/PROJECT_CONSTRAINTS.md)）
+- **状态**: 已实施（2026-12-24 随 v2.3.0 全量固件发布，gfc_client 2.3.0-r2）；r2 验证发现 WSS 拉起等问题，已于 gfc_client 2.3.0-r3 修复收敛，实施期踩坑见 [§9](#9-实施验证与踩坑补充2026-12-24实现与验证阶段)（[PROJECT_CONSTRAINTS.md L17](file:///c:/Users/哈哈/sip-proxy/docs/PROJECT_CONSTRAINTS.md)）
 - **日期**: 2026-12-24
 - **关联文档**: [PROJECT_CONSTRAINTS.md](file:///c:/Users/哈哈/sip-proxy/docs/PROJECT_CONSTRAINTS.md)、[ADR-0002 国际出站主备切换](file:///c:/Users/哈哈/sip-proxy/gfc-client/docs/ADR-0002-egress-manual-failover.md)、[ADR-0005 传输协议切换双向同步](file:///c:/Users/哈哈/sip-proxy/gfc-client/docs/ADR-0005-transport-switch-bidirectional-sync.md)、[NFT_ARCHITECTURE.md](file:///c:/Users/哈哈/sip-proxy/docs/NFT_ARCHITECTURE.md)、[SINGBOX_ARCHITECTURE.md](file:///c:/Users/哈哈/sip-proxy/docs/SINGBOX_ARCHITECTURE.md)
 - **提出背景**: 部分客户网络环境对 UDP 封堵或限速严重，AWG（UDP 51820）无法建立或极不稳定，但 TCP 443 通常放行。现有 Reality（VLESS+TLS 443/8443）虽能走 TCP，但 [L91](file:///c:/Users/哈哈/sip-proxy/docs/PROJECT_CONSTRAINTS.md) 规定分流出口仅支持 AWG，Reality 不能做 split egress；且 [L21/L29/L31](file:///c:/Users/哈哈/sip-proxy/docs/PROJECT_CONSTRAINTS.md) 禁止 sing-box 做分流/故障切换。需要一种**不改变 `transport=awg`、不碰 sing-box/nft/路由**的方式，让 AWG 流量改走 TCP 443。wstunnel 把 UDP 字节流封装进 WebSocket-over-TLS(TCP 443)，可作为 AWG 的外层传输包装，且其混淆后的 AWG 报文能原样穿透。本 ADR 记录 PoC 实测结论与实现决策。
@@ -246,3 +246,31 @@ restrictions:
 | 切 Reality(TCP443) | ✅ | ❌（变 reality，违反 L91 split egress） | 走 ADR-0005 切换 | 0 | 仅主线可用，不能用于分流出口；且切换有中断 |
 | sing-box 内做 UDP-over-TCP | ✅ | ❌（违反 L21/L29/L31 禁 sing-box 分流/切换） | 大 | 中 | 违反硬约束，否决 |
 | UDPSpeeder 外层 FEC | 部分（仍 UDP，遇 UDP 全封无效） | ✅ | 中 | 高（L312 已否决） | L312 否决，且不解决 UDP 全封 |
+
+---
+
+## 9. 实施验证与踩坑补充（2026-12-24，实现与验证阶段）
+
+> 本节记录本 ADR 获批进入实现后，在真机 bring-up 与 r2 验证中踩到的坑与对应修复，作为本 ADR 的活契约补充；通用教训已同步写入 [PROJECT_CONSTRAINTS.md Lessons Learned](file:///c:/Users/哈哈/sip-proxy/docs/PROJECT_CONSTRAINTS.md)（L381–L386）。
+
+**状态更新**：本方案已实现并随 v2.3.0 全量固件发布（gfc_client 2.3.0-r2）；r2 真机验证发现 3 个问题（WSS 开启后隧道未拉起、策略路由选不了接口、策略路由保存不生效），根因与修复在 r3（gfc_client 2.3.0-r3）收敛——其中后两者是 WSS/AWG 隧道未起来的下游现象（隧道接口不存在 → 接口下拉为空 → 选不了/保存不生效），隧道拉起后即恢复。
+
+### 9.1 坑：coalesce 合并窗口吞掉 `gfc-awg.sh apply` → WSS 永久卡死
+
+- **现象**：在传输切换后 10s 内（`GFC_ROUTING_COALESCE_WINDOW`）开启 WSS，盒子 bundle 里 `wstunnel.enabled=true`，但 awg peer endpoint 仍是 raw 公网:51820、无 wstunnel client 进程 → WSS 隧道从未建立；且因 agent apply 成功后 ack、版本匹配不再重 apply，状态**永久卡死**，不会自愈。
+- **根因**：`maybe_coalesce_start` 的 coalesce-skip 路径只跳过 nft 重建，连带跳过了 `gfc-awg.sh apply`，而 WSS 启停 + awg peer endpoint 改写**完全依赖** gfc-awg.sh apply（见 §3.4）。
+- **修复**（commit `002572c`，[gfc-routing.sh](file:///c:/Users/哈哈/sip-proxy/gfc-client/deploy/immortalwrt/gfc-routing.sh) coalesce-skip 分支）：coalesce-skip 路径补调幂等的 `gfc-awg.sh apply`——参数未变时仅比对 no-op、不 flap，安全。
+- **通用规则**（已入 PROJECT_CONSTRAINTS L381，推广 L374）：合并/去抖窗口只能跳过昂贵的非幂等重建（nft 删表重建），任何有副作用的状态收敛（WSS apply、table 2022 策略路由补装、主默认路由收敛）必须在「完整路径」与「skip 路径」两条路径都执行。
+- **验证**：开启 WSS 后盒子 `ps` 可见 wstunnel client、`awg show` endpoint=`127.0.0.1:<port>`、`latest handshake` 秒级刷新、国际出口为节点侧。
+
+### 9.2 伴随发现的 AWG bring-up 不变量（一并修复入 r3）
+
+实现 WSS/AWG 拉起过程中同步暴露并修复了两个相关缺陷，记录在此以防回归：
+
+1. **`AwgParams.H1–H4` 类型契约 = `flexInt`**（[internal/tunnels/types.go](file:///c:/Users/哈哈/sip-proxy/gfc-client/internal/tunnels/types.go)、[uci.go](file:///c:/Users/哈哈/sip-proxy/gfc-client/internal/tunnels/uci.go)）：控制平台下发 JSON 数字（`{"h1":1}`），盒子 web UI 编辑产出字符串/空串；任一端用单类型（纯 int 或纯 string）都会导致对端反序列化失败、AWG 混淆参数落盘失败、隧道起不来。统一用 `flexInt` 兼容两者：空串/`null`→0，marshal 输出字符串（保持持久化状态与 web `.trim()` 编辑流兼容），uci 写入仅非 0 落盘。
+2. **隧道内层 IP 源路由**（[internal/tunnels/apply.go](file:///c:/Users/哈哈/sip-proxy/gfc-client/internal/tunnels/apply.go)）：盒子自身从某隧道内层 IP 发出的流量若走 main 表（从 awg0 出），会被对端 allowed-ips 防 spoof 丢弃回包，表现为转发节点 ping 不通盒子 awg 内层 IP（如 `10.66.0.17`）。`programRules` 为每条隧道装 `ip rule add from <inner_ip> lookup <table> pref <t.Pref+1000>`（pref 高于 endpoint 直连规则 90、低于 main 32766），`RemoveRules` 同步删除；inner 取地址列表首个 IPv4（去 `/` 前缀、跳过 IPv6）。
+
+### 9.3 构建/发布注意（r2→r3）
+
+- r3 是同一产品版本 2.3.0 下的 gfc_client **包修订号递增**（[package/Makefile](file:///c:/Users/哈哈/sip-proxy/gfc-client/deploy/immortalwrt/package/Makefile) `PKG_RELEASE` 2→3），**非新 git tag**（version_matrix `policy.forbid_retag: true`）；盒子上报版本仍为 2.3.0，`/gfc-client/app/VERSION == 2.3.0` 探针不变，[version_matrix.json](file:///c:/Users/哈哈/sip-proxy/gfc-platform/control-plane/api/app/data/version_matrix.json) `components.gfc_client` 钉 `2.3.0-r3`。
+- **必须核对修复进了产物**：r2 编译（约 15:10）发生在 flexInt（15:59）与源路由（17:09）修复之前，这两项未进 r2；全量编译后须 `strings <binary> | grep <修复特征串>`（如「添加源路由」、`flexInt` 相关路径、gfc-routing.sh 的 apply reconcile 块）核对，不能凭「工作区有改动」宣称已修复（PROJECT_CONSTRAINTS L384）。

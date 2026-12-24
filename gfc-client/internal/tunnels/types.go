@@ -2,8 +2,34 @@ package tunnels
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
+
+// flexInt decodes a JSON number OR a numeric string (empty string / null → 0).
+// It lets AwgParams.H1–H4 accept both the control platform's numeric contract
+// (e.g. {"h1":1}) and the web UI's string/empty inputs without breaking either
+// path. On marshal it emits a string so existing persisted state and the web UI
+// edit flow (which calls .trim() on the field) keep their current behaviour.
+type flexInt int
+
+func (f *flexInt) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(strings.Trim(string(data), `"`))
+	if s == "" || s == "null" {
+		*f = 0
+		return nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return err
+	}
+	*f = flexInt(n)
+	return nil
+}
+
+func (f flexInt) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + strconv.Itoa(int(f)) + `"`), nil
+}
 
 const (
 	TypeWireGuard = "wireguard"
@@ -44,17 +70,17 @@ type Peer struct {
 
 // AwgParams carries AmneziaWG obfuscation parameters (all optional).
 type AwgParams struct {
-	Jc   int    `json:"jc,omitempty"`
-	Jmin int    `json:"jmin,omitempty"`
-	Jmax int    `json:"jmax,omitempty"`
-	S1   int    `json:"s1,omitempty"`
-	S2   int    `json:"s2,omitempty"`
-	S3   int    `json:"s3,omitempty"`
-	S4   int    `json:"s4,omitempty"`
-	H1   string `json:"h1,omitempty"`
-	H2   string `json:"h2,omitempty"`
-	H3   string `json:"h3,omitempty"`
-	H4   string `json:"h4,omitempty"`
+	Jc   int     `json:"jc,omitempty"`
+	Jmin int     `json:"jmin,omitempty"`
+	Jmax int     `json:"jmax,omitempty"`
+	S1   int     `json:"s1,omitempty"`
+	S2   int     `json:"s2,omitempty"`
+	S3   int     `json:"s3,omitempty"`
+	S4   int     `json:"s4,omitempty"`
+	H1   flexInt `json:"h1,omitempty"`
+	H2   flexInt `json:"h2,omitempty"`
+	H3   flexInt `json:"h3,omitempty"`
+	H4   flexInt `json:"h4,omitempty"`
 }
 
 // Tunnel is the persisted model. PrivateKey is intentionally not persisted: it
