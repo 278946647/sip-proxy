@@ -171,11 +171,10 @@ func (r *Runner) tick() {
 	}
 
 	// Soft factory reset clears line code but keeps token — stay platform-managed.
+	// 无 token 无线路码时不能直接 return：要落到下方走 ping 生命线（硬退库后被清码 /
+	// 全新未刷码），让平台感知设备在线，已认领则恢复管理通道（ADR-0006 §3 与 ping 重新认领协作）。
+	// ping 返回 unknown 时其内部 fallback 仍会写「请刷入线路码」，提示不丢。
 	if !hasLineCode {
-		if !hasToken {
-			r.writeIdle("请刷入线路码")
-			return
-		}
 		if len(servers) == 0 {
 			r.writeIdle("缺少控制平台地址")
 			return
@@ -892,6 +891,37 @@ func (r *Runner) applyDeviceCommand(cmd *controlplane.DeviceCommand) map[string]
 			"action":     cmd.Action,
 			"desired":    desired,
 			"switched":   switched,
+		}
+	case "flash_line_code":
+		// 平台改线后下发新线路码：写入 activation.b32（权威存储）并重置 token/state，
+		// 下一轮 tick 检测到本地码与 state 不一致会自动重激活；此时平台 DB line_id 已先
+		// 更新为该线路，激活不会再撞 409（Issue 1）。
+		code := strings.TrimSpace(cmd.LineCodeB32)
+		if code == "" {
+			fmt.Printf("flash_line_code: empty line code, ignored\n")
+			return map[string]any{
+				"request_id": cmd.RequestID,
+				"status":     "ignored",
+				"action":     cmd.Action,
+				"message":    "empty line code",
+			}
+		}
+		if _, err := r.activation.Flash(code, true); err != nil {
+			fmt.Printf("flash_line_code failed: %v\n", err)
+			return map[string]any{
+				"request_id": cmd.RequestID,
+				"status":     "failed",
+				"action":     cmd.Action,
+				"message":    err.Error(),
+			}
+		}
+		fmt.Printf("flash_line_code applied: line code updated, re-activating next tick\n")
+		// 拆掉旧线路数据面，避免按旧线路继续转发；新线路配置待激活后下发。
+		r.decommissionDataplane("flash_line_code")
+		return map[string]any{
+			"request_id": cmd.RequestID,
+			"status":     "ok",
+			"action":     cmd.Action,
 		}
 	default:
 		fmt.Printf("unknown device command: %s\n", cmd.Action)

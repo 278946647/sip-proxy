@@ -13,6 +13,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from "antd";
@@ -396,6 +397,15 @@ export function LineDetailPage() {
                 <Link to={`/client-devices/${line.clientDeviceId}`}>
                   {line.clientDeviceName || `#${line.clientDeviceId}`}
                 </Link>
+              ) : line.egressDeviceId ? (
+                <Tooltip title="该线路被设备用作分流出口，已被独占占用，不可再分配给其他设备">
+                  <Tag color="orange">
+                    出口占用：
+                    <Link to={`/client-devices/${line.egressDeviceId}`}>
+                      {line.egressDeviceName || `#${line.egressDeviceId}`}
+                    </Link>
+                  </Tag>
+                </Tooltip>
               ) : (
                 "未绑定"
               )}

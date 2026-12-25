@@ -263,6 +263,15 @@ func CollectExtended(cfg *config.Config, controlPlaneURL string, reachable bool)
 		"dns":                     DNSProbe("127.0.0.1", config.DefaultMosDNS),
 		"egress":                  EgressStatus(cfg),
 	}
+	// 上报盒子实际应用的配置版本，供平台判断盒子是否已应用当前线路的配置。
+	// ADR-0005 D10 延伸：换线/切协议的 apply 窗口内，盒子 egress.actual 仍是旧
+	// 线路残留，平台据此（applied_version != current_config_version）跳过
+	// line.transport 自动同步，避免把旧协议污染到新线路上。
+	if st := readJSON(cfg.Paths.StateFile); st != nil {
+		if v, ok := st["applied_version"].(string); ok && strings.TrimSpace(v) != "" {
+			m["applied_version"] = v
+		}
+	}
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		var ips []string
 		for _, a := range addrs {

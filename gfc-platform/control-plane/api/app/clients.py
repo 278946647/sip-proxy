@@ -35,9 +35,17 @@ from .models import (
     DeviceEgress,
     FlowStat,
     Line,
+    Node,
     OperationLog,
     RuntimeArtifact,
     TransportSwitchLog,
+)
+from .awg_util import (
+    allocate_inner_ip,
+    encrypt_secret,
+    ensure_node_awg_config,
+    generate_keypair,
+    generate_preshared_key,
 )
 from .schemas import (
     ClientActivateIn,
@@ -271,6 +279,12 @@ async def activate_client(
         session.add(device)
         await session.flush()
         await _ensure_reverse_ports(session, device)
+
+    # 重激活/换绑后强制盒子重新拉取新线路配置；current_config_version 置 None 标记
+    # 「配置未应用」收敛窗口——期间心跳 egress.actual 是旧线路残留，不能回写
+    # line.transport（见 _sync_line_transport_from_device 的 applied_version 守卫）。
+    # 与 admin 改线（admin.py update_client_device）保持一致。
+    device.current_config_version = None
 
     raw_token = new_token("client")
     secrets_cfg = load_token_secrets()
@@ -628,6 +642,64 @@ def _box_egress_to_platform_transport(box_value: str) -> str | None:
     return None
 
 
+async def _ensure_active_awg_peer(session: AsyncSession, line: Line) -> bool:
+    """保证线路存在一个 active 的 awg peer；缺失则就地预置。
+
+    镜像 create_line / reapply_awg 的 transport=awg 预置块，守住不变量
+    「transport=awg ⇔ 存在 active peer」。否则盒子 /me/config 会持续
+    409（awg peer missing）死循环，隧道永远起不来。预置失败（节点不支持
+    awg / 地址池耗尽）返回 False，调用方不应把 transport 翻到 awg。
+    """
+    peer = (
+        await session.execute(
+            select(AwgPeer).where(AwgPeer.line_id == line.id).limit(1)
+        )
+    ).scalars().first()
+    if peer and (peer.status or "active") == "active":
+        return True
+    node = await session.get(Node, line.node_id)
+    if not node:
+        return False
+    try:
+        awg_cfg = ensure_node_awg_config(
+            node.awg_config_json, node.awg_pool_cidr or "10.66.0.0/16"
+        )
+    except Exception:
+        return False
+    node.awg_config_json = json.dumps(awg_cfg, ensure_ascii=False)
+    node.awg_capable = True
+    session.add(node)
+    existing = (
+        await session.execute(select(AwgPeer).where(AwgPeer.node_id == node.id))
+    ).scalars().all()
+    used = [p.inner_ip for p in existing if (p.status or "active") != "revoked"]
+    try:
+        inner_ip = allocate_inner_ip(
+            node.awg_pool_cidr or "10.66.0.0/16",
+            used,
+            server_inner_ip=str(awg_cfg.get("serverInnerIp") or "").split("/")[0],
+        )
+    except Exception:
+        return False
+    private_key, public_key = generate_keypair()
+    session.add(
+        AwgPeer(
+            line_id=line.id,
+            node_id=node.id,
+            inner_ip=inner_ip,
+            public_key=public_key,
+            private_key_enc=encrypt_secret(private_key),
+            preshared_key_enc=encrypt_secret(generate_preshared_key()),
+            status="active",
+            key_version=1,
+        )
+    )
+    line.awg_inner_ip = inner_ip
+    line.awg_params_version = int(awg_cfg.get("paramsVersion") or 1)
+    session.add(line)
+    return True
+
+
 async def _sync_line_transport_from_device(
     session: AsyncSession, device: ClientDevice, metrics: dict
 ) -> None:
@@ -654,13 +726,16 @@ async def _sync_line_transport_from_device(
     )
     if target is None:
         return
-    # 平台在途切换指令期间不覆盖平台意图（防回环）
+    # 平台在途切换指令期间不覆盖平台意图（防回环）。
+    # switch_egress：平台发起的协议切换在途；flash_line_code：平台改线在途——
+    # 盒子尚未写码/重激活/拉取并应用新线路配置，其 egress.actual 仍是旧线路残留，
+    # 不能同步到 device.line_id 指向的新线路上（vless 被翻成 awg 的根因）。
     if device.pending_device_command_json:
         try:
-            if (
-                str(json.loads(device.pending_device_command_json).get("action") or "")
-                == "switch_egress"
-            ):
+            action = str(
+                json.loads(device.pending_device_command_json).get("action") or ""
+            )
+            if action in ("switch_egress", "flash_line_code"):
                 return
         except (json.JSONDecodeError, ValueError):
             pass
@@ -716,9 +791,41 @@ async def _sync_line_transport_from_device(
         settle_age = (utc_now() - ensure_utc(latest.verified_at)).total_seconds()
         if settle_age < SWITCH_SETTLE_TTL and target != intended:
             return
+    # 收敛守卫（ADR-0005 D10 延伸，修复换线后 stale actual 污染新线路）：
+    # 盒子 egress.actual 只有在盒子已应用「当前线路」配置时才可信。
+    #   - current_config_version 守卫：device.current_config_version 为 None
+    #     表示平台刚激活/改线/改配置，强制盒子重拉（见 activate / admin 改线写入
+    #     current_config_version=None 的所有位置）。此时盒子实际仍跑旧线路数据面，
+    #     actual 不可信，无条件跳过。注意：激活后、新 bundle 应用前盒子上报的
+    #     applied_version 为空（activate 响应不带 applied_version，client_state
+    #     尚未写入新版本），若把 None 判断嵌套在「盒子上报了 applied_version」
+    #     条件内会漏过此窗口——这正是 2026-12-25 二次换码 awg→reality 仍发生
+    #     翻转的根因（上一轮只在盒子已跑目标协议时验证，actual 与 line.transport
+    #     本就一致，守卫未被触发，属假阳性）。
+    #   - applied_version 守卫：盒子已上报 applied_version 时，与平台最后下发
+    #     版本对比，不一致说明盒子拉到了新配置但尚未应用（pull→apply 窗口），跳过。
+    #     老盒子不上报 applied_version 时不拦截（向后兼容，回退原有行为）。
+    #   - drift 守卫：actual 与 desired 不一致（apply 窗口路由重启瞬态 / 换线 apply 中）
+    #     时 actual 不可信，等盒子收敛后再同步。两者任一无法映射已知协议则不判定
+    #     （空 actual 已在上方 D10① 返回，desired 缺失/不可映射不拦截）。
+    cur = device.current_config_version
+    if cur is None:
+        return
+    box_applied = (metrics or {}).get("applied_version")
+    if isinstance(box_applied, str) and box_applied.strip():
+        if str(cur).strip() != box_applied.strip():
+            return
+    desired_target = _box_egress_to_platform_transport(egress.get("desired"))
+    if desired_target is not None and target != desired_target:
+        return
     line = await session.get(Line, device.line_id)
     if line is None or (line.transport or "reality") == target:
         return
+    # 不变量：翻到 awg 前必须有 active peer，否则 /me/config 409 死循环、
+    # 隧道永不 up（line 15 事故根因）。预置失败则保持原 transport，不翻转。
+    if target == "awg":
+        if not await _ensure_active_awg_peer(session, line):
+            return
     before = line.transport or "reality"
     before_override = line.transport_override
     now = utc_now()
@@ -896,6 +1003,7 @@ async def client_heartbeat(
                     download_path=pending.get("downloadPath"),
                     download_url=pending.get("downloadUrl"),
                     target=pending.get("target"),
+                    line_code_b32=pending.get("lineCode"),
                 )
         except json.JSONDecodeError:
             pass

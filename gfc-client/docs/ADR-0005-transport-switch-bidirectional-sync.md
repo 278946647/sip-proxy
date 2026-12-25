@@ -73,6 +73,7 @@
 - 盒子 `metrics.egress` map 新增键：`tun_up`(bool)、`singbox_ok`(bool)。
 - `TransportSwitchLog.operator_id` 取值扩展：具体用户名 = 平台发起；`system` = 盒子发起自动同步。
 - `pending_device_command_json` 新增 action 取值：`switch_egress`，字段 `{action, requestId, target}`。
+- `pending_device_command_json` 新增 action 取值：`flash_line_code`（二次刷码/换绑修复），字段 `{action, requestId, lineCode}`。平台 `update_client_device` 改线成功后排队；盒子心跳收到后写入 `activation.b32`（线路意图权威存储，PROJECT_CONSTRAINTS）并重置 token/state 触发重激活。时序保证：平台先落库 `line_id` 再推码，故盒子重激活时 `existing.line_id == line.id`，不会触发 409。盒子执行后 ack，平台清 `pending_device_command_json`。
 
 ### 3.3 与现有 ADR 的关系
 
@@ -199,3 +200,72 @@
 | 4. 重启回归（Risk 1 收口） | ✅ PASS（双向） | **awg→reboot→awg**：上线后 desired 立即=awg，actual 恢复 awg，无 vless 停留；**vless→reboot→vless**：desired 立即=vless，actual 恢复 vless，无 awg 停留。两次均无平台误回退。证明 `egress.json desired` 跨重启持久化与 applied transport 一致。 |
 
 最终稳态：盒子 actual=awg / desired=awg / awg0 up / drift=false，平台 line3=awg。
+
+---
+
+## 10. 迭代 3（2026-12-25）：二次换码 stale actual 污染新线路 — 收敛守卫收口
+
+> 现场复现（103.78.41.16 测试平台 + 盒子 192.168.88.184，device 2 / line 16↔17）：盒子从 awg 线路换绑到 reality 线路后，`line.transport` 被自动同步翻回 awg（`transport_switch_logs` id=6，operator=system，reason=`box_auto_sync: device reported egress actual/desired=awg`），盒子随即拉到 awg bundle、收敛到错误的 awg。换线失败。
+
+### 10.1 根因
+
+二次换码流程（ADR-0006）：盒子 `notify-rebind` → 平台 `release-for-rebind` 置 `device.line_id=None` → 刷入新码 → 盒子 `/clients/activate` 绑定新线路 → 盒子重拉 config bundle → apply 新协议。
+
+在 `activate` 成功到盒子 apply 新 bundle 之间存在一个窗口：
+- 盒子数据面仍跑**旧线路**协议（`egress.actual` = 旧值，stale）；
+- `device.current_config_version` 被 `activate` 置 `None`（强制重拉，见下）；
+- 盒子上报的 `applied_version` **为空**（activate 响应不带 `applied_version`，`client_state` 尚未写入新版本，要等 bundle apply 成功才写）。
+
+平台心跳 `_sync_line_transport_from_device` 在此窗口内若信任 `egress.actual`，就会把**新线路**的 `transport` 改成旧协议——D3 的盒子→平台自动回写在不该触发时触发了。
+
+### 10.2 决策（D10 延伸：收敛守卫）
+
+在 `_sync_line_transport_from_device` 内、任何 `line.transport` 写入之前，加三道守卫（按顺序，任一命中即 return，不翻转）：
+
+| 守卫 | 判定 | 覆盖窗口 |
+|------|------|----------|
+| **G1 current_config_version 守卫** | `device.current_config_version is None` → 跳过 | activate / admin 改线 / 改配置强制重拉后，盒子尚未拉到当前配置（**无条件**跳过，不依赖盒子是否上报 applied_version） |
+| **G2 applied_version 守卫** | 盒子上报了 `applied_version` 且 ≠ `current_config_version` → 跳过 | 盒子已拉到新配置但尚未 apply（pull→apply 窗口） |
+| **G3 drift 守卫** | `egress.actual` ≠ `egress.desired`（两者均可映射已知协议）→ 跳过 | apply 末期路由重启瞬态 / 换线 apply 中 actual 不可信 |
+
+配套：
+- `activate`（clients.py）绑定成功后置 `device.current_config_version = None`，让盒子重拉；admin 改线（admin.py 多处）同样置 None。这是 G1 能生效的前提——**所有写入 `current_config_version=None` 的位置语义统一 = "盒子必须重新拉取应用配置"**（grep 确认 14 处全部是 activate / 强制重拉，无其他含义）。
+- 盒子 `stats.CollectExtended` 上报 `applied_version`（读 `client_state.applied_version`，非空才上报），供 G2 判定。老盒子不上报 → G2 不拦截（向后兼容，回退原行为）。
+
+**关键实现约束（本次翻车根因）**：G1（`cur is None`）的判断**必须独立于"盒子是否上报 applied_version"**，不能嵌套在 G2 的 `isinstance(box_applied, str)` 条件内。因为激活后、新 bundle apply 前盒子 `applied_version` 为空，若把 `cur is None` 写在该条件内，此窗口会被漏过 → stale actual 仍翻转新线路。初版守卫正是犯了这个错（见 10.4 假阳性教训）。
+
+### 10.3 与已有决策的关系
+
+- **D10**（忽略空 actual + verified 后 settle 窗口）覆盖的是「平台发起切换」的 apply 瞬态；本节 G1–G3 覆盖的是「二次换码 / 改线」的 stale actual 窗口，两者互补，不冲突。
+- **D4**（pending 指令在途不覆盖）仍保留：`flash_line_code` / `switch_egress` 在途时同样跳过同步，守卫在其之后。
+- **D8**（reapply_awg 置 current_config_version=None）已是 G1 的同类语义，本节把该语义泛化到 activate 与所有改线入口。
+
+### 10.4 验证（2026-12-25 测试环境，device 2 / line 16↔17）
+
+**A/B 对照（同一场景，修复前后）**：盒子跑 awg、line 17 目标 reality、`device.current_config_version=None`。
+
+| 时刻 | 版本 | 结果 |
+|---|---|---|
+| 04:47:38 | 修复前（G1 嵌套在 applied_version 条件内） | line 17 被翻 reality→awg（switch log id=6），盒子收敛到错误 awg |
+| 04:55:21→04:57:37 | 修复后（G1 独立） | **无翻转**，line 17 保持 reality，盒子正确收敛 `actual=vless / drift=false`，applied_version=`d91a9eb4` |
+
+**二次换码双向闭环（真实 notify-rebind → 刷码 → activate → 收敛）**：
+
+| 方向 | 结果 | 证据 |
+|---|---|---|
+| reality(line17) → awg(line16) | ✅ 无翻转，盒子收敛 awg | device line_id=16、applied=`8a61a4fa`、actual=awg drift=false；line16 保持 awg |
+| awg(line16) → reality(line17) | ✅ 无翻转，盒子收敛 vless | device line_id=17、applied=`d91a9eb4`、actual=vless drift=false；line17 保持 reality |
+
+全程 `transport_switch_logs` 无 id≥7 的新记录（基线 max id=6）。
+
+**假阳性验证教训（最重要）**：上一轮"验证通过"是假阳性——测试时盒子本就跑目标协议（actual 与 line.transport 一致），守卫根本没被触发。**验证换线/切协议的防污染逻辑，必须构造 `盒子 actual ≠ 线路目标 transport` 的真实窗口**（从一条 awg 线路换绑到 reality 线路，反之亦然），否则等于没测。
+
+### 10.5 已知遗留（不在本次 hotfix 范围）
+
+**同线重刷不重激活**：`release-for-rebind` 只置 `device.line_id=None`，**不失效 client_token**；盒子 runner 仅在刷入码的 `lineId != state.LineID` 时才丢 token 重激活（runner.go tick）。故释放后若刷入**同一条线路**的码（want==current），token 仍有效 → 心跳 200 → 不触发重激活 → device 永远停在 `line_id=None`（换线换回原线路不生效）。runner 的 401→清状态路径不会触发（token 未失效）。
+
+**修复建议**（二选一，需改盒子二进制 + OTA，单独迭代）：
+1. `notifyRebind` 在 `ReleaseForRebind` 成功后清除本地 `client_state`（token），使下一跳无 token → 有线路码即重激活（同码/异码都生效）；或
+2. runner tick 增加判定：平台返回设备已释放（如心跳响应带 `released=true` 或 token 被 rotate）时丢 token 重激活。
+
+用户规避：释放后刷一条**不同**线路的码即可正常换绑。

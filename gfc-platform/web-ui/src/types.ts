@@ -45,6 +45,10 @@ export type LineListItem = {
   lineType: string;
   clientDeviceId: number | null;
   clientDeviceName: string | null;
+  // 线路被设备当作分流出口（device_egress secondary）占用时的信息；主线路绑定见 clientDevice*。
+  egressDeviceId: number | null;
+  egressDeviceName: string | null;
+  egressRole: string | null;
   transport: "reality" | "awg";
   awgInnerIp: string | null;
   awgParamsVersion: number | null;
@@ -454,6 +458,9 @@ export function mapLineItem(raw: Record<string, unknown>): LineListItem {
     lineType: (raw.line_type as string) || "client",
     clientDeviceId: (raw.client_device_id as number | null) ?? null,
     clientDeviceName: (raw.client_device_name as string | null) ?? null,
+    egressDeviceId: (raw.egress_device_id as number | null) ?? null,
+    egressDeviceName: (raw.egress_device_name as string | null) ?? null,
+    egressRole: (raw.egress_role as string | null) ?? null,
     transport: raw.transport === "awg" ? "awg" : "reality",
     awgInnerIp: (raw.awg_inner_ip as string | null) ?? null,
     awgParamsVersion: (raw.awg_params_version as number | null) ?? null,

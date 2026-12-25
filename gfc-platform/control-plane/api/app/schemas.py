@@ -239,6 +239,11 @@ class LineListItem(BaseModel):
     line_type: str
     client_device_id: int | None = None
     client_device_name: str | None = None
+    # 线路被某设备当作分流出口（device_egress，role=secondary）占用时的信息。
+    # 一条线路在 device_egress.line_id 上唯一，故最多一个占用者；主线路绑定见 client_device_*。
+    egress_device_id: int | None = None
+    egress_device_name: str | None = None
+    egress_role: str | None = None
     transport: str = "reality"
     awg_inner_ip: str | None = None
     awg_params_version: int | None = None
@@ -724,6 +729,7 @@ class DeviceCommandOut(BaseModel):
     download_path: str | None = None
     download_url: str | None = None
     target: str | None = None  # switch_egress 目标协议（awg/vless），ADR-0005 D2
+    line_code_b32: str | None = None  # flash_line_code：平台改线后下发的新线路码，盒子写入 activation.b32
 
 
 class ClientHeartbeatResponse(BaseModel):

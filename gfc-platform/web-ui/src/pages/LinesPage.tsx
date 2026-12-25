@@ -9,6 +9,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from "antd";
@@ -377,12 +378,30 @@ export function LinesPage() {
             key: "clientDeviceName",
             title: "客户端",
             dataIndex: "clientDeviceName",
-            render: (name: string | null, r: LineListItem) =>
-              r.clientDeviceId ? (
-                <Link to={`/client-devices/${r.clientDeviceId}`}>{name || `#${r.clientDeviceId}`}</Link>
-              ) : (
-                <Typography.Text type="secondary">未绑定</Typography.Text>
-              ),
+            render: (_name: string | null, r: LineListItem) => {
+              if (r.clientDeviceId) {
+                return (
+                  <Link to={`/client-devices/${r.clientDeviceId}`}>
+                    {r.clientDeviceName || `#${r.clientDeviceId}`}
+                  </Link>
+                );
+              }
+              // 主线路未绑定，但可能被某设备当作分流出口（secondary egress）独占占用，
+              // 不能显示为「未绑定」误导管理员重复分配（device_egress.line_id 唯一）。
+              if (r.egressDeviceId) {
+                return (
+                  <Tooltip title="该线路被设备用作分流出口，已被独占占用，不可再分配给其他设备">
+                    <Tag color="orange">
+                      出口占用：
+                      <Link to={`/client-devices/${r.egressDeviceId}`}>
+                        {r.egressDeviceName || `#${r.egressDeviceId}`}
+                      </Link>
+                    </Tag>
+                  </Tooltip>
+                );
+              }
+              return <Typography.Text type="secondary">未绑定</Typography.Text>;
+            },
           },
           {
             key: "labels",

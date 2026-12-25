@@ -459,7 +459,30 @@ def normalize_line_labels(labels: list[str] | None) -> str | None:
     return json.dumps(out, ensure_ascii=False) if out else None
 
 
-def _line_to_list_item(line: Line) -> LineListItem:
+async def _egress_occupancy_map(
+    session: AsyncSession, line_ids: list[int]
+) -> dict[int, dict[str, Any]]:
+    """统计给定线路被哪些设备当作分流出口（device_egress）占用。
+
+    只统计 is_enabled=True 的出口（orphan 的会被盒子清理，不计入有效占用）。
+    device_egress.line_id 有唯一约束，故每条线路最多一个占用者。
+    用于线路列表/详情展示，避免把已被出口占用的线路误显示为「未绑定」。
+    """
+    if not line_ids:
+        return {}
+    stmt = (
+        select(DeviceEgress.line_id, DeviceEgress.role, ClientDevice.id, ClientDevice.name)
+        .join(ClientDevice, ClientDevice.id == DeviceEgress.device_id)
+        .where(DeviceEgress.line_id.in_(line_ids))
+        .where(DeviceEgress.is_enabled.is_(True))
+    )
+    out: dict[int, dict[str, Any]] = {}
+    for row in (await session.execute(stmt)).all():
+        out[row.line_id] = {"device_id": row.id, "device_name": row.name, "role": row.role}
+    return out
+
+
+def _line_to_list_item(line: Line, egress: dict | None = None) -> LineListItem:
     device = line.client_device
     # ADR-0005 / AC-11：把盒子心跳上报的主出口 actual 透出给前端，用于展示
     # 平台选择与盒子实际是否一致（盒子值为 awg/vless，前端再映射到 reality）。
@@ -490,6 +513,9 @@ def _line_to_list_item(line: Line) -> LineListItem:
         line_type=line.line_type or "client",
         client_device_id=device.id if device else None,
         client_device_name=device.name if device else None,
+        egress_device_id=egress.get("device_id") if egress else None,
+        egress_device_name=egress.get("device_name") if egress else None,
+        egress_role=egress.get("role") if egress else None,
         transport=getattr(line, "transport", None) or "reality",
         awg_inner_ip=getattr(line, "awg_inner_ip", None),
         awg_params_version=getattr(line, "awg_params_version", None),
@@ -989,8 +1015,11 @@ async def list_lines(
 
     stmt = stmt.order_by(Line.id.desc()).offset((page - 1) * page_size).limit(page_size)
     rows = (await session.execute(stmt)).scalars().all()
+    egress_map = await _egress_occupancy_map(session, [r.id for r in rows])
 
-    return PaginatedLines(total=total, items=[_line_to_list_item(r) for r in rows])
+    return PaginatedLines(
+        total=total, items=[_line_to_list_item(r, egress_map.get(r.id)) for r in rows]
+    )
 
 
 @router.get("/lines/{line_id}", response_model=LineDetailOut)
@@ -1013,7 +1042,8 @@ async def get_line(line_id: int, session: AsyncSession = Depends(get_session)) -
     if (line.line_type or "client") == "client" and node:
         await _sync_line_code(session, line, node)
     peer = await _awg_peer_for_line(session, line.id)
-    base = _line_to_list_item(line)
+    egress_map = await _egress_occupancy_map(session, [line.id])
+    base = _line_to_list_item(line, egress_map.get(line.id))
     return LineDetailOut(
         **base.model_dump(),
         source_cidrs=[c.strip() for c in line.source_cidrs.split(",") if c.strip()],
@@ -1479,9 +1509,12 @@ async def reapply_awg(
     current = getattr(line, "transport", None) or "reality"
     if current != body.expected_from_transport:
         raise HTTPException(409, f"transport 已变化: current={current}")
-    if current == "awg":
-        raise HTTPException(400, "当前已是 awg")
     peer = await _awg_peer_for_line(session, line.id)
+    has_active_peer = bool(peer) and (peer.status or "active") == "active"
+    # transport=awg 但无 active peer 是半残态（不变量被破坏，/me/config 会
+    # 409 死循环），允许进入本流程修复（预置 peer）；已有 active peer 才拒绝。
+    if current == "awg" and has_active_peer:
+        raise HTTPException(400, "当前已是 awg")
     if not peer or (peer.status or "active") != "active":
         # Reality line with no live AWG peer yet: provision one now instead of
         # forcing a recreate. Mirrors the transport=awg branch of create_line.
@@ -3728,9 +3761,38 @@ async def update_client_device(
                 raise HTTPException(400, f"object group(s) not found: {missing}")
             device.subscribed_object_group_ids = json.dumps(ids)
 
+    prev_line_id = device.line_id
     for k, v in data.items():
         setattr(device, k, v)
     session.add(device)
+
+    # 改线后把新线路码推送给盒子（复用 ADR-0005 的 pending_device_command / 心跳下发通道）。
+    # 盒子的 activation.b32 是线路意图权威存储（PROJECT_CONSTRAINTS），平台只改 DB line_id
+    # 而不同步本地码，盒子 tick 会因本地码与 state 不一致强制重激活，撞上 409 死循环（Issue 1）。
+    # 这里先确保 line_code_b32 已生成再排队 flash_line_code；平台 DB line_id 已先更新为该线路，
+    # 盒子收到后重激活不会再 409。
+    if (
+        "line_id" in data
+        and data["line_id"] is not None
+        and data["line_id"] != prev_line_id
+        and line is not None
+    ):
+        node = await session.get(Node, line.node_id)
+        code = line.line_code_b32 or ""
+        if node is not None:
+            code = await _sync_line_code(session, line, node, commit=False)
+        if code:
+            device.current_config_version = None  # 强制盒子重新拉取新线路配置
+            device.pending_device_command_json = json.dumps(
+                {
+                    "action": "flash_line_code",
+                    "requestId": str(uuid.uuid4()),
+                    "lineCode": code,
+                },
+                ensure_ascii=False,
+            )
+            session.add(device)
+
     await _log_op(session, operator.username, "update_client_device", device.device_key)
     await session.commit()
     return await get_client_device(device_id, session)

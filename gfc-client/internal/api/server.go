@@ -866,7 +866,19 @@ func (s *Server) flashLegacy(c *gin.Context) {
 func (s *Server) getActivation(c *gin.Context) {
 	code, payload, err := s.activation.ReadActivation()
 	if err != nil {
-		s.fail(c, 404, "not activated")
+		// 线路码文件缺失（软清除 ClearLineCode 后）≠ 未注册：token 仍保留在
+		// client_state.json，IsActivated() 为 true。返回 200 而非 404，让前端
+		// 拿到 registered 以启用「换码通知」按钮（ADR-0006 §3）。真实解码错误
+		// （文件存在但损坏）仍按 404 处理。
+		if !os.IsNotExist(err) {
+			s.fail(c, 404, "not activated")
+			return
+		}
+		s.ok(c, map[string]any{
+			"code_present": false,
+			"registered":   s.activation.IsActivated(),
+			"payload":      nil,
+		})
 		return
 	}
 	s.ok(c, map[string]any{
@@ -877,7 +889,12 @@ func (s *Server) getActivation(c *gin.Context) {
 }
 
 func (s *Server) clearActivation(c *gin.Context) {
-	if err := s.activation.Clear(); err != nil {
+	// 清除激活 = 软清除：只删线路码，保留 token / 平台地址 / 已下发配置包。
+	// 这样 registered 仍为 true，前端「换码通知」按钮立即可用（ADR-0006 §3）；
+	// 盒子继续心跳，待用户点换码通知 → 平台 release-for-rebind 清 line_id 后再刷入新码。
+	// 若用 Clear() 会删掉 token，导致 registered 变 false、按钮置灰，且无码无 token 时
+	// runner 走 ping 生命线重新认领——多此一举且与 ADR-0006 冲突。
+	if err := s.activation.ClearLineCode(); err != nil {
 		s.fail(c, 500, err.Error())
 		return
 	}
