@@ -49,9 +49,15 @@ ensure_gfc_package_index() {
 ensure_web_dist() {
   local builder="${GFC_REPO}/deploy/build-web.sh"
   [[ -f "$builder" ]] || die "missing $builder"
-  log "ensure web/dist fresh (auto build web when src changed)"
-  bash "$builder" || die "web build failed (see deploy/build-web.sh)"
+  # 固件/发布构建强制重编前端（GFC_FORCE_WEB=1），绝不信任缓存 dist——v2.2.2 与
+  # v2.3.0-r3 都因打包复用了陈旧 web/dist，导致已修复的界面静默丢失。增量跳过只给
+  # 本地开发用；发布产物必须与当前源码一一对应。
+  log "ensure web/dist fresh (firmware build: force rebuild, never trust cached dist)"
+  GFC_FORCE_WEB=1 bash "$builder" || die "web build failed (see deploy/build-web.sh)"
   [[ -f "${GFC_REPO}/web/dist/index.html" ]] || die "web/dist/index.html missing after build"
+  local built
+  built="$(cat "${GFC_REPO}/web/dist/.gfc-build-hash" 2>/dev/null || true)"
+  [[ -n "$built" ]] || die "web/dist missing build-hash marker — dist is stale/untrusted"
 }
 
 # Remove both CONFIG_PACKAGE_foo=... and "# CONFIG_PACKAGE_foo is not set" so =y wins.

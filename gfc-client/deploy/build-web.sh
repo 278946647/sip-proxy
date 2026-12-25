@@ -8,6 +8,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STAMP="$ROOT/web/.gfc-web-stamp"
+# 权威的"dist 是否与当前源码匹配"标记必须住在 dist 内部，不能是 dist 外的旁挂文件。
+# 旁挂 stamp（.gfc-web-stamp）可能与 dist 脱节：某次构建 stamp 写了、dist 却没真更新，
+# 之后每次打包都会命中 skip、把陈旧管理台静默装进固件（v2.2.2 / v2.3.0-r3 均踩此坑）。
+# dist 内部的标记与 dist 同生共灭，不可能比它描述的产物更新。
+DIST_STAMP="$ROOT/web/dist/.gfc-build-hash"
 
 # 参与哈希的输入：web/src 下全部文件 + 构建配置文件。
 # 注意不要包含 dist / node_modules，否则每次构建都会自己把自己算成"变更"。
@@ -39,8 +44,8 @@ publish_static() {
 HASH="$(web_src_hash)"
 SHORT="${HASH:0:12}"
 
-if [ "${GFC_FORCE_WEB:-0}" != "1" ] && [ -f "$STAMP" ] && [ -f "$ROOT/web/dist/index.html" ] \
-	&& [ "$(cat "$STAMP" 2>/dev/null)" = "$HASH" ]; then
+if [ "${GFC_FORCE_WEB:-0}" != "1" ] && [ -f "$DIST_STAMP" ] && [ -f "$ROOT/web/dist/index.html" ] \
+	&& [ "$(cat "$DIST_STAMP" 2>/dev/null)" = "$HASH" ]; then
 	echo "==> web/dist up to date (src $SHORT), skip build"
 	publish_static
 	exit 0
@@ -60,4 +65,5 @@ fi
 npm run build
 
 printf '%s\n' "$HASH" >"$STAMP"
+printf '%s\n' "$HASH" >"$DIST_STAMP"
 publish_static

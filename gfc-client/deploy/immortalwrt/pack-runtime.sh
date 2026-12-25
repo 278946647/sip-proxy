@@ -96,17 +96,18 @@ if [ -x "$ROOT/bin/wstunnel" ]; then
 fi
 cp -a "$ROOT/deploy" "$STAGE/gfc-client/app/"
 cp -a "$ROOT/share" "$STAGE/gfc-client/app/"
-# Admin console (Vue SPA). build-web.sh 自带源码哈希判断：源码没变时直接跳过，
-# 有变更才真正 npm build，保证 OTA 包里不会混进陈旧前端。
+# Admin console (Vue SPA). OTA/runtime 包强制重编前端（GFC_FORCE_WEB=1），
+# 绝不复用缓存 dist——v2.3.0-r3 就是打包复用了陈旧 dist，已修复的界面没进包。
 if [[ "${SKIP_WEB:-0}" != "1" && -f "$ROOT/deploy/build-web.sh" ]]; then
-  echo "==> ensure web/dist fresh"
-  bash "$ROOT/deploy/build-web.sh"
+  echo "==> ensure web/dist fresh (force rebuild)"
+  GFC_FORCE_WEB=1 bash "$ROOT/deploy/build-web.sh"
 fi
 if [[ -d "$ROOT/web/dist" ]]; then
   cp -a "$ROOT/web/dist" "$STAGE/gfc-client/app/web"
 else
   if [[ "${SKIP_WEB:-0}" != "1" ]]; then
-    echo "WARN: $ROOT/web/dist not found — admin console omitted (run: bash deploy/build-web.sh)" >&2
+    echo "ERROR: $ROOT/web/dist not found after build — refusing to ship runtime without admin console" >&2
+    exit 1
   fi
 fi
 printf '%s\n' "$VERSION" >"$STAGE/gfc-client/app/VERSION"
