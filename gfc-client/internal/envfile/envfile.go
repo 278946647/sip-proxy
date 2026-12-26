@@ -27,6 +27,26 @@ func Set(path, key, value string) error {
 	return writeLines(path, lines)
 }
 
+// Get returns the trimmed value of key from a shell env file, or "" if the
+// file is missing or the key is absent. Reading the file on demand (instead of
+// relying on the process environment snapshot) lets callers observe values
+// written at runtime by other components (e.g. activation flashing a line code
+// that sets SERVER_URL) without a process restart.
+func Get(path, key string) string {
+	lines, err := readLines(path)
+	if err != nil {
+		return ""
+	}
+	prefix := key + "="
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+		}
+	}
+	return ""
+}
+
 // Unset removes key=value from a shell env file. Missing file is not an error.
 func Unset(path, key string) error {
 	lines, err := readLines(path)

@@ -1681,18 +1681,27 @@ func (s *Server) controlPlaneClient() (*controlplane.Client, error) {
 	if err != nil || st == nil || strings.TrimSpace(st.ClientToken) == "" {
 		return nil, fmt.Errorf("设备未激活或缺少 client token，无法拉取控制平台制品")
 	}
-	urls := controlPlaneURLsFromEnv()
+	urls := s.controlPlaneURLs()
 	if len(urls) == 0 {
 		return nil, fmt.Errorf("未配置 SERVER_URL，无法连接控制平台")
 	}
 	return controlplane.New(urls, st.ClientToken)
 }
 
-func controlPlaneURLsFromEnv() []string {
+// controlPlaneURLs resolves the control-plane URLs from the env file first
+// (the source of truth, updated at runtime by activation/agent when a line code
+// is flashed), falling back to the process environment. Reading the file on
+// each call keeps the api in sync after a re-flash writes SERVER_URL without
+// requiring an api process restart.
+func (s *Server) controlPlaneURLs() []string {
 	var out []string
 	for _, key := range []string{"SERVER_URL", "SERVER_URL_FALLBACK"} {
-		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-			out = append(out, v)
+		v := strings.TrimSpace(envfile.Get(s.cfg.Paths.EnvFile, key))
+		if v == "" {
+			v = strings.TrimSpace(os.Getenv(key))
+		}
+		if v != "" {
+			out = append(out, strings.TrimRight(v, "/"))
 		}
 	}
 	return out
