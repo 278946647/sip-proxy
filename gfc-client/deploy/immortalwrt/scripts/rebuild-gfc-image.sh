@@ -72,31 +72,39 @@ scrub_package_config_lines() {
 patch_immortalwrt_x86_grub_vga() {
   local mk="$IMT_SRC/target/linux/x86/image/Makefile"
   [[ -f "$mk" ]] || die "missing $mk (not an x86 ImmortalWrt tree?)"
-  if grep -q 'GFC_VGA_CONSOLE_LAST' "$mk"; then
-    log "x86 GRUB Makefile already has GFC_VGA_CONSOLE_LAST"
+  local need_vga=1 need_poll=1
+  grep -q 'GFC_VGA_CONSOLE_LAST' "$mk" && need_vga=0
+  grep -q 'GFC_DRM_POLL_OFF' "$mk" && need_poll=0
+  if [[ "$need_vga" -eq 0 && "$need_poll" -eq 0 ]]; then
+    log "x86 GRUB Makefile already has GFC_VGA_CONSOLE_LAST + GFC_DRM_POLL_OFF"
     return 0
   fi
   # Insert after the unconditional serial cmdline line (24.10+).
-  if grep -q 'GRUB_CONSOLE_CMDLINE += console=\$(GRUB_SERIAL)' "$mk"; then
-    # Portable: write patched file (GNU sed -i works on build host Linux).
-    local tmp
-    tmp="$(mktemp)"
-    awk '
-      { print }
-      /GRUB_CONSOLE_CMDLINE \+= console=\$\(GRUB_SERIAL\)/ && !done {
-        print ""
+  grep -q 'GRUB_CONSOLE_CMDLINE += console=\$(GRUB_SERIAL)' "$mk" \
+    || die "cannot patch $mk — GRUB_SERIAL cmdline line not found (ImmortalWrt layout changed?)"
+  local tmp
+  tmp="$(mktemp)"
+  NEED_VGA="$need_vga" NEED_POLL="$need_poll" awk '
+    { print }
+    /GRUB_CONSOLE_CMDLINE \+= console=\$\(GRUB_SERIAL\)/ && !done {
+      print ""
+      if (ENVIRON["NEED_VGA"] == "1") {
         print "# GFC_VGA_CONSOLE_LAST: /dev/console must be VGA (tty1), not serial-last."
         print "GRUB_CONSOLE_CMDLINE += console=tty1"
-        done=1
       }
-    ' "$mk" >"$tmp"
-    grep -q 'GFC_VGA_CONSOLE_LAST' "$tmp" \
-      || die "failed to inject GFC_VGA_CONSOLE_LAST into $mk"
-    mv "$tmp" "$mk"
-    log "patched $mk: append console=tty1 after serial (GFC_VGA_CONSOLE_LAST)"
-    return 0
-  fi
-  die "cannot patch $mk — GRUB_SERIAL cmdline line not found (ImmortalWrt layout changed?)"
+      if (ENVIRON["NEED_POLL"] == "1") {
+        print "# GFC_DRM_POLL_OFF: 关闭 DRM 连接器轮询，避免无效 EDID 每 10s 刷屏(尤其串口)。"
+        print "GRUB_CONSOLE_CMDLINE += drm_kms_helper.poll=0"
+      }
+      done=1
+    }
+  ' "$mk" >"$tmp"
+  [[ "$need_vga" -eq 0 ]] || grep -q 'GFC_VGA_CONSOLE_LAST' "$tmp" \
+    || die "failed to inject GFC_VGA_CONSOLE_LAST into $mk"
+  [[ "$need_poll" -eq 0 ]] || grep -q 'GFC_DRM_POLL_OFF' "$tmp" \
+    || die "failed to inject GFC_DRM_POLL_OFF into $mk"
+  mv "$tmp" "$mk"
+  log "patched $mk: console=tty1 (VGA last) + drm_kms_helper.poll=0"
 }
 
 # Merge GRUB-related .config knobs (timeout / console). Does NOT remove serial —
@@ -110,7 +118,7 @@ merge_gfc_boot_config() {
   scrub_package_config_lines .config "CONFIG_TARGET_SERIAL"
   {
     echo "CONFIG_GRUB_CONSOLE=y"
-    echo "CONFIG_GRUB_TIMEOUT=5"
+    echo "CONFIG_GRUB_TIMEOUT=3"
     echo 'CONFIG_TARGET_SERIAL="ttyS0"'
   } >>.config
   grep -q '^CONFIG_GRUB_CONSOLE=y$' .config || die "CONFIG_GRUB_CONSOLE not set after merge"
@@ -118,51 +126,114 @@ merge_gfc_boot_config() {
   log "merged gfc-boot.config + x86 GRUB VGA-last patch"
 }
 
-# OEM inittab for display-attached boxes (VMware / physical VGA).
-# Do NOT convert askfirst→respawn: respawn loops "open: No such file" when the
-# tty is missing (classic VMware without serial / before tty1 appears).
-# Drop ttyS0 + hvc0 gettys — no serial / Hyper-V console on typical GFC VMs.
+# 双控制台：VGA(tty1, respawn 常驻登录提示) + 串口(ttyS0, askfirst 可登录)。
+# - tty1 用 respawn：现场接显示器时 login 提示常驻，不需要按回车激活。
+# - ttyS0 用 askfirst：串口可登录（需 root 密码）；不要用 respawn，busybox init 在
+#   tty 缺失时会 "open: No such file" 死循环（经典 VMware 无串口场景）。
+# - hvc* 仍禁用（物理盒子无 Hyper-V 控制台）。
 patch_vga_inittab() {
   local root="$1"
   local f="$root/etc/inittab"
   [[ -f "$f" ]] || {
-    log "WARN: no $f — skip VGA inittab patch"
+    log "WARN: no $f — skip console inittab patch"
     return 0
   }
-  # Comment serial / hv console lines (keep for docs; procd ignores #).
-  sed -i -E \
-    -e 's|^ttyS[0-9]+::|# &|' \
-    -e 's|^hvc[0-9]+::|# &|' \
-    "$f"
-  # Ensure tty1 getty exists as askfirst (not respawn).
-  if grep -qE '^#?tty1::' "$f"; then
-    sed -i -E 's|^#?tty1::.*|tty1::askfirst:/usr/libexec/login.sh|' "$f"
+  # Comment Hyper-V console lines (keep for docs; procd ignores #).
+  sed -i -E 's|^hvc[0-9]+::|# &|' "$f"
+  # 恢复串口 getty（之前被注释 → 串口只能看日志、无法登录）。
+  if grep -qE '^#?[[:space:]]*ttyS[0-9]+::' "$f"; then
+    sed -i -E 's|^#?[[:space:]]*ttyS([0-9]+)::.*|ttyS\1::askfirst:/usr/libexec/login.sh|' "$f"
   else
-    echo 'tty1::askfirst:/usr/libexec/login.sh' >>"$f"
+    echo 'ttyS0::askfirst:/usr/libexec/login.sh' >>"$f"
   fi
-  # Undo any older OEM respawn mistake.
-  sed -i 's|^tty1::respawn:|tty1::askfirst:|' "$f"
-  log "patched $f: disable ttyS*/hvc*; tty1=askfirst"
-  grep -E '^(# )?tty|^hvc|^::' "$f" || true
+  # VGA 登录提示常驻。
+  if grep -qE '^#?[[:space:]]*tty1::' "$f"; then
+    sed -i -E 's|^#?[[:space:]]*tty1::.*|tty1::respawn:/usr/libexec/login.sh|' "$f"
+  else
+    echo 'tty1::respawn:/usr/libexec/login.sh' >>"$f"
+  fi
+  log "patched $f: tty1=respawn, ttyS0=askfirst, hvc*=off"
+  grep -E '^(# )?(tty|hvc)' "$f" || true
 }
 
 # After image pack: cmdline in grub.cfg must end with console=tty1 (not ttyS0).
 verify_image_grub_vga_console() {
-  local gz img tmpdir esp_loop root_dev
+  local gz line last
   gz="$(ls -1t "$IMT_SRC"/bin/targets/x86/64/*ext4*combined*efi*.img.gz 2>/dev/null | head -1 || true)"
   [[ -n "$gz" && -f "$gz" ]] || {
     log "WARN: no combined-efi img.gz — skip grub cmdline verify"
     return 0
   }
-  # Fast path: strings on gzip often still finds grub.cfg text.
-  if zcat "$gz" 2>/dev/null | strings | grep -E 'console=ttyS0[^ ]* console=tty1' >/dev/null; then
-    log "grub cmdline OK (tty1 after ttyS0) in $(basename "$gz")"
+  line="$(zcat "$gz" 2>/dev/null | strings | grep -m1 'root=PARTUUID=' || true)"
+  if [[ -z "$line" ]]; then
+    log "WARN: could not read cmdline via strings — check manually after flash: cat /proc/cmdline"
     return 0
   fi
-  if zcat "$gz" 2>/dev/null | strings | grep -E 'console=tty1[^ ]* console=ttyS0' >/dev/null; then
-    die "grub cmdline still serial-last in $(basename "$gz") — GFC_VGA_CONSOLE_LAST patch missing; rebuild after patch"
+  # 只认「最后一个 console=」：Linux 用最后一个作为 /dev/console。
+  # 注意不能简单 grep 'console=tty1 console=ttyS0'——正常 cmdline 前面本身
+  # 就有个 console=tty1，会被误判成 serial-last。
+  last="$(printf '%s\n' "$line" | tr ' ' '\n' | grep '^console=' | tail -1)"
+  if [[ "$last" != console=tty1* ]]; then
+    die "grub cmdline console order wrong (last=$last, need console=tty1 last) — GFC_VGA_CONSOLE_LAST patch missing"
   fi
-  log "WARN: could not confirm grub console order via strings — check manually after flash: cat /proc/cmdline"
+  if printf '%s\n' "$line" | tr ' ' '\n' | grep -qx 'console=ttyS0,115200n8'; then
+    log "grub cmdline OK: console=ttyS0,115200n8 + console=tty1 (last) in $(basename "$gz")"
+  else
+    log "WARN: console=ttyS0,115200n8 missing in cmdline — serial output may be off"
+  fi
+  if printf '%s\n' "$line" | tr ' ' '\n' | grep -qx 'drm_kms_helper.poll=0'; then
+    log "grub cmdline OK: drm_kms_helper.poll=0 (EDID spam off)"
+  else
+    log "WARN: drm_kms_helper.poll=0 missing in cmdline (EDID will spam every 10s)"
+  fi
+}
+
+# 上电无人值守引导：整机 UEFI 固件对【固定盘】不做 \\EFI\\BOOT\\BOOTX64.EFI 回退扫描，
+# 新镜像没有 NVRAM Boot#### 启动项 → 上电直接掉进内置 EFI Shell。该 Shell 会自动执行
+# 当前卷根目录的 startup.nsh（屏幕提示 "Press ESC in 1 seconds to skip startup.nsh"），
+# 因此把 startup.nsh 打进 FAT 引导分区即可免手工引导，且不依赖固件是否支持固定盘回退。
+# 实现见 scripts/inject-uefi-autoboot-nsh.py（纯 Python，无需 root / loop mount / mtools）。
+inject_uefi_autoboot_nsh() {
+  local gz raw rc rawsz
+  gz="$(ls -1t "$IMT_SRC"/bin/targets/x86/64/*ext4*combined*efi*.img.gz 2>/dev/null \
+    | grep -vE '/gfc-(os|build)-' | head -1 || true)"
+  if [[ -z "$gz" || ! -f "$gz" ]]; then
+    log "WARN: no combined-efi img.gz — skip startup.nsh inject"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    log "WARN: python3 missing — skip startup.nsh inject"
+    return 0
+  fi
+  raw="$(mktemp "${TMPDIR:-/tmp}/gfc-autoboot.XXXXXX")"
+  # OpenWrt 的 .img.gz 是多 member + 尾部填充，gunzip 会以 "trailing garbage ignored"
+  # 返回非 0，但解压内容是完整的 → 按输出大小判定成败，不看退出码。
+  gunzip -c "$gz" >"$raw" 2>/dev/null || true
+  rawsz="$(stat -c%s "$raw" 2>/dev/null || echo 0)"
+  if [[ "${rawsz:-0}" -lt 67108864 ]]; then
+    rm -f "$raw"
+    die "gunzip produced ${rawsz} bytes (too small) for $(basename "$gz")"
+  fi
+  rc=0
+  python3 "$GFC_DEPLOY/scripts/inject-uefi-autoboot-nsh.py" "$raw" || rc=$?
+  if [[ $rc -eq 2 ]]; then
+    rm -f "$raw"
+    log "WARN: startup.nsh inject skipped (unsupported layout) — $(basename "$gz")"
+    return 0
+  fi
+  if [[ $rc -ne 0 ]]; then
+    rm -f "$raw"
+    die "startup.nsh inject failed (rc=$rc) for $(basename "$gz")"
+  fi
+  # -n：不要把临时文件名/时间戳写进 gzip 头。否则 Windows 解压工具会用头里的
+  # FNAME（mktemp 的 gfc-autoboot.XXXXXX）给输出文件命名，得到 *.7nhqnV 这类怪后缀。
+  if ! gzip -9n -c "$raw" >"${gz}.tmp"; then
+    rm -f "$raw" "${gz}.tmp"
+    die "gzip repack failed for $(basename "$gz")"
+  fi
+  mv -f "${gz}.tmp" "$gz"
+  rm -f "$raw"
+  log "injected EFI startup.nsh (UEFI Shell auto-boot) into $(basename "$gz")"
 }
 
 merge_gfc_config() {
@@ -1889,13 +1960,14 @@ verify_manifest() {
   log "ORIG /etc/rc.common present (Enabling rc.common noise during build is OK)"
   [[ -x "$orig/usr/libexec/login.sh" || -x "$orig/bin/login" ]] \
     || die "ORIG missing login helper — inittab getty will fail with open errors"
-  if grep -qE '^tty1::respawn:' "$orig/etc/inittab" 2>/dev/null; then
-    die "ORIG inittab still has tty1::respawn (causes open spam) — patch_vga_inittab failed"
+  grep -qE '^tty1::respawn:/usr/libexec/login.sh' "$orig/etc/inittab" 2>/dev/null \
+    || die "ORIG inittab missing tty1::respawn getty — patch_vga_inittab failed"
+  grep -qE '^ttyS0::askfirst:/usr/libexec/login.sh' "$orig/etc/inittab" 2>/dev/null \
+    || die "ORIG inittab missing ttyS0::askfirst getty (serial console login) — patch_vga_inittab failed"
+  if grep -qE '^hvc[0-9]+::' "$orig/etc/inittab" 2>/dev/null; then
+    die "ORIG inittab still has active hvc* getty — patch_vga_inittab failed"
   fi
-  if grep -qE '^ttyS[0-9]+::' "$orig/etc/inittab" 2>/dev/null; then
-    die "ORIG inittab still has active ttyS* getty — patch_vga_inittab failed"
-  fi
-  log "ORIG inittab OK (no ttyS* getty, no tty1 respawn)"
+  log "ORIG inittab OK (tty1=respawn, ttyS0=askfirst, hvc off)"
   ls -lh bin/targets/x86/64/*ext4*combined*efi*.img.gz
 }
 
@@ -1957,6 +2029,7 @@ main() {
   force_rootfs
   build_image
   verify_manifest
+  inject_uefi_autoboot_nsh
   verify_image_grub_vga_console
   publish_versioned_image
   log "GFC firmware build OK"
