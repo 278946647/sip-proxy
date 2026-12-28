@@ -1020,6 +1020,11 @@ func (r *Runner) syncPlatformObjects(client *controlplane.Client) error {
 func (r *Runner) tryApplyPlatformDataplane() {
 	r.lastPlatformApplyAttempt = time.Now()
 	svc := policyrouting.NewService(r.cfg, r.policyRoutingEnv)
+	// 必须注入隧道解析器，否则 action=tunnel 的策略会在 resolveTunnel 处
+	// 报"隧道解析器未配置"而永久失败（与 api/Server.policyRouting 保持一致）。
+	if r.tunnels != nil {
+		svc.SetTunnelResolver(r.tunnels.Resolve)
+	}
 	res, err := svc.Apply(policyrouting.ApplyInput{})
 	// Apply 把数据面失败放在 res.DataplaneNote 里并返回 nil error，
 	// 所以必须同时检查 err 和 DataplaneApplied；未生效则保持 pending 重试.
