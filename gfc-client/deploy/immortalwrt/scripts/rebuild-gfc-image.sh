@@ -107,6 +107,66 @@ patch_immortalwrt_x86_grub_vga() {
   log "patched $mk: console=tty1 (VGA last) + drm_kms_helper.poll=0"
 }
 
+# 版本化补丁：$GFC_DEPLOY/patches/*.patch 对 ImmortalWrt 工作树做 git apply。
+# 目的：把 x86 镜像侧的改动（ESP 分区、cmdline）纳入 sip-proxy 版本管理，
+# 避免 185 上一次 git reset 就把修复冲掉。已应用则跳过；应用失败不中断，
+# 由后面的 patch_immortalwrt_x86_* 兜底保证结果。
+apply_immortalwrt_patches() {
+  local pdir="$GFC_DEPLOY/patches"
+  local cli="git -C $IMT_SRC"
+  [[ -d "$pdir" ]] || return 0
+  local p applied=0 skipped=0 failed=0
+  for p in "$pdir"/*.patch; do
+    [[ -f "$p" ]] || continue
+    if $cli apply --check "$p" >/dev/null 2>&1; then
+      if $cli apply "$p" >/dev/null 2>&1; then
+        log "applied immortalwrt patch: $(basename "$p")"
+        applied=$((applied + 1))
+      else
+        log "WARN: git apply failed: $(basename "$p") — 由脚本内 patch 兜底"
+        failed=$((failed + 1))
+      fi
+    elif $cli apply --reverse --check "$p" >/dev/null 2>&1; then
+      log "immortalwrt patch already applied: $(basename "$p")"
+      skipped=$((skipped + 1))
+    else
+      log "WARN: patch not applicable nor applied: $(basename "$p") — 由脚本内 patch 兜底"
+      failed=$((failed + 1))
+    fi
+  done
+  log "immortalwrt patches: applied=$applied skipped=$skipped failed=$failed"
+  return 0
+}
+
+# 兜底：确保 Build/combined 的 efi 分支传 KERNELPARTTYPE=ef（p1 = ESP）。
+# 依据：严格固件对内置盘只扫描 ESP 类型分区，否则上电回落 EFI Shell。
+patch_immortalwrt_x86_esp() {
+  local mk="$IMT_SRC/target/linux/x86/image/Makefile"
+  [[ -f "$mk" ]] || die "missing $mk (not an x86 ImmortalWrt tree?)"
+  if grep -q 'KERNELPARTTYPE=ef' "$mk"; then
+    log "x86 Makefile already passes KERNELPARTTYPE=ef (p1 = ESP)"
+    return 0
+  fi
+  python3 - "$mk" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+old = '$(if $(filter $(1),efi),GUID="$(IMG_PART_DISKGUID)")'
+new = '$(if $(filter $(1),efi),GUID="$(IMG_PART_DISKGUID)" KERNELPARTTYPE=ef)'
+if 'KERNELPARTTYPE=ef' in s:
+    print('already')
+    sys.exit(0)
+if old not in s:
+    sys.exit(3)
+open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+print('patched')
+PY
+  local rc=$?
+  [[ $rc -eq 0 ]] || die "failed to inject KERNELPARTTYPE=ef into $mk (rc=$rc)"
+  grep -q 'KERNELPARTTYPE=ef' "$mk" || die "KERNELPARTTYPE=ef still absent in $mk"
+  log "patched $mk: efi 分支 KERNELPARTTYPE=ef (p1 = ESP)"
+}
+
 # Merge GRUB-related .config knobs (timeout / console). Does NOT remove serial —
 # serial is hard-wired in 24.10 Makefile; see patch_immortalwrt_x86_grub_vga.
 merge_gfc_boot_config() {
@@ -122,8 +182,10 @@ merge_gfc_boot_config() {
     echo 'CONFIG_TARGET_SERIAL="ttyS0"'
   } >>.config
   grep -q '^CONFIG_GRUB_CONSOLE=y$' .config || die "CONFIG_GRUB_CONSOLE not set after merge"
+  apply_immortalwrt_patches
+  patch_immortalwrt_x86_esp
   patch_immortalwrt_x86_grub_vga
-  log "merged gfc-boot.config + x86 GRUB VGA-last patch"
+  log "merged gfc-boot.config + x86 patches (ESP / VGA-last / DRM poll off)"
 }
 
 # 双控制台：VGA(tty1, respawn 常驻登录提示) + 串口(ttyS0, askfirst 可登录)。

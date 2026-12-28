@@ -1,0 +1,47 @@
+From 5295c007484502f6590c78a11b9f77e5cee38294 Mon Sep 17 00:00:00 2001
+From: light <278946647@qq.com>
+Date: Mon, 28 Dec 2026 10:40:43 +0000
+Subject: [PATCH] =?UTF-8?q?fix(x86):=20efi=20=E5=8F=98=E4=BD=93=E5=BC=95?=
+ =?UTF-8?q?=E5=AF=BC=E5=88=86=E5=8C=BA=E6=A0=87=20ESP=20+=20cmdline=20?=
+ =?UTF-8?q?=E5=8A=A0=20VGA=20=E4=B8=8E=E5=85=B3=E9=97=AD=20DRM=20=E8=BD=AE?=
+ =?UTF-8?q?=E8=AF=A2?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+1) Build/combined 的 efi 分支传 KERNELPARTTYPE=ef，使 p1 类型 GUID 由 0FC63DAF（Linux filesystem）改为 C12A7328（ESP）。严格固件对内置盘只扫描 ESP 分区，否则上电回落 EFI Shell。
+2) GRUB_CONSOLE_CMDLINE 追加 drm_kms_helper.poll=0，消除无效 EDID 每 10s 刷屏（串口尤甚）。
+3) GRUB_CONSOLE_CMDLINE 追加 console=tty1 作为最后一个 console，保证 /dev/console 是 VGA，同时串口仍有输出。非 efi（pc）变体不受影响。
+---
+ target/linux/x86/image/Makefile | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/x86/image/Makefile b/target/linux/x86/image/Makefile
+index ff09a67..45a6311 100644
+--- a/target/linux/x86/image/Makefile
++++ b/target/linux/x86/image/Makefile
+@@ -19,6 +19,12 @@ endif
+ GRUB_SERIAL:=$(call qstrip,$(CONFIG_TARGET_SERIAL))
+ 
+ GRUB_CONSOLE_CMDLINE += console=$(GRUB_SERIAL),$(CONFIG_GRUB_BAUDRATE)n8$(if $(CONFIG_GRUB_FLOWCONTROL),r,)
++
++# GFC_DRM_POLL_OFF: 关闭 DRM 连接器轮询，避免无效 EDID 每 10s 刷屏(尤其串口)。
++GRUB_CONSOLE_CMDLINE += drm_kms_helper.poll=0
++
++# GFC_VGA_CONSOLE_LAST: /dev/console must be VGA (tty1), not serial-last.
++GRUB_CONSOLE_CMDLINE += console=tty1
+ GRUB_SERIAL_CONFIG := serial --unit=0 --speed=$(CONFIG_GRUB_BAUDRATE) --word=8 --parity=no --stop=1 --rtscts=$(if $(CONFIG_GRUB_FLOWCONTROL),on,off)
+ GRUB_TERMINALS += serial
+ 
+@@ -45,7 +51,7 @@ define Build/combined
+ 		$(CP) $(STAGING_DIR_IMAGE)/grub2/boot$(if $(CONFIG_x86_64),x64,ia32).efi $@.boot/efi/boot/
+ 	)
+ 	PADDING="1" SIGNATURE="$(IMG_PART_SIGNATURE)" \
+-		$(if $(filter $(1),efi),GUID="$(IMG_PART_DISKGUID)") $(SCRIPT_DIR)/gen_image_generic.sh \
++		$(if $(filter $(1),efi),GUID="$(IMG_PART_DISKGUID)" KERNELPARTTYPE=ef) $(SCRIPT_DIR)/gen_image_generic.sh \
+ 		$@ \
+ 		$(CONFIG_TARGET_KERNEL_PARTSIZE) $@.boot \
+ 		$(CONFIG_TARGET_ROOTFS_PARTSIZE) $(IMAGE_ROOTFS) \
+-- 
+2.34.1
+
