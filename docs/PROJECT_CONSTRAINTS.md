@@ -336,6 +336,7 @@
 - **多条 tcpdump 不要共用 `killall tcpdump`**：各自 `sleep N; killall tcpdump` 会互相提前终止（最短那条把其他一起杀掉），产生"抓包 0 包"的假象；应各自 `kill <pid>` 或用单条组合过滤。
 - **向盒子替换脚本必须 `chmod 755`**：`sftp put` 落盘为 `0644`，`mv` 后直接执行会报 `Permission denied`；`sh -n` 只验语法不验权限。替换后还必须跑一次 `refresh-trans`，否则改的只是磁盘文件、已加载的 nft 规则不变。
 - **判断 nft 规则是否生效不能只看规则存在**：`counter` 初始为 0，没有真实客户端流量就不会增长；而 `drop` 发生在 ingress 钩子，桥上的 `tcpdump` 看不到被丢弃的包。必须「规则 + 计数器 + 客户端实测」三者结合。
+- **runtime 包的二进制落在 `/usr/bin/gfc-api`、`/usr/bin/gfc-agent`、`/usr/bin/gfc-bootstrap`**（`install.sh` 第 223 行 `mv /tmp/gfc-api /usr/bin/gfc-api`）。`/gfc-client/bin/` 下同名文件是旧布局残留（2026-06 时间戳），验证新二进制必须查 `/usr/bin/`，否则会误判成"安装没替换二进制"。
 - 默认 conntrack 值以 `/proc/sys/net/netfilter/*` 实测为准（本项目实机为 `udp_timeout=60` / `stream=180`），不要按经验值写文档。
 - 透明模式的 `netdev gfc_trans` ingress 链**没有路由上下文，`reject` 不可用**（nft 直接报 `No such file or directory`），只能 `drop`；需要"立即回落"的拦截必须落在 inet 链（网关/旁路），透明模式只能依赖对端超时（QUIC 约 300ms）。翻译过的教训：判定"拦截是否生效"不能只看规则存在，必须同时看计数器与抓包（drop 发生在 ingress，桥上的 tcpdump 反而看不到被丢的包）
 - 若尝试在单 awgm-box 实例中同时集成内核 TUN 与 TPROXY 入站，会存在接口名动态、环路风险、性能较差的问题，优先采用内核 AmneziaWG 加独立 sing-box 的组合方案
