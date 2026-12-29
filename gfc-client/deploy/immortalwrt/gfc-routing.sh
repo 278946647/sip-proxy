@@ -1976,34 +1976,47 @@ EOF
 }
 
 fill_netdev_no_steal() {
-	local tmp
+	local tmp ip line
 	tmp="$(mktemp)" || return 0
-	{
-		nft list set inet gfc bypass_ip 2>/dev/null | awk '
-			BEGIN{ins=0}
-			/elements/ {ins=1}
-			ins {
-				while (match($0, /([0-9]+\.){3}[0-9]+(\/[0-9]+)?/)) {
-					print substr($0, RSTART, RLENGTH)
-					$0 = substr($0, RSTART+RLENGTH)
-				}
+	# 先落静态 CN 大集合：聚合列表自身无重叠，且与建表时的 RFC1918 初始
+	# 元素不相交。按 200 条/批生成，但必须逐批独立提交——所有批次放进同一个
+	# `nft -f` 事务时，任一条命令冲突（例如 bypass 单 IP 43.240.129.162 与
+	# CN 区间 43.240.128.0/21 重叠）会令整个事务回滚，导致国内网段全部缺失、
+	# 国内 TCP 在 in_cpe 被误 punt 进错误出口（2.3.3-r1 透明桥故障根因）。
+	if [ "$(load_routing_mode)" != "global" ] && [ -f "$CN_LIST" ]; then
+		awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+/ { print $1 }' "$CN_LIST" \
+			| awk 'BEGIN{n=0; started=0}
+			NF && $1 !~ /^$/ {
+				if (!started) { printf "add element netdev gfc_trans no_steal_dst { "; started=1; }
+				if (n > 0) printf ", ";
+				printf "%s", $1;
+				n++;
+				if (n == 200) { print " }"; n=0; started=0; }
 			}
-		'
-		if [ "$(load_routing_mode)" != "global" ] && [ -f "$CN_LIST" ]; then
-			awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+/ { print $1 }' "$CN_LIST"
+			END{ if (started) print " }"; }' > "$tmp"
+		if [ -s "$tmp" ]; then
+			while IFS= read -r line; do
+				printf '%s\n' "$line" | nft -f - 2>/dev/null || true
+			done < "$tmp"
 		fi
-	} | awk 'BEGIN{n=0; started=0}
-		NF && $1 !~ /^$/ {
-			if (!started) { printf "add element netdev gfc_trans no_steal_dst { "; started=1; }
-			if (n > 0) printf ", ";
-			printf "%s", $1;
-			n++;
-			if (n == 200) { print " }"; n=0; started=0; }
-		}
-		END{ if (started) print " }"; }' > "$tmp"
-	if [ -s "$tmp" ]; then
-		nft -f "$tmp" 2>/dev/null || true
+		: > "$tmp"
 	fi
+	# bypass 端点是单 IP，可能落在 CN 聚合区间内（interval 集合禁止重叠）。
+	# 必须在 CN 之后逐条添加：已被 CN 区间覆盖时内核返回 overlap，忽略即可，
+	# 集合查找语义已由覆盖区间满足；未被覆盖的（如境外 VLESS 入口）正常加入。
+	nft list set inet gfc bypass_ip 2>/dev/null | awk '
+		BEGIN{ins=0}
+		/elements/ {ins=1}
+		ins {
+			while (match($0, /([0-9]+\.){3}[0-9]+(\/[0-9]+)?/)) {
+				print substr($0, RSTART, RLENGTH)
+				$0 = substr($0, RSTART+RLENGTH)
+			}
+		}
+	' | while IFS= read -r ip; do
+		[ -n "$ip" ] || continue
+		nft add element netdev gfc_trans no_steal_dst "{ $ip }" 2>/dev/null || true
+	done
 	rm -f "$tmp"
 }
 
