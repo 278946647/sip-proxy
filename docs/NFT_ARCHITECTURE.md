@@ -284,6 +284,14 @@ add chain inet gfc prerouting_mangle_route { type filter hook prerouting priorit
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr <lan_subnet> return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" udp dport { 53, 67, 68, 123 } return
+# UDP tunnel-direct ports (ADR-0009 D4); when transport=reality all remaining
+# UDP returns to the main table, because a TCP-only proxy cannot carry UDP and
+# marking it would blackhole the flow. transport=awg omits both rules.
+add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" udp dport { 500, 1701, 4500, 51820 } return
+# QUIC reject, only when transport cannot carry UDP (ADR-0009 D2). `counter`
+# is mandatory: without it hits are unobservable after the fact.
+# Global routing mode omits the @TO_CN condition.
+add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr != @TO_CN udp dport 443 counter reject
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr @bypass_ip return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr @ext_const ct mark 0x00002023 meta mark set ct mark return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr @TO_CN return
@@ -376,6 +384,14 @@ add rule inet gfc prerouting_mangle_route fib daddr type { local, broadcast, mul
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr <lan_subnet> return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" udp dport { 53, 67, 68, 123 } return
+# UDP tunnel-direct ports (ADR-0009 D4); when transport=reality all remaining
+# UDP returns to the main table, because a TCP-only proxy cannot carry UDP and
+# marking it would blackhole the flow. transport=awg omits both rules.
+add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" udp dport { 500, 1701, 4500, 51820 } return
+# QUIC reject, only when transport cannot carry UDP (ADR-0009 D2). `counter`
+# is mandatory: without it hits are unobservable after the fact.
+# Global routing mode omits the @TO_CN condition.
+add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr != @TO_CN udp dport 443 counter reject
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr @bypass_ip return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr @ext_const ct mark 0x00002023 meta mark set ct mark return
 add rule inet gfc prerouting_mangle_route iifname "<lan_iface>" ip daddr @TO_CN return
@@ -493,7 +509,16 @@ add rule netdev gfc_trans in_cpe udp dport 53 ether daddr set <gfc-ce_mac> fwd t
 add rule netdev gfc_trans in_cpe tcp dport 53 ether daddr set <gfc-ce_mac> fwd to "gfc-ce-fwd"
 # data: never steal dest RFC1918 / CE / GW / bypass / split TO_CN
 add rule netdev gfc_trans in_cpe ip daddr @no_steal_dst accept
-# international TCP only (phase 1); other UDP (QUIC) L2
+# UDP tunnel-direct ports (GFC_UDP_DIRECT_PORTS, default 500/1701/4500/51820):
+# L2/L3 UDP VPN endpoints must never enter the tunnel (ADR-0009 D4).
+add rule netdev gfc_trans in_cpe udp dport { 500, 1701, 4500, 51820 } accept
+# QUIC: only when transport cannot carry UDP (GFC_BLOCK_QUIC resolves from
+# transport; ADR-0009 D2). Reject = browser falls back to TCP immediately;
+# netdev ingress has no route context, so `reject` is unavailable → `drop`
+# and the client relies on its own QUIC timeout (~300ms on Chrome).
+add rule netdev gfc_trans in_cpe udp dport 443 counter drop
+# Data punt. transport=reality (TCP-only proxy) → TCP only, so UDP keeps
+# L2 bridging (ADR-0009 D1). transport=awg (L3 UDP tunnel) → { tcp, udp }.
 add rule netdev gfc_trans in_cpe meta l4proto tcp ether daddr set <gfc-ce_mac> fwd to "gfc-ce-fwd"
 
 # eg_isp: locally originated frames on the isp slave (src MAC in <box_macs>).

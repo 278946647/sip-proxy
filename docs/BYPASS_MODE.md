@@ -42,6 +42,7 @@
 | 9 | unbound 旁路 ACL 仅来自 `customer-hosts.json`（`/etc/unbound/conf.d/gfc-bypass-acl.conf`）。禁止 `0.0.0.0/0 allow`。 |
 | 10 | 切换：校验 → 单一 apply → **超时未确认则回滚** WAN + 模式 + nft。须从 **管理 LAN** 操作。 |
 | 11 | ImmortalWrt **OEM 出厂管理 LAN = `192.168.68.0/24`（网关 `192.168.68.1`）**，避免与上游 CPE 常见 `192.168.1.0/24` DHCP 冲突。Go/Ubuntu 回退同段。旁路冲突校验仍以 **设备当前 LAN CIDR** 为准（管理员改段后跟运行时）。 |
+| 12 | **UDP / QUIC 与网关模式完全一致**（ADR-0009）：旁路与网关共用 `prerouting_mangle_route`，因此 `transport=reality` 时 UDP 不打 mark（直连出网）、QUIC 在 `udp dport 443` 处 `counter reject`；`transport=awg` 时 UDP 全部打 mark 进隧道、QUIC 放行。`GFC_UDP_DIRECT_PORTS`（默认 `500,1701,4500,51820`）在两种隧道下都 `return`。`@customer_hosts` 只改变**入口匹配**，不改变 UDP 策略。 |
 
 ---
 
