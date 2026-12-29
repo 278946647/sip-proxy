@@ -331,6 +331,9 @@
 - 已知放大效应：UDP 与 TCP 同语义后，CN 表误判会同时影响 UDP（ADR-0008 §1.3 的阿里云海外段问题影响面扩大）
 
 ## Lessons Learned
+- **同一套报文分类要在两种 routing scheme 里各实现一次**：`inet gfc` 的 `classify_non_tcp` / `redirect_tcp` / `prerouting_mangle` 只属于 `byst-redirect` 方案；默认的 `kernel-split` 用的是 `prerouting_mangle_ct` / `prerouting_mangle_route` / `gfc_forward` / `output_mangle_route`。ADR-0009 第一版只改了前者，导致网关+kernel-split 下 UDP 仍被兜底规则打进隧道、QUIC 也无拦截——静态改代码看不出来，必须切换模式实测。凡涉及 `inet gfc` 报文分类的改动，两处都要落地，验证清单必须写"两种 scheme 各跑一次"。
+- **拦截规则一律带 `counter`**：`reject` / `drop` 不带计数器就只能靠抓包证明命中；带上后 `nft list chain` 直接给出包数/字节数，是最低成本的可观测手段。
+- **多条 tcpdump 不要共用 `killall tcpdump`**：各自 `sleep N; killall tcpdump` 会互相提前终止（最短那条把其他一起杀掉），产生"抓包 0 包"的假象；应各自 `kill <pid>` 或用单条组合过滤。
 - **向盒子替换脚本必须 `chmod 755`**：`sftp put` 落盘为 `0644`，`mv` 后直接执行会报 `Permission denied`；`sh -n` 只验语法不验权限。替换后还必须跑一次 `refresh-trans`，否则改的只是磁盘文件、已加载的 nft 规则不变。
 - **判断 nft 规则是否生效不能只看规则存在**：`counter` 初始为 0，没有真实客户端流量就不会增长；而 `drop` 发生在 ingress 钩子，桥上的 `tcpdump` 看不到被丢弃的包。必须「规则 + 计数器 + 客户端实测」三者结合。
 - 默认 conntrack 值以 `/proc/sys/net/netfilter/*` 实测为准（本项目实机为 `udp_timeout=60` / `stream=180`），不要按经验值写文档。

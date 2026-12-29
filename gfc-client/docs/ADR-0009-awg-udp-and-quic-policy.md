@@ -186,16 +186,32 @@ mark_proxy:         meta mark set $MARK; ct mark set meta mark; accept
 - **透明模式下 `reject` 不可用被再次确认**：netdev ingress 链尝试 `reject` 会直接报 `No such file or directory`，只能 `drop`，回落速度依赖浏览器 QUIC 超时（实测约一个握手周期）。
 - **改动生效需要跑一次 `refresh-trans`**：替换脚本文件本身不改变已加载的 nft 规则，必须触发重放；`refresh-trans` 比重启数据面轻，且已有 bypass fib 日志可用于确认成功。
 
+### 8.2 四组合验证挖出的实现缺陷（最重要的一条）
+
+- **同一决策要在两套路由方案里各实现一次**：`classify_non_tcp` / `redirect_tcp` / `prerouting_mangle` 只属于 **`byst-redirect`** 方案；默认的 **`kernel-split`** 用的是完全不同的链（`prerouting_mangle_ct` / `prerouting_mangle_route` / `gfc_forward` / `output_mangle_route`）。第一版只改了前者，网关+kernel-split 下 UDP 仍被兜底规则 `ct mark $MARK` 打进隧道、QUIC 也无拦截——**只有把网关模式真正切出来跑才会暴露**，静态改代码看不出来。
+- **教训固化**：任何涉及 `inet gfc` 报文分类的改动，必须同时在 `build_inet_policy_*`（byst-redirect）与 kernel-split 的 `prerouting_mangle_route` 两处落地，并在验证清单里写明"两种 routing scheme 各跑一次"。
+- **拦截规则必须带 `counter`**：`reject`/`drop` 若不带计数器，事后无法证明命中，只能靠抓包；带上后 `nft list chain` 直接给出包数/字节数，是成本最低的可观测手段。
+- **多路抓包不要共用一个 `killall tcpdump`**：三条 tcpdump 各自 `sleep N; killall tcpdump` 会互相提前终止（最短的那条把其他一起杀掉），造成"抓包为 0"的假象。正确做法是每条各自 `kill <pid>`，或用单条 `-i any` 加组合过滤。
+
 ---
 
 ## 9. 实施与验证状态（2026-12-29）
 
 | 决策 | 代码 | 验证 |
 |---|---|---|
-| D1 透明 punt 按 transport 选择协议 | ✅ `udp_tunnel_capable()` 控制 `{ tcp, udp }` / `tcp` | ✅ 实机：`reality` 下为 `meta l4proto tcp` |
-| D1 网关/旁路 `reality` 下 UDP 直连 | ✅ `udp_bypass_rule`（`meta l4proto udp return`） | ⏳ 需网关/旁路部署实测 |
-| D2 QUIC 按 transport 联动 | ✅ `block_quic_enabled()` | ✅ 实机：`reality` 下生成 `udp dport 443 counter drop`，实测 counter 70 包 / 出口稳定；`awg` 分支未实测 |
-| D4 UDP 直连端口可配置 | ✅ `GFC_UDP_DIRECT_PORTS`，默认含 51820 | ✅ 实机：`udp dport { 500, 1701, 4500, 51820 } accept` |
-| D6 conntrack 超时显式化 | ✅ `apply_udp_tuning()` 两条路径 | ✅ 实机：`180 / 600` 已生效 |
-| D3 fail-open | ⏳ 依赖 AWG 隧道断开场景 | ⏳ 待 AWG 实机 |
-| D5 不改表/链/mark/hook | ✅ 仅链内增删 | ✅ 实机：`table 2022` 默认 `dev gfctun`、出口 107.155.15.180、`TO_CN` 元素数不变 |
+| D1 透明 punt 按 transport 选择协议 | ✅ `udp_tunnel_capable()` 控制 `{ tcp, udp }` / `tcp` | ✅ 透明+reality：`meta l4proto tcp`；透明+awg：`{ tcp, udp }`，UDP/443 以 10.66.0.17 进隧道 |
+| D1 网关/旁路按 transport 决定 UDP 走向 | ✅ `udp_bypass_rule`（byst-redirect）+ `udp_bypass_ks`（kernel-split） | ✅ 网关+reality：STUN `mark=0`、回包落 WAN IP（直连）；网关+awg：STUN 回包落 `10.66.0.17`（隧道） |
+| D2 QUIC 按 transport 联动 | ✅ `block_quic_enabled()`，reject 带 `counter` | ✅ 网关+reality：counter 150 包 / 193,252 B 且 `gfctun` UDP/443 = 0；网关+awg：无 reject 规则，QUIC 30 包经 awg0 |
+| D4 UDP 直连端口可配置 | ✅ `GFC_UDP_DIRECT_PORTS`，默认含 51820 | ✅ 两种模式实机均为 `udp dport { 500, 1701, 4500, 51820 } return` |
+| D6 conntrack 超时显式化 | ✅ `apply_udp_tuning()` 两条路径 | ✅ 实机 180 / 600 |
+| D3 fail-open | ✅ 逻辑上由 `udp_tunnel_capable()` 兜底 | 🟡 AWG 断线场景未单独构造 |
+| D5 不改表/链/mark/hook | ✅ 仅链内增删 | ✅ 四组合下 `table 2022`、`MARK=0x2023`、`TO_CN` 6,443 均未变 |
+
+**四组合实测矩阵（2026-12-29，192.168.50.21）**
+
+| 组合 | QUIC(UDP/443) | 裸 UDP（STUN 19302/3478） | 出口 |
+|---|---|---|---|
+| 透明 + reality | `udp 443 counter drop`（70 包被丢） | 桥接直出（未进隧道） | 稳定 107.155.15.180 |
+| 透明 + awg | 无拦截，UDP/443 进 `awg0`（源 10.66.0.17） | 进隧道 | 稳定 107.155.15.180 |
+| 网关 + reality | `counter reject`（150 包被拒），`gfctun` 内 0 包 | `mark=0` 直连，回包落 WAN IP | 稳定 107.155.15.180 |
+| 网关 + awg | 无拦截，30 包经 `awg0` | 回包落 10.66.0.17（隧道），`mark=8227` | 稳定 107.155.15.180 |

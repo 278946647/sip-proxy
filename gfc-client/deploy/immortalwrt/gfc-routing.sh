@@ -2229,13 +2229,27 @@ apply_policy_table_architecture() {
 		# ADR-0009 D2: without UDP-capable transport a marked QUIC flow can only
 		# fail inside the tunnel, so reject it here to make the TCP fallback
 		# immediate. CN destinations already returned further above.
-		quic_reject="    ip daddr != @cn_ip udp dport 443 reject"
+		quic_reject="    ip daddr != @cn_ip udp dport 443 counter reject"
 	fi
 	udp_bypass_rule=""
 	if ! udp_tunnel_capable; then
 		# ADR-0009 D1: VLESS cannot carry UDP, so every remaining UDP flow must
 		# go direct instead of being marked into the tunnel and dying there.
 		udp_bypass_rule="    meta l4proto udp return"
+	fi
+	# kernel-split (default) uses prerouting_mangle_route instead of
+	# classify_non_tcp, so the same three decisions must be emitted there too.
+	# @TO_CN only exists when routing is not global.
+	ks_cn_cond=""
+	[ "$routing_mode" != "global" ] && ks_cn_cond="ip daddr != @TO_CN "
+	udp_direct_ks="    iifname $LAN_SET udp dport { $UDP_DIRECT_PORTS } return"
+	quic_reject_ks=""
+	if block_quic_enabled; then
+		quic_reject_ks="    iifname $LAN_SET ${ks_cn_cond}udp dport 443 counter reject"
+	fi
+	udp_bypass_ks=""
+	if ! udp_tunnel_capable; then
+		udp_bypass_ks="    iifname $LAN_SET meta l4proto udp return"
 	fi
 	if [ "$routing_mode" != "global" ]; then
 		cn_preroute_rule="    iifname $LAN_SET ip daddr @TO_CN return"
@@ -2366,6 +2380,9 @@ $route_head
     # --- GFC_USER_OVERLAY_BEGIN (after bypass_ip / before system default) ---
     jump prerouting_user_overlay
     # --- GFC_USER_OVERLAY_END ---
+${udp_direct_ks}
+${quic_reject_ks}
+${udp_bypass_ks}
     iifname $LAN_SET ip daddr @ext_const ct mark $MARK meta mark set ct mark return
 ${cn_preroute_rule}
     iifname $LAN_SET ct mark $MARK meta mark set ct mark
