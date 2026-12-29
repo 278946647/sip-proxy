@@ -322,7 +322,19 @@
 - 不变量：① `Render`/`EnsureTree` 必须"覆盖层优先"，否则运行期更新会被下次渲染打回；② 运行期数据只写 `$GFC_ETC/rules/`，**不得写 `/gfc-client/app/share`**（OTA 会整体替换 app 目录）；③ 生成器必须保留 `223.5.5.5` / `119.29.29.29` 作为占位地址（`patchDomesticInclude` 依赖字符串替换）；④ CN 域名条数变化超 ±50% 必须显式 `confirm` 才允许替换（上游全量 107,592 vs 现网 63,007 属 +70%）；⑤ 自动更新默认关闭
 - 实测基线（2026-12-29）：`china_ip_list.txt` 9,432 行 = IPv4 7,419 + **IPv6 2,013（消费点全丢弃，纯死重量）**；`cn.unbound.conf` 63,007 个 forward-zone；`现网 ∪ fernvenue` 聚合后 6,443 条 / 3.571 亿地址（比现网 7,419 条更少更全）
 
+## ADR-0009（AWG 承载 UDP 与 QUIC 策略联动，2026-12-29）
+- 详见 `gfc-client/docs/ADR-0009-awg-udp-and-quic-policy.md`
+- 动机：下联出口 IP 在代理与运营商国际出口之间跳变，实测定位为 **QUIC（UDP/443）绕过隧道直连**。三种模式的 UDP 路径不一致：透明模式 punt 只劫持 TCP（UDP 桥接直出、泄漏真实 IP）、网关/旁路把 UDP 打 mark 进隧道（reality/TCP 传输不承载 UDP → 静默失败 + 握手超时）
+- 决策：① **UDP 是否进隧道由「隧道能否承载 UDP」决定**——`reality`(VLESS/TCP) 下 UDP 一律直连（透明天然如此；网关/旁路必须改成不打 mark），`awg`(WireGuard/L3) 下 UDP 全量进隧道；② `GFC_BLOCK_QUIC` 按 transport 推导（`reality` 拦、`awg` 放行，显式值优先），只作用于 `UDP/443`，`TCP/443` 永远放行，CN/私有目的不受影响；③ AWG 掉线 **fail-open（UDP 直连）**，真实 IP 暴露风险**只在文档与 `gfc.env` 约束，不进 UI**；④ `GFC_UDP_DIRECT_PORTS`（默认 `500 1701 4500 51820`）优先于一切，**隧道套隧道协议永远直连，AWG 下同样成立**；⑤ UDP conntrack 超时必须显式设置，不得依赖 120s 默认
+- 红线：**不改任何表名/链名/mark/hook**，只在既有 `in_cpe`、`classify_non_tcp` 链内增删规则；`MARK=0x2023`、`TABLE=2022`、`hook ingress priority -500` 保持不变
+- 实测基线（2026-12-29，透明模式）：`ip.gs` 抓包 UDP/443 80 包 / TCP/443 2 包；加 `udp dport 443 drop` 后 UDP/443 归零、TCP/443 244→439、规则计数 70 包 / 119,648 B、出口由跳变转为稳定
+- 已知放大效应：UDP 与 TCP 同语义后，CN 表误判会同时影响 UDP（ADR-0008 §1.3 的阿里云海外段问题影响面扩大）
+
 ## Lessons Learned
+- **向盒子替换脚本必须 `chmod 755`**：`sftp put` 落盘为 `0644`，`mv` 后直接执行会报 `Permission denied`；`sh -n` 只验语法不验权限。替换后还必须跑一次 `refresh-trans`，否则改的只是磁盘文件、已加载的 nft 规则不变。
+- **判断 nft 规则是否生效不能只看规则存在**：`counter` 初始为 0，没有真实客户端流量就不会增长；而 `drop` 发生在 ingress 钩子，桥上的 `tcpdump` 看不到被丢弃的包。必须「规则 + 计数器 + 客户端实测」三者结合。
+- 默认 conntrack 值以 `/proc/sys/net/netfilter/*` 实测为准（本项目实机为 `udp_timeout=60` / `stream=180`），不要按经验值写文档。
+- 透明模式的 `netdev gfc_trans` ingress 链**没有路由上下文，`reject` 不可用**（nft 直接报 `No such file or directory`），只能 `drop`；需要"立即回落"的拦截必须落在 inet 链（网关/旁路），透明模式只能依赖对端超时（QUIC 约 300ms）。翻译过的教训：判定"拦截是否生效"不能只看规则存在，必须同时看计数器与抓包（drop 发生在 ingress，桥上的 tcpdump 反而看不到被丢的包）
 - 若尝试在单 awgm-box 实例中同时集成内核 TUN 与 TPROXY 入站，会存在接口名动态、环路风险、性能较差的问题，优先采用内核 AmneziaWG 加独立 sing-box 的组合方案
 - AWG 场景下 auth_user 不可用，peer 公钥无法直接暴露给路由层，仅可通过统计层接口获取 peer 信息用于计量与排障
 - AmneziaWG（含 amneziawg-go 与内核模块）协议层无任何 FEC 实现，外层套 UDPSpeeder 类 FEC 工具与内核态 AWG 组合存在显著性能与稳定性代价，该方案已被否决

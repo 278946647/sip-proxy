@@ -571,3 +571,20 @@ PY
 # Runtime: client-2 should log [client-2] → outbound/direct, not client-1 SOCKS
 tail -f /var/log/gfc-node/sing-box.log
 ```
+
+---
+
+## UDP 与 QUIC 策略（ADR-0009）
+
+**判定唯一依据是 transport 能否承载 UDP**，与 proxy_mode 无关：
+
+| transport | UDP（非 443） | UDP/443（QUIC） |
+|---|---|---|
+| `reality`（VLESS，TCP 传输） | **直连**，不进隧道 | **拦**（透明 `drop` / 网关旁路 `reject`），浏览器回落 TCP 后进隧道 |
+| `awg`（WireGuard，L3） | **进隧道** | **放行**，随 UDP 一起进隧道 |
+
+- 实现位置：透明走 `netdev gfc_trans` / `in_cpe` 链；网关与旁路走 `inet gfc` / `classify_non_tcp` 链。**不改表名、链名、mark、hook**。
+- 开关：`GFC_BLOCK_QUIC`（默认按 transport 推导，显式 `1/0` 覆盖）、`GFC_UDP_PUNT`（回退到 TCP-only 旧语义）、`GFC_UDP_DIRECT_PORTS`（默认 `500 1701 4500 51820`）。
+- **UDP 直连端口优先于一切**：L2TP/IPsec/WireGuard 这类「UDP 承载 IP 隧道」的协议即使 AWG 能承载也禁止进隧道（TCP-over-UDP-over-TCP 的重传叠加会导致 MTU 收缩与队头阻塞），`51820` 必须直连——它既是外部 WireGuard 端口，也是本项目 AWG 端点端口。
+- **AWG 掉线采取 fail-open**：隧道断开期间 UDP 走直连，保证游戏/语音/QUIC 不瞬断，代价是真实出口 IP 暴露。该语义**只在文档与 `gfc.env` 层约束，不进入 UI**（2026-12-29 决策）。
+- 排查要点：`nft` 计数器 + 抓包必须同时看——`drop` 发生在 ingress 钩子，桥上的 `tcpdump` 看不到被丢弃的包，只看规则存在会误判为"未生效"。

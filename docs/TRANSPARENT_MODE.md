@@ -439,3 +439,17 @@ nft list table inet gfc_dns_hijack   # 网关/旁路开关可见；透明另有 
 - **内核模块（OEM 必须含）**：`kmod-veth`（产品默认偷流 RX，无 veth 才回退 dummy+MAC-punt）、`kmod-dummy`（gfc-ce/gfc-dns 兜底）、`kmod-macvlan`、`kmod-nft-*`（nftables，含 netdev family）、`bridge`、`kmod-tun`（gfctun）。待补 `ip-bridge` 包（静态 FDB 加速 L2 学习，需全量编译镜像）。
 - **用户态工具**：`iproute2`（ip/bridge）、`nft`、`flock`（无则回退 mkdir+pid 锁）、`arping`（方案 B 无偿 ARP）、busybox sh（**无 `stat`/`nohup`**，marker 用 epoch 内容 + `cat`，长操作用前台 keepalive 连接）。
 - **配置/状态文件**：`transparent-learned.json`（学到的 CE/GW/主机/PE MAC）、`hitch.json`（hitch 身份 IP/MAC/mode）、`/var/run/gfc-routing.applied`（apply epoch marker）、`/var/run/gfc-routing.lock`。
+
+### 13.4 QUIC（UDP/443）必须在下联侧阻断
+
+**现象**：下联 PC 访问 IPv6 站点（如 `ip.gs` / `ip.sb`）时出口在代理 IP 与运营商国际出口之间跳变。
+
+**根因**：透明模式的 punt 链（`netdev gfc_trans` 的 `in_cpe`）只劫持 TCP——`meta l4proto tcp ... fwd to gfc-ce-fwd`，UDP 除 53/500/4500/1701 外整条桥放行、直出 WAN。浏览器对支持 HTTP/3 的站点优先用 QUIC（UDP/443），于是同一站点的 QUIC 请求绕过隧道、直连出网，TCP 请求则进隧道，两者出口 IP 不同，表现为"刷新一次换一个出口"。
+
+**实测（2026-12-29，192.168.50.21，透明模式）**：对 `104.21.14.176` 抓包，UDP/443 80 包、TCP/443 仅 2 包；加规则后 UDP/443 归零、TCP/443 244→439、出口稳定。
+
+**修复**：`in_cpe` 链在 `@no_steal_dst accept` 之后、`meta l4proto tcp` punt 之前插入 `udp dport 443 counter drop`（`GFC_BLOCK_QUIC=0` 可关闭）。CN/私网目的已在 `@no_steal_dst` 命中并 `accept`，因此国内站点的 QUIC 不受影响。netdev ingress 链没有路由上下文，**不支持 `reject`**，只能用 `drop`；浏览器会在一次 QUIC 握手超时内回落 TCP。
+
+**网关模式**：`classify_non_tcp` 会把非 TCP 流量打 mark 进隧道，而 reality/VLESS 传输不承载 UDP，QUIC 进去必然失败、还要等握手超时。因此同一开关下在 `@cn_ip` 判定之后插入 `ip daddr != @cn_ip udp dport 443 reject`（inet 链支持 `reject`），把静默失败变成立即回落。
+
+**未解决（需 ADR）**：让 QUIC 真正走隧道需要 (1) punt 覆盖 UDP、(2) 隧道能承载 UDP（AWG/WireGuard）。两者必须同步，否则 UDP 类应用（游戏、语音、WebTransport）会中断。

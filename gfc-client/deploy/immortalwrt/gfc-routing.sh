@@ -60,6 +60,12 @@ SSH_PORT="${GFC_SSH_PORT:-212}"
 EXT_CONST_IPS="${GFC_EXT_CONST_IPS:-8.8.4.4,8.8.8.8,1.1.1.1,1.0.0.1}"
 NFT_PRIORITY="${GFC_NFT_PRIORITY:-200}"
 OUTPUT_POLICY="${GFC_ENABLE_OUTPUT_POLICY:-1}"
+# ADR-0009: UDP policy is driven by what the transport can carry. An empty
+# BLOCK_QUIC_OVERRIDE means "auto" (see block_quic_enabled).
+BLOCK_QUIC_OVERRIDE="${GFC_BLOCK_QUIC:-}"
+UDP_DIRECT_PORTS="${GFC_UDP_DIRECT_PORTS:-500, 4500, 1701, 51820}"
+UDP_CONNTRACK_TIMEOUT="${GFC_UDP_CONNTRACK_TIMEOUT:-180}"
+UDP_CONNTRACK_STREAM_TIMEOUT="${GFC_UDP_CONNTRACK_STREAM_TIMEOUT:-600}"
 MOSDNS_USER="${GFC_MOSDNS_USER:-mosdns}"
 MOSDNS_UID="${GFC_MOSDNS_UID:-65353}"
 SINGBOX_USER="${GFC_SINGBOX_USER:-singbox}"
@@ -108,6 +114,23 @@ load_transport() {
 
 load_awg_inner_ip() {
 	json_path "$BUNDLE" awg.innerIp | sed 's#/32$##'
+}
+
+# ADR-0009 D1: only an L3 UDP tunnel (AWG/WireGuard) can carry UDP. VLESS owns
+# a TCP transport, so punting/marking UDP into it can only fail or leak.
+udp_tunnel_capable() {
+	[ "$(load_transport)" = "awg" ]
+}
+
+# ADR-0009 D2: QUIC (UDP/443) is blocked only when the tunnel cannot carry it,
+# so browsers fall back to TCP and every flow ends up proxied. Explicit
+# GFC_BLOCK_QUIC=1/0 always wins for troubleshooting.
+block_quic_enabled() {
+	case "$BLOCK_QUIC_OVERRIDE" in
+		1) return 0 ;;
+		0) return 1 ;;
+	esac
+	! udp_tunnel_capable
 }
 
 load_awg_endpoint() {
@@ -1411,6 +1434,15 @@ trans_l3_dev() {
 	load_trans_isp
 }
 
+# ADR-0009 D6: UDP flows inside the tunnel must not be reaped by the default
+# 120s conntrack timeout - voice and game sessions would reconnect every two
+# minutes. Values are explicit and overridable, never left to kernel defaults.
+apply_udp_tuning() {
+	[ -w /proc/sys/net/netfilter/nf_conntrack_udp_timeout ] || return 0
+	sysctl -w "net.netfilter.nf_conntrack_udp_timeout=$UDP_CONNTRACK_TIMEOUT" >/dev/null 2>&1 || true
+	sysctl -w "net.netfilter.nf_conntrack_udp_timeout_stream=$UDP_CONNTRACK_STREAM_TIMEOUT" >/dev/null 2>&1 || true
+}
+
 apply_trans_sysctl() {
 	local isp cpe
 	isp="$(load_trans_isp)"
@@ -1428,6 +1460,7 @@ apply_trans_sysctl() {
 		sysctl -w "net.ipv4.conf.${dev}.arp_announce=2" >/dev/null 2>&1 || true
 		sysctl -w "net.ipv4.conf.${dev}.accept_local=1" >/dev/null 2>&1 || true
 	done
+	apply_udp_tuning
 }
 
 apply_trans_bridge() {
@@ -1756,12 +1789,29 @@ EOF
     udp dport 53 $punt_end
     tcp dport 53 $punt_end"
 	fi
-	tcp_steal=""
-	if [ "$tun_up" -eq 1 ]; then
-		tcp_steal="
-    ip daddr @no_steal_dst accept
+		# ADR-0009 D4: UDP VPN protocols (L2TP/IPsec NAT-T, WireGuard) must stay
+		# direct even when the tunnel could carry them - nesting UDP tunnels in a
+		# TCP tunnel collapses MTU and stacks retransmissions.
+		tcp_steal=""
+		if [ "$tun_up" -eq 1 ]; then
+			tcp_steal="
+    ip daddr @no_steal_dst accept"
+			# ADR-0009 D2: QUIC is a second transport for the same websites. When
+			# the tunnel cannot carry UDP the flow would leak to the WAN, so drop
+			# it and let the browser fall back to TCP within one handshake.
+			if block_quic_enabled; then
+				tcp_steal="$tcp_steal
+    udp dport 443 counter drop"
+			fi
+			# ADR-0009 D1: punt UDP only into a tunnel that can carry it.
+			if udp_tunnel_capable; then
+				tcp_steal="$tcp_steal
+    meta l4proto { tcp, udp } $punt_end"
+			else
+				tcp_steal="$tcp_steal
     meta l4proto tcp $punt_end"
-	fi
+			fi
+		fi
 	hitch_src_macs=""
 	for _cand in "$isp_mac" "$(hw_mac br-trans)" "$(hw_mac gfc-ce)"; do
 		[ -n "$_cand" ] || continue
@@ -1921,7 +1971,7 @@ $hitch_in
     ether type 0x8864 accept
     ether type != ip accept
     ip protocol { 4, 47, 50, 51, 115 } accept
-    udp dport { 500, 4500, 1701 } accept
+    udp dport { $UDP_DIRECT_PORTS } accept
 $host_learn
 $dns_vip_rules
 $dns_steal
@@ -2172,6 +2222,21 @@ apply_policy_table_architecture() {
 	route_wan=""
 	forward_customer=""
 	customer_set=""
+	# ADR-0009 D4: UDP VPN protocols stay direct in every mode.
+	udp_direct_rule="    udp dport { $UDP_DIRECT_PORTS } return"
+	quic_reject=""
+	if block_quic_enabled; then
+		# ADR-0009 D2: without UDP-capable transport a marked QUIC flow can only
+		# fail inside the tunnel, so reject it here to make the TCP fallback
+		# immediate. CN destinations already returned further above.
+		quic_reject="    ip daddr != @cn_ip udp dport 443 reject"
+	fi
+	udp_bypass_rule=""
+	if ! udp_tunnel_capable; then
+		# ADR-0009 D1: VLESS cannot carry UDP, so every remaining UDP flow must
+		# go direct instead of being marked into the tunnel and dying there.
+		udp_bypass_rule="    meta l4proto udp return"
+	fi
 	if [ "$routing_mode" != "global" ]; then
 		cn_preroute_rule="    iifname $LAN_SET ip daddr @TO_CN return"
 		cn_output_rule="    ip daddr @TO_CN meta mark set 0x00000000 ct mark set 0x00000000 return"
@@ -2378,6 +2443,9 @@ table inet gfc_client_mangle {
     ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
     ip daddr $LAN_CIDR_SET return
     udp dport { 53, 67, 68, 123 } return
+${udp_direct_rule}
+${quic_reject}
+${udp_bypass_rule}
     ip daddr @bypass_ip return
     ip daddr @ext_const jump mark_proxy
     ip daddr @ext jump mark_proxy
@@ -2436,6 +2504,7 @@ EOF
 }
 
 apply_policy_table() {
+	apply_udp_tuning
 	case "$ROUTING_SCHEME" in
 		byst-redirect) apply_policy_table_byst_redirect ;;
 		*) apply_policy_table_kernel_split ;;
