@@ -94,6 +94,30 @@ install -m 755 "$ROOT/bin/gfc-bootstrap" "$STAGE/bin/gfc-bootstrap"
 if [ -x "$ROOT/bin/wstunnel" ]; then
   install -m 755 "$ROOT/bin/wstunnel" "$STAGE/bin/wstunnel"
 fi
+# ADR-0008: 构建期用与运行期同一条生产线重出 CN 规则数据（gfc-bootstrap
+# rules gen）。生成失败只告警、沿用仓库内现有文件，绝不阻断打包。
+gen_rules() {
+  local kind=$1 out=$2
+  if ! command -v go >/dev/null 2>&1; then
+    echo "WARN: go not found; keeping repo copy for $kind" >&2
+    return 0
+  fi
+  if ! ( cd "$ROOT" && GOOS="$(go env GOOS)" GOARCH="$(go env GOARCH)" CGO_ENABLED=0 \
+      go run ./cmd/gfc-bootstrap rules gen --kind="$kind" --out="$ROOT/$out" --allow-cached ); then
+    echo "WARN: $kind 数据未刷新（沿用仓库现有文件）" >&2
+  fi
+}
+# 构建期默认**不联网、不重出**：CN 数据由运行期 UI 更新，一次性的仓库文件
+# 已由 `gfc-bootstrap rules gen` 重出并提交（6,443 条纯 IPv4）。仅当显式
+# GFC_RULES_GEN=1 时才在打包时刷新；离线构建因此不依赖 go 与上游可用性。
+if [ "${GFC_RULES_GEN:-0}" = "1" ]; then
+  gen_rules cn_ip share/rules/china_ip_list.txt
+fi
+# D10: CN 域名上游全量（107,605）比现网（63,007）大 70%，待盒子实测再默认开启。
+if [ "${GFC_RULES_GEN_DOMAIN:-0}" = "1" ]; then
+  gen_rules cn_domain share/unbound/conf.d/cn.unbound.conf
+fi
+
 cp -a "$ROOT/deploy" "$STAGE/gfc-client/app/"
 cp -a "$ROOT/share" "$STAGE/gfc-client/app/"
 # Admin console (Vue SPA). OTA/runtime 包强制重编前端（GFC_FORCE_WEB=1），

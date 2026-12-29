@@ -336,8 +336,11 @@ LAN_SET="{ $LAN_SET }"
 LAN_CIDR_SET=""
 for _c in $LAN_CIDRS; do LAN_CIDR_SET="${LAN_CIDR_SET:+$LAN_CIDR_SET, }$_c"; done
 LAN_CIDR_SET="{ $LAN_CIDR_SET }"
-CN_LIST="${GFC_CN_IP_LIST:-$GFC_ROOT/share/easymosdns/rules/china_ip_list.txt}"
-[ -f "$CN_LIST" ] || CN_LIST="$GFC_ETC/rules/china_ip_list.txt"
+# ADR-0008: 覆盖层优先。运行期在线更新的数据落在 $GFC_ETC/rules（OTA 后仍
+# 保留），捆绑默认在 $GFC_ROOT/share/rules；显式 GFC_CN_IP_LIST 最高优先。
+# 最后一行是旧镜像兜底：只换了本脚本但镜像仍是旧路径时，不能因此落成空 TO_CN。
+CN_LIST="${GFC_CN_IP_LIST:-$GFC_ETC/rules/china_ip_list.txt}"
+[ -f "$CN_LIST" ] || CN_LIST="$GFC_ROOT/share/rules/china_ip_list.txt"
 [ -f "$CN_LIST" ] || CN_LIST="$GFC_ROOT/share/easymosdns/rules/china_ip_list.txt"
 
 # Stock OpenWrt dnsmasq dns_redirect installs table inet dnsmasq (priority -95).
@@ -2535,11 +2538,8 @@ load_user_overlay() {
 	fi
 }
 
-load_cn_set() {
-	[ -f "$CN_LIST" ] || {
-		echo "WARN: CN IP list missing: $CN_LIST" >&2
-		return 0
-	}
+write_cn_files() {
+	[ -f "$CN_LIST" ] || return 1
 	mkdir -p "$GFC_ETC"
 	awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+/ { print $1 }' "$CN_LIST" > "$CN_AUDIT"
 	awk 'BEGIN{n=0; started=0}
@@ -2551,8 +2551,47 @@ load_cn_set() {
 			if (n == 200) { print " }"; n=0; started=0; }
 		}
 		END{ if (started) print " }"; }' "$CN_LIST" > "$CN_LOAD"
+	return 0
+}
+
+load_cn_set() {
+	[ -f "$CN_LIST" ] || {
+		echo "WARN: CN IP list missing: $CN_LIST" >&2
+		return 0
+	}
+	write_cn_files || return 0
 	nft -f "$CN_LOAD" 2>/dev/null || true
 	echo "cn ip set: $(wc -l < "$CN_AUDIT" 2>/dev/null || echo 0) prefixes ($CN_AUDIT)"
+}
+
+# ADR-0008: 在线更新 CN IP 后重装集合（不重建整张 inet gfc 表）。
+# TO_CN 用「flush set + add element」放进同一个 nft -f 事务原子替换；
+# 透明模式再走 refresh_trans → apply_trans_netdev → fill_netdev_no_steal
+# 回灌 no_steal_dst（该函数按 200 条/批独立提交，禁止合并成单事务）。
+reload_cn() {
+	[ -f "$CN_LIST" ] || {
+		echo "ERROR: CN IP list missing: $CN_LIST" >&2
+		return 1
+	}
+	# 数据面尚未拉起（未激活 OEM / 首次安装）：只落盘不联动，
+	# 下次 gfc-routing start 会按新文件重建集合，不要因此判定更新失败。
+	if ! nft list set inet gfc TO_CN >/dev/null 2>&1; then
+		echo "WARN: inet gfc TO_CN 不存在（数据面未启动），新数据将在下次启动时生效" >&2
+		return 0
+	fi
+	write_cn_files || return 1
+	{
+		echo "flush set inet gfc TO_CN"
+		cat "$CN_LOAD"
+	} > "$CN_LOAD.new"
+	if ! nft -f "$CN_LOAD.new"; then
+		echo "ERROR: TO_CN 重装失败（保留原集合）" >&2
+		return 1
+	fi
+	echo "cn ip reload: $(wc -l < "$CN_AUDIT" 2>/dev/null || echo 0) prefixes ($CN_LIST)"
+	if [ "$(load_proxy_mode)" = "transparent" ]; then
+		refresh_trans || echo "WARN: refresh_trans failed (no_steal_dst 可能未回灌)" >&2
+	fi
 }
 
 wait_tun() {
@@ -2655,6 +2694,7 @@ case "$ACTION" in
 	stop) stop_rules ;;
 	restart) stop_rules; start_rules ;;
 	refresh-trans) refresh_trans ;;
+	reload-cn) reload_cn ;;
 	refresh-nat) refresh_nat_rules ;;
 	leave-trans) teardown_trans_bridge ;;
 	status)
@@ -2682,5 +2722,5 @@ case "$ACTION" in
 			echo "veth_ko=$(find /lib/modules/$(uname -r) -name 'veth.ko*' 2>/dev/null | head -1)"
 		fi
 		;;
-	*) echo "usage: $0 {start|direct|stop|restart|status|refresh-trans|leave-trans}" >&2; exit 2 ;;
+	*) echo "usage: $0 {start|direct|stop|restart|status|refresh-trans|reload-cn|leave-trans}" >&2; exit 2 ;;
 esac

@@ -314,6 +314,14 @@
 - v1 仅手动开关（默认关=raw UDP，零行为变更），不做自动探测/自动切换（符合 L15）；获批前不得实现（L17）
 - 关键不变量（实现/排障/后续迭代必须遵守）：① `line.transport` 恒为 awg，WSS 只改 endpoint 不改 transport，L91 不被突破；② 盒子 awg peer endpoint=127.0.0.1:51821 ⇔ WSS 启用，此时 wstunnel client 必须运行且上游指向 `节点IP:443/<prefix>`；③ 节点 wstunnel-server 常驻 :443，restrict.yaml 由 node-agent 渲染、正则值必须用 YAML 单引号标量（见 Lessons Learned），prefix 鉴权不通过则 400 拒绝；④ 禁用 WSS = 盒子回滚 raw UDP endpoint，**节点侧保留 wstunnel-server 与 restriction 不重启**，避免隧道抖动；⑤ v1 不放宽 MTU（保持 1280），WSS 封装开销 ~60B，1280+60<1500 无 PMTU 黑洞
 
+## ADR-0008（CN 规则数据生产线：nft CN-IP / unbound CN-Domain 在线更新，2026-12-29）
+- 详见 `gfc-client/docs/ADR-0008-cn-rule-dataset-pipeline.md`
+- 动机：CN 分流依赖 `china_ip_list.txt`（nft `TO_CN` + 透明 `no_steal_dst`）与 `cn.unbound.conf`（国内域名转发），两者均为仓库静态文件，**无生成器、无 UI、无校验、无回滚**，每次上游变动都要改仓库重编 OTA
+- 决策：单一生产线 `fetch → normalize → validate → manifest → 原子替换 → apply`，构建期 `gfc-bootstrap rules gen` 与运行期 API 调同一函数；三层落盘 **显式 env > `$GFC_ETC/rules/` 覆盖层（持久，OTA 保留）> `$GFC_ROOT/share/rules/` 捆绑默认**；只产出 IPv4 并聚合；CN IP 主源 `fernvenue/chn-cidr-list` 的 `ipv4.txt` ∪ 本地 `cn_ip_extra.txt`；CN 域名源 `felixonmars/dnsmasq-china-list`
+- 红线：**不新增/改名任何 nft 表、链、mark、hook**，只做集合元素灌入；`no_steal_dst` 单 IP 与覆盖它的区间禁止同事务（沿用 2.3.3-r1 透明桥故障教训，聚合后区间变宽更不可放松）；unbound 仍是 LAN DNS 唯一实现
+- 不变量：① `Render`/`EnsureTree` 必须"覆盖层优先"，否则运行期更新会被下次渲染打回；② 运行期数据只写 `$GFC_ETC/rules/`，**不得写 `/gfc-client/app/share`**（OTA 会整体替换 app 目录）；③ 生成器必须保留 `223.5.5.5` / `119.29.29.29` 作为占位地址（`patchDomesticInclude` 依赖字符串替换）；④ CN 域名条数变化超 ±50% 必须显式 `confirm` 才允许替换（上游全量 107,592 vs 现网 63,007 属 +70%）；⑤ 自动更新默认关闭
+- 实测基线（2026-12-29）：`china_ip_list.txt` 9,432 行 = IPv4 7,419 + **IPv6 2,013（消费点全丢弃，纯死重量）**；`cn.unbound.conf` 63,007 个 forward-zone；`现网 ∪ fernvenue` 聚合后 6,443 条 / 3.571 亿地址（比现网 7,419 条更少更全）
+
 ## Lessons Learned
 - 若尝试在单 awgm-box 实例中同时集成内核 TUN 与 TPROXY 入站，会存在接口名动态、环路风险、性能较差的问题，优先采用内核 AmneziaWG 加独立 sing-box 的组合方案
 - AWG 场景下 auth_user 不可用，peer 公钥无法直接暴露给路由层，仅可通过统计层接口获取 peer 信息用于计量与排障

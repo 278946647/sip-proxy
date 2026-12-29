@@ -27,10 +27,19 @@ const metaBase = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sin
 
 type Manager struct {
 	cfg *config.Config
+	// ADR-0008: 数据面联动回调（nft 重装 / unbound reload），由 api 注入。
+	apply func(kind string) error
 }
 
 func New(cfg *config.Config) *Manager {
 	return &Manager{cfg: cfg}
+}
+
+// SetApply 注入数据面联动回调。未注入时 UpdateDataset 会安全失败。
+func (m *Manager) SetApply(fn func(kind string) error) {
+	updateMu.Lock()
+	defer updateMu.Unlock()
+	m.apply = fn
 }
 
 func (m *Manager) Available() bool {

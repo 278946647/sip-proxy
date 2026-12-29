@@ -13,5 +13,12 @@ export const dnsApi = {
   cnSync: () => post<Record<string, unknown>>('/dns/unbound/cn/sync', {}),
   cnBackup: () => post<Record<string, unknown>>('/dns/unbound/cn/backup', {}),
   cnRestore: (backup: string) => post<Record<string, unknown>>('/dns/unbound/cn/restore', { backup }),
+  // 仅重新渲染 unbound 配置并 reload，不下载任何数据（ADR-0008 D9 正名）。
   easyUpdate: () => post<Record<string, unknown>>('/dns/unbound/update', {}),
+  // ADR-0008: CN 规则数据在线更新（cn_ip → nft TO_CN；cn_domain → unbound）。
+  datasets: () => get<Record<string, unknown>>('/rules/datasets'),
+  updateDataset: (kind: string, confirm = false) =>
+    post<Record<string, unknown>>(`/rules/datasets/${kind}/update`, { confirm }),
+  rollbackDataset: (kind: string) => post<Record<string, unknown>>(`/rules/datasets/${kind}/rollback`, {}),
+  datasetBackups: (kind: string) => get<Record<string, unknown>>(`/rules/datasets/${kind}/backups`),
 }

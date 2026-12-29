@@ -98,10 +98,11 @@ def load_customer_hosts() -> list[str]:
 
 
 def load_cn_cidrs() -> list[str]:
+    # ADR-0008: 覆盖层（运行期在线更新，$GFC_ETC/rules）优先于捆绑默认。
     candidates = [
+        Path(env("GFC_ETC", "/gfc-client/data")) / "rules/china_ip_list.txt",
         etc_dir() / "mosdns/easymosdns/rules/china_ip_list.txt",
-        Path(env("GFC_ROOT", "/opt/gfc-client"))
-        / "share/easymosdns/rules/china_ip_list.txt",
+        Path(env("GFC_ROOT", "/opt/gfc-client")) / "share/rules/china_ip_list.txt",
     ]
     out: list[str] = []
     seen: set[str] = set()

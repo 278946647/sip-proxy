@@ -47,11 +47,12 @@ const listSummary = computed(() => {
 async function loadOverview() {
   overviewLoading.value = true
   try {
-    const [s, l, d, st] = await Promise.all([dnsApi.status(), policyApi.dnsLists(), maintenanceApi.dnsStats(), maintenanceApi.settings()])
+    const [s, l, d, st, ds] = await Promise.all([dnsApi.status(), policyApi.dnsLists(), maintenanceApi.dnsStats(), maintenanceApi.settings(), dnsApi.datasets()])
     if (s.ok) status.value = s.data
     if (l.ok) lists.value = l.data
     if (d.ok) dnsStats.value = d.data
     if (st.ok) settings.value = st.data
+    if (ds.ok) datasets.value = asArray(ds.data.datasets) as Record<string, unknown>[]
   } finally {
     overviewLoading.value = false
   }
@@ -271,6 +272,43 @@ async function cnRestore(name: string) {
   } finally { cnBusy.value = '' }
 }
 
+// ADR-0008 规则数据（在线更新）：cn_ip → nft TO_CN / no_steal_dst，cn_domain → unbound
+const datasets = ref<Record<string, unknown>[]>([])
+const dsBusy = ref('')
+const dsMsg = ref('')
+async function dsUpdate(kind: string, confirmFlag = false) {
+  dsBusy.value = 'update-' + kind
+  dsMsg.value = ''
+  try {
+    const res = await dnsApi.updateDataset(kind, confirmFlag)
+    if (res.ok) {
+      dsMsg.value = textValue(res.data.message, '已更新')
+      await loadOverview()
+      return
+    }
+    const msg = res.error?.message ?? '更新失败'
+    if (!confirmFlag && msg.includes('confirm=true')) {
+      if (window.confirm(`${msg}\n\n继续更新？`)) {
+        await dsUpdate(kind, true)
+      } else {
+        dsMsg.value = '已取消'
+      }
+      return
+    }
+    dsMsg.value = msg
+  } finally { dsBusy.value = '' }
+}
+async function dsRollback(kind: string) {
+  if (!window.confirm('回滚会用备份覆盖当前数据并重放数据面，确认继续？')) return
+  dsBusy.value = 'rollback-' + kind
+  dsMsg.value = ''
+  try {
+    const res = await dnsApi.rollbackDataset(kind)
+    dsMsg.value = res.ok ? textValue(res.data.message, '已回滚') : (res.error?.message ?? '回滚失败')
+    await loadOverview()
+  } finally { dsBusy.value = '' }
+}
+
 // 全局冲突检索：逐 kind audit 汇总
 const globalAudit = ref<Record<string, unknown> | null>(null)
 const globalAuditBusy = ref(false)
@@ -404,17 +442,37 @@ onMounted(() => { void loadOverview() })
 
       <div class="card">
         <h3>CN 域名列表</h3>
-        <p class="hint">同步内置最新 CN 列表、备份/恢复当前列表，或触发 easymosdns 全量更新。</p>
+        <p class="hint">「从内置同步」把镜像内置数据重新落盘到生效位置；「重新渲染并重载」只重写配置并 reload（不下载数据）。在线拉取最新数据请用下方「规则数据」。</p>
         <div class="actions">
           <button class="primary" :disabled="cnBusy !== ''" @click="cnOp('sync')">{{ cnBusy === 'sync' ? '同步中...' : '从内置同步' }}</button>
           <button class="ghost" :disabled="cnBusy !== ''" @click="cnOp('backup')">备份当前</button>
-          <button class="ghost" :disabled="cnBusy !== ''" @click="cnOp('update')">更新 easymosdns</button>
+          <button class="ghost" :disabled="cnBusy !== ''" @click="cnOp('update')">{{ cnBusy === 'update' ? '重载中...' : '重新渲染并重载' }}</button>
         </div>
         <div v-if="cnMsg" class="mini ok">{{ cnMsg }}</div>
         <div v-if="backups.length" class="kv-list">
           <span class="muted">备份：</span>
           <button v-for="b in backups" :key="b" class="link" @click="cnRestore(b)">{{ b }}</button>
         </div>
+      </div>
+
+      <div class="card wide">
+        <h3>规则数据（在线更新）</h3>
+        <p class="hint">国内 IP 库驱动 nft <code>TO_CN</code> 与透明模式 <code>no_steal_dst</code>；国内域名库驱动 unbound forward-zone。更新会重新灌集合（透明模式下重建 netdev 表）并重载 DNS，完成后自动备份上一版。</p>
+        <div v-for="ds in datasets" :key="String(ds.kind)" class="kv-list">
+          <div class="kv">
+            <span>{{ textValue(ds.title, String(ds.kind)) }}</span>
+            <strong>{{ textValue(ds.entries, '0') }} 条 · {{ ds.layer === 'override' ? '在线更新' : ds.layer === 'bundled' ? '镜像内置' : '缺失' }}</strong>
+          </div>
+          <div class="kv"><span>更新时间</span><strong class="mono">{{ textValue(ds.updated_at, '-') }}</strong></div>
+          <div class="kv"><span>来源</span><strong class="mono">{{ textValue(ds.source, '-') }}</strong></div>
+          <div class="kv"><span>sha256</span><strong class="mono">{{ textValue(ds.sha8, '-') }}</strong></div>
+          <div v-if="ds.last_error" class="hint">上次失败：{{ textValue(ds.last_error) }}</div>
+          <div class="actions">
+            <button class="primary" :disabled="dsBusy !== ''" @click="dsUpdate(String(ds.kind))">{{ dsBusy === 'update-' + String(ds.kind) ? '更新中...' : '立即更新' }}</button>
+            <button class="ghost" :disabled="dsBusy !== ''" @click="dsRollback(String(ds.kind))">{{ dsBusy === 'rollback-' + String(ds.kind) ? '回滚中...' : '回滚上一版' }}</button>
+          </div>
+        </div>
+        <div v-if="dsMsg" class="mini ok">{{ dsMsg }}</div>
       </div>
 
       <div class="card wide">

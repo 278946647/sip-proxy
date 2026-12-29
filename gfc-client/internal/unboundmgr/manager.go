@@ -265,9 +265,20 @@ func (m *Manager) RestoreCN(name string) error {
 }
 
 func (m *Manager) SyncCNFromBundle() error {
-	bundle := filepath.Join(m.cfg.Paths.Root, "share", "unbound", "conf.d", "cn.unbound.conf")
-	if _, err := os.Stat(bundle); err != nil {
-		return fmt.Errorf("bundle cn list missing: %s", bundle)
+	// ADR-0008: 覆盖层（运行期在线更新）优先于捆绑默认。
+	candidates := []string{
+		filepath.Join(m.cfg.Paths.RulesOverrideDir, "cn.unbound.conf"),
+		filepath.Join(m.cfg.Paths.Root, "share", "unbound", "conf.d", "cn.unbound.conf"),
+	}
+	bundle := ""
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			bundle = p
+			break
+		}
+	}
+	if bundle == "" {
+		return fmt.Errorf("cn list missing: %s", candidates[1])
 	}
 	if _, err := m.BackupCN(); err != nil {
 		// allow first sync without existing cn file

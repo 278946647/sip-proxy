@@ -129,10 +129,16 @@ func (r *Renderer) EnsureTree() error {
 	// Bundle-managed: safe to re-sync from share on every Render.
 	syncAlways := map[string]string{
 		filepath.Join(bundle, "domains-insecure.conf"): r.cfg.Paths.UnboundDomainsInsecure,
-		filepath.Join(bundle, "conf.d", "cn.unbound.conf"): filepath.Join(
-			r.cfg.Paths.UnboundConfD, "cn.unbound.conf",
-		),
 	}
+	// ADR-0008: 运行期在线更新的覆盖层（$GFC_ETC/rules/cn.unbound.conf）优先；
+	// 覆盖层不存在才用捆绑默认。否则每次 Render 都会把在线更新打回旧数据。
+	cnSrc := filepath.Join(bundle, "conf.d", "cn.unbound.conf")
+	if override := filepath.Join(r.cfg.Paths.RulesOverrideDir, "cn.unbound.conf"); r.cfg.Paths.RulesOverrideDir != "" {
+		if st, err := os.Stat(override); err == nil && st.Size() > 0 {
+			cnSrc = override
+		}
+	}
+	syncAlways[cnSrc] = filepath.Join(r.cfg.Paths.UnboundConfD, "cn.unbound.conf")
 	for src, dst := range syncAlways {
 		if err := copyIfChanged(src, dst); err != nil {
 			return err

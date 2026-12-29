@@ -114,6 +114,8 @@ func NewServer(cfg *config.Config, st *store.Store, mode string) *Server {
 	})
 	s.proxyMode = proxymode.NewController(cfg, netMgr.ApplyWANInterface, s.lanCIDR)
 	s.proxyMode.SetDataplaneApply(s.applyProxyModeDataplane)
+	// ADR-0008: 规则数据更新后的数据面联动（nft 重装 / unbound reload）。
+	s.rules.SetApply(s.applyRuleDataset)
 	s.proxyMode.SetUCIWANMode(netMgr.UCIWANMode)
 	s.proxyMode.Resume()
 	s.network.StartIfaceGuard()
@@ -255,12 +257,16 @@ func (s *Server) reloadProxyModeDataplaneLocked(mode string) {
 }
 
 func (s *Server) runRoutingAction(action string) error {
+	return s.runRoutingActionTimeout(action, 8*time.Second)
+}
+
+func (s *Server) runRoutingActionTimeout(action string, timeout time.Duration) error {
 	root := s.cfg.Paths.Root
 	script := filepath.Join(root, "deploy", "immortalwrt", "gfc-routing.sh")
 	if _, err := os.Stat(script); err != nil {
 		script = filepath.Join(root, "deploy", "gfc-routing.sh")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", script, action)
 	cmd.Env = append(os.Environ(), "GFC_PROXY_MODE="+proxymode.NormalizeMode(s.cfg.ProxyMode))
@@ -385,6 +391,11 @@ func (s *Server) buildRouter(mode string) *gin.Engine {
 
 		v1.GET("/rules", s.listRules)
 		v1.POST("/rules/update", s.updateRules)
+		// ADR-0008: CN 规则数据在线更新
+		v1.GET("/rules/datasets", s.listRuleDatasets)
+		v1.POST("/rules/datasets/:kind/update", s.updateRuleDataset)
+		v1.POST("/rules/datasets/:kind/rollback", s.rollbackRuleDataset)
+		v1.GET("/rules/datasets/:kind/backups", s.listRuleDatasetBackups)
 		v1.GET("/routing", s.getRouting) // 只读诊断；分流已由策略路由默认动作接管
 
 		v1.GET("/services", s.getServices)
@@ -1011,6 +1022,9 @@ func (s *Server) dnsImport(c *gin.Context) {
 	s.ok(c, map[string]any{"count": count, "reload": ok, "message": msg})
 }
 
+// easyUpdate 仅重新渲染 unbound 配置并 reload，**不下载任何数据**（历史命名
+// 误导，前端文案已改为"重新渲染并重载 DNS"）。CN 域名数据的在线更新走
+// POST /rules/datasets/cn_domain/update（ADR-0008）。
 func (s *Server) easyUpdate(c *gin.Context) {
 	if err := unbound.NewRenderer(s.cfg).Render(s.engine.LoadBundle()); err != nil {
 		s.fail(c, 500, err.Error())

@@ -71,9 +71,10 @@ func geoipBundledFallback(cfg *config.Config, cc string) string {
 	if cc != "cn" || cfg == nil {
 		return ""
 	}
+	// ADR-0008: 覆盖层（运行期在线更新）优先于捆绑默认，与 gfc-routing.sh 一致。
 	for _, p := range []string{
-		filepath.Join(cfg.Paths.Root, "share", "easymosdns", "rules", "china_ip_list.txt"),
 		filepath.Join(cfg.Paths.Etc, "rules", "china_ip_list.txt"),
+		filepath.Join(cfg.Paths.Root, "share", "rules", "china_ip_list.txt"),
 	} {
 		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
 			return p

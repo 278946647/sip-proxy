@@ -89,6 +89,9 @@ type Paths struct {
 	// 国际出站主备切换（ADR-0002）
 	EgressFile       string // egress.json — 期望出站（awg/vless）
 	EgressEventsFile string // egress-events.json — 切换审计
+	// ADR-0008 CN 规则数据覆盖层：运行期在线更新落盘于此（OTA 后保留），
+	// 优先级高于捆绑默认 $Root/share/rules 与 $Root/share/unbound/conf.d。
+	RulesOverrideDir string // /gfc-client/data/rules
 }
 
 type Config struct {
@@ -158,6 +161,7 @@ func Load() *Config {
 		JWTSecretFile:   filepath.Join(etc, ".jwt-secret"),
 		EgressFile:       filepath.Join(etc, "egress.json"),
 		EgressEventsFile: filepath.Join(etc, "egress-events.json"),
+		RulesOverrideDir: filepath.Join(etc, "rules"),
 	}
 
 	return &Config{
@@ -302,6 +306,7 @@ func (c *Config) EnsureDirs() error {
 		c.Paths.Lib,
 		filepath.Join(c.Paths.Lib, "state"),
 		c.Paths.RulesDir,
+		c.Paths.RulesOverrideDir,
 		c.Paths.DNSListsDir,
 		filepath.Join(c.Paths.Etc, "unbound"),
 		filepath.Join(c.Paths.Etc, "policy"),

@@ -7,3 +7,7 @@
 # （曾导致生产 backup.conf CRLF → 备份脚本瞬间失败）。
 *.conf text eol=lf
 *.example text eol=lf
+# ADR-0008: CN 规则数据（CIDR 文本）由 busybox awk / nft 逐行解析，行尾 \r 会让
+# 元素变成 "1.0.1.0/24\r" 而装载失败，必须锁定 LF。
+gfc-client/share/**/*.txt text eol=lf
+gfc-client/share/*.txt text eol=lf

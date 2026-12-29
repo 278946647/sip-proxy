@@ -183,10 +183,11 @@ The ImmortalWrt dataplane uses `inet gfc` nft tables and kernel-split sing-box:
 LAN -> nft prerouting (TO_CN / bypass / ext) -> direct or fwmark 0x2023 -> gfctun
 ```
 
-CN IP set source:
+CN IP set source (ADR-0008: 覆盖层优先，运行期在线更新落在 `/gfc-client/data/rules/`):
 
 ```text
-/usr/lib/gfc-client/share/easymosdns/rules/china_ip_list.txt
+/gfc-client/data/rules/china_ip_list.txt   (override, survives OTA)
+/usr/lib/gfc-client/share/rules/china_ip_list.txt   (bundled default)
 ```
 
 For audit and troubleshooting, `gfc-routing.sh` writes:
